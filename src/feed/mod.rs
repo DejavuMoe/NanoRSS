@@ -54,11 +54,12 @@ pub struct Parsed {
 /// of the response and the base for relative links.
 pub fn parse(body: &[u8], feed_url: &Url) -> Result<Parsed, ParseError> {
     reject_entity_declarations(body)?;
+    let body = drop_empty_text_constructs(body);
     let parser = feed_rs::parser::Builder::new()
         .base_uri(Some(feed_url.as_str()))
         .id_generator(|_, _, _| GENERATED_ID.to_owned())
         .build();
-    let feed = parser.parse(body).map_err(|e| ParseError::Invalid(e.to_string()))?;
+    let feed = parser.parse(&body[..]).map_err(|e| ParseError::Invalid(e.to_string()))?;
 
     let site_url = pick_link(&feed.links, feed_url);
     let meta = FeedMeta {
@@ -237,6 +238,95 @@ fn reject_entity_declarations(body: &[u8]) -> Result<(), ParseError> {
         }
     }
     Ok(())
+}
+
+/// Atom text constructs that feed-rs rejects when empty ("missing text").
+const TEXT_CONSTRUCTS: &[&[u8]] = &[b"content", b"summary", b"title", b"subtitle", b"rights"];
+
+/// Remove empty Atom text constructs (`<content></content>`, `<summary/>`,
+/// whitespace only) so feed-rs does not reject the whole document; GitHub's
+/// tags feeds, for one, always carry an empty `<content>`. Only unprefixed or
+/// `atom:` elements are touched (never `media:content`), an element with a
+/// `src` attribute (out-of-line content) is kept, and comments, CDATA and
+/// processing instructions are skipped. JSON Feed passes through unchanged.
+fn drop_empty_text_constructs(body: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    use std::borrow::Cow;
+    if body.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') {
+        return Cow::Borrowed(body);
+    }
+    let mut drops: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0;
+    while let Some(off) = body[i..].iter().position(|&b| b == b'<') {
+        let start = i + off;
+        let rest = &body[start..];
+        // Skip markup whose content is not element syntax.
+        let skip = [(&b"<!--"[..], &b"-->"[..]), (b"<![CDATA[", b"]]>"), (b"<?", b"?>"), (b"<!", b">")]
+            .into_iter()
+            .find(|(open, _)| rest.starts_with(open));
+        if let Some((open, close)) = skip {
+            i = match find(&rest[open.len()..], close) {
+                Some(p) => start + open.len() + p + close.len(),
+                None => body.len(),
+            };
+            continue;
+        }
+        let name_len = rest[1..]
+            .iter()
+            .position(|&b| !(b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'-' | b'.')))
+            .unwrap_or(rest.len() - 1);
+        let name = &rest[1..1 + name_len];
+        let local = name.strip_prefix(b"atom:").unwrap_or(name);
+        i = start + 1;
+        if name.is_empty() || !TEXT_CONSTRUCTS.contains(&local) {
+            continue;
+        }
+        // Find the end of the start tag, honouring quoted attribute values.
+        let mut quote = None;
+        let Some(gt) = rest.iter().enumerate().skip(1 + name_len).find_map(|(k, &b)| {
+            match (quote, b) {
+                (None, b'"' | b'\'') => quote = Some(b),
+                (Some(q), _) if b == q => quote = None,
+                (None, b'>') => return Some(k),
+                _ => {}
+            }
+            None
+        }) else {
+            break;
+        };
+        let attrs = &rest[1 + name_len..gt];
+        let has_src = attrs.split(|b| b.is_ascii_whitespace()).any(|a| a.starts_with(b"src=") || a == b"src");
+        if has_src {
+            continue;
+        }
+        if attrs.ends_with(b"/") {
+            drops.push((start, start + gt + 1));
+            i = start + gt + 1;
+            continue;
+        }
+        let after = &rest[gt + 1..];
+        let ws = after.iter().take_while(|b| b.is_ascii_whitespace()).count();
+        let close = &after[ws..];
+        if close.starts_with(b"</") && close[2..].starts_with(name) {
+            let tail = &close[2 + name.len()..];
+            let tws = tail.iter().take_while(|b| b.is_ascii_whitespace()).count();
+            if tail.get(tws) == Some(&b'>') {
+                let end = start + gt + 1 + ws + 2 + name.len() + tws + 1;
+                drops.push((start, end));
+                i = end;
+            }
+        }
+    }
+    if drops.is_empty() {
+        return Cow::Borrowed(body);
+    }
+    let mut out = Vec::with_capacity(body.len());
+    let mut last = 0;
+    for (s, e) in drops {
+        out.extend_from_slice(&body[last..s]);
+        last = e;
+    }
+    out.extend_from_slice(&body[last..]);
+    Cow::Owned(out)
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
