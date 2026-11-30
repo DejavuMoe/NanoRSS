@@ -8,7 +8,7 @@
     "ignore": []
   },
   "system": {
-    "source": "styles/tokens.css (new book-style token set; replaces web/src/styles/base.css after approval)",
+    "source": "styles/tokens.css (graphite "quiet tool" token set; replaces web/src/styles/base.css after approval)",
     "copiedOn": "2026-11-30",
     "files": [
       "styles/tokens.css",

@@ -1,92 +1,98 @@
 /*
- * NanoRSS design tokens: "a printed book".
- * Paper and ink, one indigo accent (the bookmark ribbon / annotation ink),
- * cinnabar reserved for errors. Book serif throughout, system fonts only
- * (no web-font download: CSP and the 60 KiB frontend budget).
+ * NanoRSS design tokens: "quiet tool", graphite monochrome.
+ * Neutral surfaces, near-black ink as the only emphasis (primary buttons,
+ * unread marks, current item). Colour appears only for status: danger,
+ * warning, ok. System fonts only (CSP and the 60 KiB frontend budget).
  */
 :root {
   color-scheme: light;
 
-  /* paper */
-  --paper: #f2eee4;          /* page */
-  --paper-deep: #e8e1d2;     /* endpaper: sidebar, settings nav */
-  --paper-shade: #e2d9c6;    /* pencil shading: hover, selected row, code */
-  --sheet: #f8f5ee;          /* loose sheet laid on the page: dialogs, inputs */
-  --scrim: rgb(38 30 18 / 0.38);
-  --grain-opacity: 0.05;
-  --gutter-shadow: rgb(70 52 24 / 0.07);
+  /* surfaces */
+  --canvas: #f6f6f7;        /* app background, sidebar */
+  --surface: #ffffff;       /* list and article panes */
+  --raised: #ffffff;        /* dialogs, popovers */
+  --sunken: #f0f0f2;        /* hover, code, segmented track */
+  --selected: #e9e9ec;      /* selected row / current nav item */
+  --scrim: rgb(20 22 26 / 0.32);
 
   /* ink */
-  --ink: #2b2722;
-  --ink-2: #574f44;
-  --ink-3: #625a4e;
-  --rule: #d6ccb8;           /* hairlines */
-  --rule-strong: #807666;    /* control outlines, >= 3:1 on every paper */
+  --ink: #1f2328;
+  --ink-2: #50555d;
+  --ink-3: #62676f;
+  --line: #e4e4e8;          /* dividers */
+  --line-strong: #7b8089;   /* input outlines, >= 3:1 on every surface */
+  --line-control: #d3d5da;  /* button outlines (buttons are identified by their label) */
 
-  /* accent and status */
-  --indigo: #2e4a6b;
-  --on-indigo: #f8f5ee;
-  --indigo-wash: #dfe2e1;
-  --cinnabar: #9a3226;
-  --on-cinnabar: #f8f5ee;
-  --cinnabar-wash: #efdcd2;
-  --ochre: #7a5410;
-  --ochre-wash: #ebe0c3;
-  --moss: #3d5f34;
-  --moss-wash: #dde3cf;
-  --focus: #2e4a6b;
+  /* emphasis is ink itself */
+  --primary: #1f2328;
+  --primary-hover: #353a41;
+  --on-primary: #ffffff;
+  --focus: #1f2328;
+
+  /* status (the only colour) */
+  --danger: #b42a22;
+  --on-danger: #ffffff;
+  --danger-wash: #fcecea;
+  --warn: #8a5200;
+  --warn-wash: #fcf2e1;
+  --ok: #2a7444;
+  --ok-wash: #e9f4ec;
 
   /* type */
-  --serif: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Palatino,
-    "Noto Serif SC", "Source Han Serif SC", "Source Han Serif", "Songti SC", "STSong", serif;
-  --sans: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
-  --mono: ui-monospace, "Cascadia Mono", "SFMono-Regular", Consolas, "Noto Sans Mono CJK SC", monospace;
+  --sans: system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  --serif: "Iowan Old Style", Charter, Georgia, "Noto Serif SC", "Source Han Serif SC", "Songti SC", serif;
+  --mono: ui-monospace, "Cascadia Mono", "SFMono-Regular", Menlo, Consolas, "Noto Sans Mono CJK SC", monospace;
+  --read-font: var(--sans);
 
-  /* scale on a 17px book body */
-  --fs-xs: 0.75rem;     /* 12: folio, kbd */
-  --fs-sm: 0.8125rem;   /* 13: meta, hints */
-  --fs-ui: 0.9375rem;   /* 15: controls, nav */
-  --fs-md: 1rem;        /* 16: list titles */
-  --fs-read: 1.0625rem; /* 17: body text */
-  --fs-lg: 1.25rem;     /* 20: section heads */
-  --fs-xl: 1.625rem;    /* 26: page heads */
-  --fs-2xl: 2rem;       /* 32: chapter title */
-  --fs-3xl: 2.75rem;    /* 44: title page */
-  --lh-tight: 1.35;
-  --lh-ui: 1.55;
-  --lh-read: 1.9;
-  --measure: 34em;
+  --fs-xs: 0.75rem;     /* 12 */
+  --fs-sm: 0.8125rem;   /* 13 */
+  --fs-ui: 0.875rem;    /* 14: controls, nav, list */
+  --fs-md: 0.9375rem;   /* 15: list titles */
+  --fs-read: 1.0625rem; /* 17: article body */
+  --fs-lg: 1.125rem;    /* 18: section heads */
+  --fs-xl: 1.375rem;    /* 22: page / list heads */
+  --fs-2xl: 1.875rem;   /* 30: article title */
+  --lh-tight: 1.3;
+  --lh-ui: 1.5;
+  --lh-read: 1.75;
+  --measure: 42rem;     /* ~38 CJK characters or ~75 Latin at 17px */
 
   /* space (4px grid) */
   --s1: 0.25rem; --s2: 0.5rem; --s3: 0.75rem; --s4: 1rem; --s5: 1.25rem;
   --s6: 1.5rem; --s8: 2rem; --s10: 2.5rem; --s12: 3rem; --s16: 4rem;
 
-  --r: 2px;               /* paper has square-ish corners */
-  --control-h: 2.25rem;
-  --shadow-sheet: 0 1px 2px rgb(60 44 20 / 0.08), 0 18px 48px rgb(60 44 20 / 0.16);
+  --r-sm: 4px;
+  --r: 6px;
+  --r-lg: 10px;
+  --control-h: 2rem;
+  --row-h: 2rem;
+  --shadow-pop: 0 0 0 1px rgb(20 22 26 / 0.06), 0 12px 32px -8px rgb(20 22 26 / 0.18), 0 2px 6px rgb(20 22 26 / 0.06);
+  --shadow-drawer: 0 0 0 1px rgb(20 22 26 / 0.06), 0 16px 48px rgb(20 22 26 / 0.2);
+  --ease: cubic-bezier(0.2, 0, 0, 1);
   --t-fast: 120ms;
-  --t-med: 220ms;
+  --t-med: 200ms;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
     color-scheme: dark;
-    --paper: #1c1a17; --paper-deep: #161411; --paper-shade: #2b2822; --sheet: #24211d;
-    --scrim: rgb(0 0 0 / 0.55); --grain-opacity: 0.035; --gutter-shadow: rgb(0 0 0 / 0.25);
-    --ink: #e6dfd0; --ink-2: #bdb3a2; --ink-3: #a0978a; --rule: #38342d; --rule-strong: #7b7365;
-    --indigo: #a3bbdb; --on-indigo: #16191e; --indigo-wash: #283340;
-    --cinnabar: #e5907f; --on-cinnabar: #1c1a17; --cinnabar-wash: #3a231e;
-    --ochre: #d6b46e; --ochre-wash: #352c1a; --moss: #a2c495; --moss-wash: #24301f; --focus: #a3bbdb;
-    --shadow-sheet: 0 1px 2px rgb(0 0 0 / 0.4), 0 18px 48px rgb(0 0 0 / 0.5);
+    --canvas: #141518; --surface: #1a1b1f; --raised: #222328; --sunken: #24252a; --selected: #2c2e34;
+    --scrim: rgb(0 0 0 / 0.55);
+    --ink: #ececee; --ink-2: #b3b6bd; --ink-3: #959aa2; --line: #2c2e34; --line-strong: #787d86; --line-control: #3e4148;
+    --primary: #ececee; --primary-hover: #d4d5d9; --on-primary: #141518; --focus: #ececee;
+    --danger: #f08a80; --on-danger: #141518; --danger-wash: #3a1f1d; --warn: #e2b25e; --warn-wash: #352a17; --ok: #7cc592; --ok-wash: #1b2e22;
+    --shadow-pop: 0 0 0 1px rgb(255 255 255 / 0.07), 0 12px 32px -8px rgb(0 0 0 / 0.6);
+    --shadow-drawer: 0 0 0 1px rgb(255 255 255 / 0.07), 0 16px 48px rgb(0 0 0 / 0.6);
   }
 }
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --paper: #1c1a17; --paper-deep: #161411; --paper-shade: #2b2822; --sheet: #24211d;
-  --scrim: rgb(0 0 0 / 0.55); --grain-opacity: 0.035; --gutter-shadow: rgb(0 0 0 / 0.25);
-  --ink: #e6dfd0; --ink-2: #bdb3a2; --ink-3: #a0978a; --rule: #38342d; --rule-strong: #7b7365;
-  --indigo: #a3bbdb; --on-indigo: #16191e; --indigo-wash: #283340;
-  --cinnabar: #e5907f; --on-cinnabar: #1c1a17; --cinnabar-wash: #3a231e;
-  --ochre: #d6b46e; --ochre-wash: #352c1a; --moss: #a2c495; --moss-wash: #24301f; --focus: #a3bbdb;
-  --shadow-sheet: 0 1px 2px rgb(0 0 0 / 0.4), 0 18px 48px rgb(0 0 0 / 0.5);
+  --canvas: #141518; --surface: #1a1b1f; --raised: #222328; --sunken: #24252a; --selected: #2c2e34;
+  --scrim: rgb(0 0 0 / 0.55);
+  --ink: #ececee; --ink-2: #b3b6bd; --ink-3: #959aa2; --line: #2c2e34; --line-strong: #787d86; --line-control: #3e4148;
+  --primary: #ececee; --primary-hover: #d4d5d9; --on-primary: #141518; --focus: #ececee;
+  --danger: #f08a80; --on-danger: #141518; --danger-wash: #3a1f1d; --warn: #e2b25e; --warn-wash: #352a17; --ok: #7cc592; --ok-wash: #1b2e22;
+  --shadow-pop: 0 0 0 1px rgb(255 255 255 / 0.07), 0 12px 32px -8px rgb(0 0 0 / 0.6);
+  --shadow-drawer: 0 0 0 1px rgb(255 255 255 / 0.07), 0 16px 48px rgb(0 0 0 / 0.6);
 }

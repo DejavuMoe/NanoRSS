@@ -38,6 +38,8 @@
           "reader-error",
           "reader-nav-open",
           "help",
+          "reader-focus",
+          "command",
           "add",
           "add-found",
           "add-github",
@@ -60,6 +62,7 @@
         "stableIds": [
           "reader",
           "help",
+          "command-palette",
           "add-subscription",
           "settings-feeds",
           "settings-folders",

@@ -75,6 +75,8 @@
     'reader-error': { screen: 'reader', scope: { view: 'unread' }, data: 'error' },
     'reader-nav-open': { screen: 'reader', scope: { view: 'unread' }, navOpen: true },
     'help': { screen: 'reader', scope: { view: 'unread' }, entry: 1041, dialog: 'help' },
+    'reader-focus': { screen: 'reader', scope: { view: 'unread' }, entry: 1041, zen: true },
+    'command': { screen: 'reader', scope: { view: 'unread' }, entry: 1041, dialog: 'command' },
     'add': { screen: 'reader', scope: { view: 'unread' }, entry: 1041, dialog: 'add', add: { step: 'input', value: '' } },
     'add-found': { screen: 'reader', scope: { view: 'unread' }, entry: 1041, dialog: 'add', add: { step: 'found', value: 'https://slow-web.example/', chosen: 'https://slow-web.example/feed.xml' } },
     'add-github': { screen: 'reader', scope: { view: 'unread' }, entry: 1041, dialog: 'add', add: { step: 'input', value: 'example-org/blobstore' } },
@@ -108,6 +110,7 @@
     ui.busy = {};
     ui.confirmKey = null;
     ui.dirty = false;
+    ui.cmd = { q: '', active: 0 };
     ui.list = listIds();
     if (ui.entry) markOpened(ui.entry);
   }
@@ -174,7 +177,7 @@
   function statusHtml(f) {
     var s = feedStatus(f);
     var cls = { paused: ' status--warn', error: ' status--danger', pending: '', ok: ' status--ok' }[s.kind];
-    return '<span class="status' + cls + '">' + esc(s.text) + '</span>';
+    return '<span class="status' + cls + '"><span class="status__dot" aria-hidden="true"></span>' + esc(s.text) + '</span>';
   }
   function proxyLabel(f) {
     if (f.proxy_mode === 'direct') return '直连';
@@ -186,25 +189,36 @@
 
   function currentTheme() { return (win.pfuiParams && win.pfuiParams.get().theme) || 'system'; }
   var THEMES = [['light', '浅色'], ['dark', '深色'], ['system', '跟随系统']];
+  var THEME_ICON = { light: 'sun', dark: 'moon', system: 'monitor' };
+  var MOD = /Mac|iPhone|iPad/.test(win.navigator.platform || '') ? '⌘' : 'Ctrl';
 
-  // The acronym is set in small capitals, as a book sets "RSS" in running text.
-  function wordmark(href) {
-    return '<a class="wordmark" href="' + (href || '/unread') + '" data-act="go-view" data-view="unread" aria-label="NanoRSS">' +
-      '<span aria-hidden="true">Nano</span><span class="wordmark__rss" aria-hidden="true">rss</span></a>';
+  function brand(href) {
+    return '<a class="brand" href="' + (href || '/unread') + '" data-act="go-view" data-view="unread">' + icon('logo', 'brand__mark') + '<span>NanoRSS</span></a>';
   }
   function act(a, label, extra, cls) {
     return '<button type="button" class="act' + (cls ? ' ' + cls : '') + '" data-act="' + a + '"' + (extra || '') + '>' + label + '</button>';
   }
+  // Icon-only button: the label is the accessible name and the tooltip.
+  function iconBtn(a, ic, label, extra, cls) {
+    return '<button type="button" class="iconbtn' + (cls ? ' ' + cls : '') + '" data-act="' + a + '" aria-label="' + label + '" title="' + label + '"' + (extra || '') + '>' + icon(ic) + '</button>';
+  }
+  function keys(list) { return list.map(function (k) { return '<kbd>' + esc(k) + '</kbd>'; }).join(''); }
   function tag(text, kind) { return '<span class="tag' + (kind ? ' tag--' + kind : '') + '">' + esc(text) + '</span>'; }
   function notice(kind, title, body, role) {
-    return '<div class="notice notice--' + kind + '"' + (role ? ' role="' + role + '"' : '') + '>' +
-      (title ? '<span class="notice__title">' + title + '</span>' : '') + (body ? '<span>' + body + '</span>' : '') + '</div>';
+    var ic = { danger: 'alert', warn: 'alert', ok: 'check-circle' }[kind] || 'alert';
+    return '<div class="notice notice--' + kind + '"' + (role ? ' role="' + role + '"' : '') + '>' + icon(ic, 'notice__icon') + '<div class="notice__text">' +
+      (title ? '<span class="notice__title">' + title + '</span>' : '') + (body ? '<span>' + body + '</span>' : '') + '</div></div>';
   }
-  function closeBtn() { return '<button type="button" class="close-btn" data-act="close-dialog" aria-label="关闭">' + icon('x') + '</button>'; }
+  function closeBtn() { return iconBtn('close-dialog', 'x', '关闭'); }
   function check(label, checked, opts) {
     opts = opts || {};
-    return '<label class="check"><input type="checkbox"' + (checked ? ' checked' : '') + (opts.attrs || '') + '>' +
+    return '<label class="check"><input type="checkbox" class="switch"' + (checked ? ' checked' : '') + (opts.attrs || '') + '>' +
       '<span class="check__text"><span>' + label + '</span>' + (opts.hint ? '<small>' + opts.hint + '</small>' : '') + '</span></label>';
+  }
+  // First letter of a feed title, used as a quiet monogram (no remote favicons: CSP and privacy).
+  function monogram(title) {
+    var m = /[\p{L}\p{N}]/u.exec(title || '');
+    return '<span class="mono-mark" aria-hidden="true">' + esc(m ? m[0].toUpperCase() : '#') + '</span>';
   }
 
   /* ---------------- reader ---------------- */
@@ -212,37 +226,42 @@
   function sidebar() {
     var s = ui.scope;
     function cur(match) { return match ? ' aria-current="page"' : ''; }
-    function view(v, label, count) {
+    function view(v, ic, label, count) {
       var on = s.feed == null && s.folder == null && s.view === v;
-      return '<li><a class="navitem" href="/' + v + '" data-act="go-view" data-view="' + v + '"' + cur(on) + '>' +
+      return '<li><a class="navitem" href="/' + v + '" data-act="go-view" data-view="' + v + '"' + cur(on) + '>' + icon(ic, 'navitem__icon') +
         '<span class="navitem__name">' + label + '</span><span class="navitem__count">' + badge(count) + '</span></a></li>';
     }
     function feedItem(f) {
       var st = feedStatus(f);
-      var flag = st.kind === 'error' ? '<span class="navitem__flag navitem__flag--error">出错</span>'
-        : st.kind === 'paused' ? '<span class="navitem__flag navitem__flag--paused">已暂停</span>' : '';
-      return '<li><a class="navitem" href="/feed/' + f.id + '" data-act="go-feed" data-id="' + f.id + '"' + cur(s.feed === f.id) + '>' +
+      var flag = st.kind === 'error' ? icon('alert', 'navitem__flag navitem__flag--error') + '<span class="sr">（出错）</span>'
+        : st.kind === 'paused' ? icon('pause', 'navitem__flag navitem__flag--paused') + '<span class="sr">（已暂停）</span>' : '';
+      return '<li><a class="navitem" href="/feed/' + f.id + '" data-act="go-feed" data-id="' + f.id + '"' + cur(s.feed === f.id) + '>' + monogram(f.title) +
         '<span class="navitem__name" dir="auto">' + esc(f.title) + '</span>' + flag + '<span class="navitem__count">' + badge(db.unread[f.id]) + '</span></a></li>';
     }
     var tree = db.folders.map(function (fo) {
       var open = !ui.collapsed[fo.id];
-      return '<li><div class="folder"><button type="button" class="twisty" data-act="toggle-folder" data-id="' + fo.id + '" aria-expanded="' + open + '" aria-label="' + (open ? '折叠 ' : '展开 ') + esc(fo.name) + '">' + icon('chevron-down') + '</button>' +
-        '<a class="navitem" href="/folder/' + fo.id + '" data-act="go-folder" data-id="' + fo.id + '"' + cur(s.folder === fo.id) + '><span class="navitem__name">' + esc(fo.name) + '</span><span class="navitem__count">' + badge(folderUnread(fo.id)) + '</span></a></div>' +
+      return '<li><div class="folder"><button type="button" class="twisty" data-act="toggle-folder" data-id="' + fo.id + '" aria-expanded="' + open + '" aria-label="' + (open ? '折叠 ' : '展开 ') + esc(fo.name) + '">' + icon('chevron-right') + '</button>' +
+        '<a class="navitem navitem--folder" href="/folder/' + fo.id + '" data-act="go-folder" data-id="' + fo.id + '"' + cur(s.folder === fo.id) + '><span class="navitem__name">' + esc(fo.name) + '</span><span class="navitem__count">' + badge(folderUnread(fo.id)) + '</span></a></div>' +
         (open ? '<ul class="navlist navlist--children">' + feedsIn(fo.id).map(feedItem).join('') + '</ul>' : '') + '</li>';
     }).join('') + unfiled().map(feedItem).join('');
     var problems = problemFeeds().length;
     var t = currentTheme();
-    return '<nav class="sidebar" aria-label="订阅">' +
-      '<div class="sidebar__top">' + wordmark() +
-      '<button type="button" class="btn btn--sm" data-act="open-add">添加订阅</button></div>' +
-      '<div class="navgroup"><ul class="navlist">' + view('unread', '未读', totalUnread()) + view('all', '全部', 0) + view('starred', '星标', db.starred) + '</ul></div>' +
-      (db.feeds.length ? '<div class="navgroup"><div class="navgroup__label">订阅</div><ul class="navlist">' + tree + '</ul></div>' : '') +
-      '<div class="sidebar__footer">' +
-      (problems ? '<a class="sidebar__problems" href="/settings/feeds?status=problems" data-act="goto" data-state="settings-feeds-errors">' + problems + ' 个订阅异常</a>' : '') +
-      '<a href="/settings" data-act="goto" data-state="settings-feeds">设置</a>' +
-      '<div class="themes" role="radiogroup" aria-label="主题">' + THEMES.map(function (o) {
-        return '<button type="button" class="tabs__item" role="radio" aria-checked="' + (t === o[0]) + '" data-act="set-theme" data-v="' + o[0] + '">' + o[1] + '</button>';
-      }).join('') + '</div></div></nav>';
+    var tLabel = '主题：' + THEMES.filter(function (o) { return o[0] === t; })[0][1] + '（点击切换）';
+    return '<nav class="sidebar" aria-label="导航">' +
+      '<div class="sidebar__head">' + brand() + iconBtn('open-add', 'plus', '添加订阅') + '</div>' +
+      '<button type="button" class="searchbtn" data-act="open-command">' + icon('search') + '<span class="searchbtn__text">搜索或跳转</span><span class="searchbtn__keys">' + keys([MOD, 'K']) + '</span></button>' +
+      '<div class="sidebar__scroll"><ul class="navlist">' + view('unread', 'inbox', '未读', totalUnread()) + view('all', 'list', '全部', 0) + view('starred', 'star', '星标', db.starred) + '</ul>' +
+      (db.feeds.length ? '<div class="navgroup"><h2 class="navgroup__label">订阅</h2><ul class="navlist">' + tree + '</ul></div>' : '') + '</div>' +
+      '<div class="sidebar__foot">' +
+      (problems ? '<a class="sidebar__problems" href="/settings/feeds?status=problems" data-act="goto" data-state="settings-feeds-errors">' + icon('alert') + '<span>' + problems + ' 个订阅异常</span></a>' : '') +
+      '<div class="sidebar__row"><a class="navitem" href="/settings" data-act="goto" data-state="settings-feeds">' + icon('settings', 'navitem__icon') + '<span class="navitem__name">设置</span></a>' +
+      iconBtn('cycle-theme', THEME_ICON[t], tLabel) + '</div></div></nav>';
+  }
+
+  function segmented(items, current, act, label) {
+    return '<div class="seg" role="group" aria-label="' + label + '">' + items.map(function (o) {
+      return '<button type="button" class="seg__item" data-act="' + act + '" data-view="' + o[0] + '" aria-pressed="' + (current === o[0]) + '">' + o[1] + '</button>';
+    }).join('') + '</div>';
   }
 
   function listHeader() {
@@ -250,24 +269,23 @@
     var title = scopeTitle(s);
     var count = scopeUnread(s);
     var html = '<header class="listbar"><div class="listbar__row">' +
-      '<button type="button" class="btn btn--icon menu-btn" data-act="open-nav" aria-label="打开导航">' + icon('menu') + '</button>' +
-      '<div class="listbar__title"><h1 dir="auto">' + esc(title) + '</h1>' + (s.view !== 'starred' && count ? '<span class="listbar__count">' + num(count) + ' 篇未读</span>' : '') + '</div>' +
-      '<div class="listbar__tools">' + act('reload', '刷新', ' title="刷新列表 (r)"', ui.busy.reload ? 'is-busy' : '') +
-      (s.view !== 'starred' ? act('mark-all', '全部已读', ' title="全部标为已读 (Shift+A)"' + (count ? '' : ' disabled')) : '') + '</div></div>';
-    html += '<div class="listbar__tabs"' + (s.view !== 'starred' ? ' role="group" aria-label="显示"' : '') + '>' + (s.view !== 'starred' ? ['unread', 'all'].map(function (v) {
-      return '<button type="button" class="tabs__item" data-act="set-view" data-view="' + v + '" aria-pressed="' + (s.view === v) + '">' + (v === 'unread' ? '未读' : '全部') + '</button>';
-    }).join('') : '') + '</div>';
+      iconBtn('open-nav', 'menu', '打开导航', '', 'menu-btn') +
+      '<div class="listbar__title"><h1 dir="auto">' + esc(title) + '</h1>' + (s.view !== 'starred' && count ? '<span class="listbar__count" title="' + num(count) + ' 篇未读"><span class="sr">，</span>' + num(count) + '<span class="sr"> 篇未读</span></span>' : '') + '</div>' +
+      '<div class="listbar__tools">' + (s.view !== 'starred' ? segmented([['unread', '未读'], ['all', '全部']], s.view, 'set-view', '显示') : '') +
+      iconBtn('reload', 'refresh', '刷新列表 (r)', '', ui.busy.reload ? 'is-busy' : '') +
+      (s.view !== 'starred' ? iconBtn('mark-all', 'check-all', '全部标为已读 (Shift+A)', count ? '' : ' disabled') : '') + '</div></div>';
     if (s.feed != null) {
       var f = feedById(s.feed);
-      html += '<div class="feedstatus"><div class="feedstatus__line">' + statusHtml(f) + (f.enabled ? '<span>下次 ' + esc(relative(f.next_fetch_at)) + '</span>' : '') + '</div>' +
+      var st = feedStatus(f);
+      html += '<div class="feedstatus feedstatus--' + st.kind + '"><div class="feedstatus__line">' + statusHtml(f) + (f.enabled ? '<span class="feedstatus__next">下次 ' + esc(relative(f.next_fetch_at)) + '</span>' : '') + '</div>' +
         '<div class="feedstatus__actions">' +
-        (f.enabled ? act('refresh-feed', ui.busy.feed ? '刷新中' : '立即刷新', ' data-id="' + f.id + '"', 'act--strong' + (ui.busy.feed ? ' is-busy' : ''))
-          : act('resume-feed', '恢复抓取', ' data-id="' + f.id + '"', 'act--strong')) +
-        act('goto', '编辑订阅', ' data-state="settings-feed-edit"') + '</div></div>';
+        (f.enabled ? '<button type="button" class="btn btn--sm' + (ui.busy.feed ? ' is-busy' : '') + '" data-act="refresh-feed" data-id="' + f.id + '">' + icon('refresh') + (ui.busy.feed ? '刷新中' : '立即刷新') + '</button>'
+          : '<button type="button" class="btn btn--sm btn--primary" data-act="resume-feed" data-id="' + f.id + '">恢复抓取</button>') +
+        '<button type="button" class="btn btn--sm" data-act="goto" data-state="settings-feed-edit">编辑订阅</button></div></div>';
     }
     if (ui.confirm) {
       html += '<div class="confirmbar" role="alertdialog" aria-labelledby="confirm-text"><span id="confirm-text">将「' + esc(title) + '」中的 ' + num(count) + ' 篇未读文章标为已读？</span>' +
-        '<div class="confirmbar__actions"><button type="button" class="btn btn--sm btn--primary" data-act="mark-all-confirm">全部标为已读</button><button type="button" class="btn btn--sm" data-act="mark-all-cancel">取消</button></div></div>';
+        '<div class="confirmbar__actions"><button type="button" class="btn btn--sm" data-act="mark-all-cancel">取消</button><button type="button" class="btn btn--sm btn--primary" data-act="mark-all-confirm">全部标为已读</button></div></div>';
     }
     return html + '</header>';
   }
@@ -275,38 +293,44 @@
   function entryRow(e) {
     var f = feedById(e.feed_id) || {};
     var sel = ui.entry === e.id || ui.selected === e.id;
+    var name = e.title ? esc(e.title) : '（无标题）';
     return '<li class="entry' + (e.read ? ' is-read' : '') + (sel ? ' is-selected' : '') + '" id="entry-' + e.id + '">' +
       '<a class="entry__link" href="?entry=' + e.id + '" data-act="open-entry" data-id="' + e.id + '"' + (ui.entry === e.id ? ' aria-current="true"' : '') + '>' +
-      '<span class="entry__title" dir="auto">' + (e.read ? '' : '<span class="sr">未读：</span>') + (e.title ? esc(e.title) : '<span class="entry__untitled">（无标题）</span>') + '</span>' +
-      (e.summary_text ? '<span class="entry__summary" dir="auto">' + esc(e.summary_text) + '</span>' : '') +
-      '<span class="entry__meta"><span class="entry__feed" dir="auto">' + esc(f.title) + '</span><span class="entry__leader" aria-hidden="true"></span>' +
+      '<span class="entry__dot" aria-hidden="true"></span>' +
+      '<span class="entry__top"><span class="entry__feed" dir="auto">' + esc(f.title) + '</span>' +
+      (e.starred ? icon('star', 'entry__star') + '<span class="sr">已加星标</span>' : '') +
       '<time class="entry__time" datetime="' + new Date(e.sort_at * 1000).toISOString() + '">' + esc(listTime(e.sort_at)) + '</time></span>' +
-      (e.starred ? '<span class="entry__ribbon"><span class="sr">已加星标</span></span>' : '') +
-      '</a></li>';
+      '<span class="entry__title" dir="auto">' + (e.read ? '' : '<span class="sr">未读：</span>') + (e.title ? name : '<span class="entry__untitled">' + name + '</span>') + '</span>' +
+      (e.summary_text ? '<span class="entry__summary" dir="auto">' + esc(e.summary_text) + '</span>' : '') +
+      '</a><span class="entry__quick">' +
+      iconBtn('quick-star', 'star', (e.starred ? '取消星标：' : '加星标：') + (e.title ? esc(e.title) : '无标题'), ' data-id="' + e.id + '" aria-pressed="' + e.starred + '"', e.starred ? 'is-on' : '') +
+      iconBtn('quick-read', e.read ? 'unread' : 'check', (e.read ? '标为未读：' : '标为已读：') + (e.title ? esc(e.title) : '无标题'), ' data-id="' + e.id + '"') +
+      '</span></li>';
   }
 
   function listBody() {
     if (ui.data === 'loading') {
       var sk = '';
-      for (var i = 0; i < 6; i++) {
-        sk += '<div><span class="skeleton" style="width:' + (88 - i * 6) + '%;height:1rem"></span><span class="skeleton" style="width:96%"></span><span class="skeleton" style="width:62%"></span></div>';
+      for (var i = 0; i < 7; i++) {
+        sk += '<div class="skeleton-row"><span class="skeleton" style="width:' + (34 + (i % 3) * 8) + '%"></span><span class="skeleton skeleton--title" style="width:' + (86 - i * 5) + '%"></span><span class="skeleton" style="width:' + (92 - (i % 2) * 20) + '%"></span></div>';
       }
       return '<p class="sr" role="status">加载中…</p><div class="skeletons" aria-hidden="true">' + sk + '</div>';
     }
     if (ui.data === 'error') {
-      return '<div class="listerror">' + notice('danger', '无法加载文章列表', '网络连接失败，请检查网络后重试。<span class="notice__actions">' + act('retry', '重试', '', 'act--strong') + '</span>', 'alert') + '</div>';
+      return '<div class="listerror">' + notice('danger', '无法加载文章列表', '网络连接失败，请检查网络后重试。', 'alert') +
+        '<button type="button" class="btn btn--sm" data-act="retry">' + icon('refresh') + '重试</button></div>';
     }
     if (ui.data === 'first-run') {
-      return '<div class="empty"><h2 class="empty__title">还没有订阅</h2>' +
+      return '<div class="empty">' + icon('rss', 'empty__icon') + '<h2 class="empty__title">还没有订阅</h2>' +
         '<p class="empty__body">添加 Feed 地址、网站首页或 GitHub 仓库，也可以从其他阅读器导入 OPML。</p>' +
-        '<div class="empty__actions"><button type="button" class="btn btn--primary" data-act="open-add">添加订阅</button>' +
+        '<div class="empty__actions"><button type="button" class="btn btn--primary" data-act="open-add">' + icon('plus') + '添加订阅</button>' +
         '<button type="button" class="btn" data-act="goto" data-state="settings-opml">导入 OPML</button></div></div>';
     }
     var ids = ui.list;
     if (!ids.length) {
       var unreadView = ui.scope.view === 'unread';
-      return '<div class="empty"><h2 class="empty__title">' + (unreadView ? '没有未读文章' : '没有文章') + '</h2>' +
-        (unreadView ? '<div class="empty__actions">' + act('set-view', '查看全部文章', ' data-view="all"', 'act--strong') + '</div>' : '') + '</div>';
+      return '<div class="empty">' + icon(unreadView ? 'check-circle' : 'inbox', 'empty__icon') + '<h2 class="empty__title">' + (unreadView ? '没有未读文章' : '没有文章') + '</h2>' +
+        (unreadView ? '<p class="empty__body">新文章抓取后会出现在这里。</p><div class="empty__actions"><button type="button" class="btn" data-act="set-view" data-view="all">查看全部文章</button></div>' : '') + '</div>';
     }
     var html = '<ol class="entries" aria-label="文章">', last = '';
     ids.forEach(function (id) {
@@ -319,20 +343,16 @@
     return html;
   }
 
-  // Nothing open: the pane is a title page for the current scope.
-  function titlePage() {
-    if (ui.data === 'first-run') return '<div class="titlepage" aria-hidden="true"><p class="titlepage__title">Nano<span class="wordmark__rss">rss</span></p><span class="titlepage__rule"></span></div>';
-    if (ui.data === 'loading' || ui.data === 'error') return '<div class="titlepage" aria-hidden="true"></div>';
-    var count = scopeUnread(ui.scope);
-    return '<div class="titlepage"><p class="titlepage__title" dir="auto" aria-hidden="true">' + esc(scopeTitle(ui.scope)) + '</p>' +
-      (ui.scope.view !== 'starred' && count ? '<p class="titlepage__sub" aria-hidden="true">' + num(count) + ' 篇未读</p>' : '') +
-      '<span class="titlepage__rule"></span>' +
-      '<p class="titlepage__hint">' + (db.settings.keyboard_shortcuts ? '按 <kbd>j</kbd> 打开下一篇，按 <kbd>?</kbd> 查看全部快捷键' : '选择一篇文章开始阅读') + '</p></div>';
+  // Nothing open: a quiet placeholder that teaches the two shortcuts that matter.
+  function blankPane() {
+    if (ui.data) return '<div class="blank" aria-hidden="true">' + icon('logo', 'blank__mark') + '</div>';
+    return '<div class="blank">' + icon('logo', 'blank__mark') + '<p class="blank__title">选择一篇文章开始阅读</p>' +
+      (db.settings.keyboard_shortcuts ? '<ul class="blank__keys"><li><span class="blank__k">' + keys(['j']) + '</span><span>打开下一篇</span></li><li><span class="blank__k">' + keys([MOD, 'K']) + '</span><span>搜索或跳转</span></li><li><span class="blank__k">' + keys(['?']) + '</span><span>全部快捷键</span></li></ul>' : '') + '</div>';
   }
 
   function articlePane() {
     var e = ui.entry && entryById(ui.entry);
-    if (!e || ui.data) return titlePage();
+    if (!e || ui.data) return blankPane();
     var f = feedById(e.feed_id) || {};
     var d = db.detail[e.id] || {};
     var idx = ui.list.indexOf(e.id);
@@ -341,37 +361,43 @@
     var content = d.content_html ? d.content_html : e.summary_text ? '<p>' + esc(e.summary_text) + '</p>' : '<p class="muted">（没有正文）</p>';
     var readLabel = e.read ? '标为未读' : '标为已读';
     var starLabel = e.starred ? '已加星标' : '加星标';
-    var original = e.url ? '<a class="act" href="' + esc(e.url) + '" target="_blank" rel="noopener noreferrer" title="打开原文 (v)">原文' + icon('external', 'icon--sm') + '</a>' : '';
     function foot(dir, label, n) {
-      return '<button type="button" class="pagefoot__link' + (dir === 'next' ? ' pagefoot__link--next' : '') + '" data-act="' + dir + '"' + (n ? '' : ' disabled') + '>' +
-        '<span>' + label + '</span><span dir="auto">' + (n ? esc(n.title || '（无标题）') : '') + '</span></button>';
+      return '<button type="button" class="pager__link pager__link--' + dir + '" data-act="' + dir + '"' + (n ? '' : ' disabled') + '>' +
+        '<span class="pager__label">' + icon(dir === 'next' ? 'arrow-down' : 'arrow-up') + label + '</span><span class="pager__title" dir="auto">' + (n ? esc(n.title || '（无标题）') : '没有了') + '</span></button>';
     }
-    return '<header class="runhead">' +
-      '<button type="button" class="act back-btn" data-act="close-entry">' + icon('chevron-left', 'icon--sm') + '返回列表</button>' +
-      '<a class="runhead__title" href="/feed/' + f.id + '" data-act="go-feed" data-id="' + f.id + '" dir="auto">' + esc(f.title) + '</a>' +
-      '<div class="runhead__acts">' + act('toggle-read', readLabel, ' title="切换已读 (m)"', 'desk-only') +
-      act('toggle-star', starLabel, ' aria-pressed="' + e.starred + '" title="切换星标 (s)"', 'desk-only') + original + '</div></header>' +
-      '<div class="page">' +
-      (e.starred ? '<button type="button" class="ribbon" data-act="toggle-star" aria-label="取消星标" title="取消星标 (s)"></button>' : '') +
-      '<header class="chapter">' +
-      '<h1 class="chapter__title" dir="auto">' + (e.url ? '<a href="' + esc(e.url) + '" target="_blank" rel="noopener noreferrer">' : '') + (e.title ? esc(e.title) : '（无标题）') + (e.url ? '</a>' : '') + '</h1>' +
-      '<p class="chapter__byline">' + (e.author ? '<span dir="auto">' + esc(e.author) + '</span>' : '') + '<time datetime="' + new Date((e.published_at || e.sort_at) * 1000).toISOString() + '">' + esc(dateTime(e.published_at || e.sort_at)) + '</time>' + (e.url ? '<span>' + esc(hostname(e.url)) + '</span>' : '') + '</p>' +
-      '<div class="chapter__rule"></div></header>' +
+    return '<header class="artbar">' +
+      '<button type="button" class="act back-btn" data-act="close-entry">' + icon('chevron-left') + '返回列表</button>' +
+      (ui.zen ? '<button type="button" class="act zen-exit" data-act="toggle-zen">' + icon('chevron-left') + '退出专注</button>' : '') +
+      '<div class="artbar__nav">' + iconBtn('prev', 'chevron-up', '上一篇 (k)', prevE ? '' : ' disabled') + iconBtn('next', 'chevron-down', '下一篇 (j)', nextE ? '' : ' disabled') +
+      '<span class="artbar__pos">' + (idx + 1) + ' / ' + ui.list.length + '</span></div>' +
+      '<div class="artbar__acts">' +
+      '<button type="button" class="act" data-act="toggle-read" title="切换已读 (m)">' + icon(e.read ? 'unread' : 'check') + '<span class="act__label">' + readLabel + '</span></button>' +
+      '<button type="button" class="act' + (e.starred ? ' is-on' : '') + '" data-act="toggle-star" aria-pressed="' + e.starred + '" title="切换星标 (s)">' + icon('star') + '<span class="act__label">' + starLabel + '</span></button>' +
+      (e.url ? '<a class="act" href="' + esc(e.url) + '" target="_blank" rel="noopener noreferrer" title="打开原文 (v)">' + icon('external') + '<span class="act__label">原文</span></a>' : '') +
+      '<span class="artbar__sep" aria-hidden="true"></span>' +
+      iconBtn('toggle-zen', 'focus', ui.zen ? '退出专注阅读 (f)' : '专注阅读 (f)', ' aria-pressed="' + !!ui.zen + '"', 'zen-btn') +
+      '</div></header>' +
+      '<div class="article">' +
+      '<header class="article__head">' +
+      '<a class="article__feed" href="/feed/' + f.id + '" data-act="go-feed" data-id="' + f.id + '">' + monogram(f.title) + '<span dir="auto">' + esc(f.title) + '</span></a>' +
+      '<h1 class="article__title" dir="auto">' + (e.url ? '<a href="' + esc(e.url) + '" target="_blank" rel="noopener noreferrer">' : '') + (e.title ? esc(e.title) : '（无标题）') + (e.url ? '</a>' : '') + '</h1>' +
+      '<p class="article__meta">' + (e.author ? '<span dir="auto">' + esc(e.author) + '</span>' : '') + '<time datetime="' + new Date((e.published_at || e.sort_at) * 1000).toISOString() + '">' + esc(dateTime(e.published_at || e.sort_at)) + '</time>' + (e.url ? '<span>' + esc(hostname(e.url)) + '</span>' : '') + '</p>' +
+      '</header>' +
       '<div class="prose" dir="auto">' + content + '</div>' +
       (e.enclosures && e.enclosures.length ? '<section class="enclosures"><h2>附件</h2>' + e.enclosures.map(function (x) {
-        return '<a class="enclosure" href="' + esc(x.url) + '" target="_blank" rel="noopener noreferrer"><span class="enclosure__name">' + esc(x.type || '附件') + '</span><span class="muted">' + esc(hostname(x.url)) + '</span>' + (x.length ? '<span class="muted">' + bytes(x.length) + '</span>' : '') + '</a>';
+        return '<a class="enclosure" href="' + esc(x.url) + '" target="_blank" rel="noopener noreferrer">' + icon('paperclip') + '<span class="enclosure__name">' + esc(x.type || '附件') + '</span><span class="muted">' + esc(hostname(x.url)) + '</span>' + (x.length ? '<span class="muted">' + bytes(x.length) + '</span>' : '') + '</a>';
       }).join('') + '</section>' : '') +
-      '<nav class="pagefoot" aria-label="文章导航">' + foot('prev', '上一篇', prevE) +
-      '<span class="folio">' + (idx + 1) + ' / ' + ui.list.length + '</span>' + foot('next', '下一篇', nextE) + '</nav></div>' +
+      '<nav class="pager" aria-label="文章导航">' + foot('prev', '上一篇', prevE) + foot('next', '下一篇', nextE) + '</nav></div>' +
       '<nav class="mobile-actions" aria-label="文章操作">' +
-      act('prev', '上一篇', prevE ? '' : ' disabled') + act('toggle-read', readLabel) +
-      act('toggle-star', starLabel, ' aria-pressed="' + e.starred + '"') +
-      (e.url ? '<a class="act" href="' + esc(e.url) + '" target="_blank" rel="noopener noreferrer">原文</a>' : '<span></span>') +
-      act('next', '下一篇', nextE ? '' : ' disabled') + '</nav>';
+      '<button type="button" class="mact" data-act="prev"' + (prevE ? '' : ' disabled') + '>' + icon('chevron-up') + '<span>上一篇</span></button>' +
+      '<button type="button" class="mact" data-act="toggle-read">' + icon(e.read ? 'unread' : 'check') + '<span>' + readLabel + '</span></button>' +
+      '<button type="button" class="mact' + (e.starred ? ' is-on' : '') + '" data-act="toggle-star" aria-pressed="' + e.starred + '">' + icon('star') + '<span>' + starLabel + '</span></button>' +
+      (e.url ? '<a class="mact" href="' + esc(e.url) + '" target="_blank" rel="noopener noreferrer">' + icon('external') + '<span>原文</span></a>' : '<span></span>') +
+      '<button type="button" class="mact" data-act="next"' + (nextE ? '' : ' disabled') + '>' + icon('chevron-down') + '<span>下一篇</span></button></nav>';
   }
 
   function reader() {
-    return '<div class="reader' + (ui.entry && !ui.data ? ' has-entry' : '') + (ui.navOpen ? ' nav-open' : '') + '">' +
+    return '<div class="reader' + (ui.entry && !ui.data ? ' has-entry' : '') + (ui.navOpen ? ' nav-open' : '') + (ui.zen && ui.entry ? ' is-zen' : '') + '">' +
       '<div class="pane pane--nav">' + sidebar() + '</div>' +
       '<button type="button" class="scrim" data-act="close-nav" aria-label="关闭导航" tabindex="-1"></button>' +
       '<section class="pane pane--list" aria-label="文章列表">' + listHeader() + listBody() + '</section>' +
@@ -392,8 +418,8 @@
       '<option value="direct"' + (mode === 'direct' ? ' selected' : '') + '>直连</option>' +
       db.proxies.map(function (p) { return '<option value="p' + p.id + '"' + (mode === 'proxy' && proxyId === p.id ? ' selected' : '') + '>代理 ' + esc(p.name) + '</option>'; }).join('') + '</select></label>';
   }
-  function sheet(id, title, body, foot) {
-    return '<div class="overlay" data-act="overlay"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="' + id + '">' +
+  function sheet(id, title, body, foot, cls) {
+    return '<div class="overlay" data-act="overlay"><div class="dialog' + (cls ? ' ' + cls : '') + '" role="dialog" aria-modal="true" aria-labelledby="' + id + '">' +
       '<div class="dialog__head"><h2 id="' + id + '">' + title + '</h2>' + closeBtn() + '</div>' +
       '<div class="dialog__body">' + body + '</div><div class="dialog__foot">' + foot + '</div></div></div>';
   }
@@ -409,8 +435,8 @@
       '<span class="field__hint">Feed 地址、网站首页，或 <code>owner/repo</code></span></label>';
     var foot;
     if (gh && a.step !== 'found') {
-      body += '<p class="detected">GitHub 仓库 <strong>' + esc(gh[1] + '/' + gh[2]) + '</strong></p>' +
-        '<fieldset><legend class="legend">子源</legend><div class="checks-inline">' + check('Releases', true) + check('Commits', false) + check('Tags', false) + '</div></fieldset>' +
+      body += '<p class="detected">' + icon('branch') + '<span>GitHub 仓库 <strong>' + esc(gh[1] + '/' + gh[2]) + '</strong></span></p>' +
+        '<fieldset><legend class="legend">子源</legend><div class="checks-inline">' + pill('Releases', true) + pill('Commits', false) + pill('Tags', false) + '</div></fieldset>' +
         '<div class="grid2">' + folderSelect('add-folder') + networkSelect('add-net', 'inherit') + '</div>';
       foot = '<button type="button" class="btn" data-act="close-dialog">取消</button>' + primary('add-subscribe-github', '订阅', '订阅中…');
     } else if (a.step === 'found') {
@@ -420,48 +446,107 @@
       foot = '<button type="button" class="btn" data-act="add-back">返回</button>' + primary('add-subscribe', '订阅', '订阅中…');
     } else {
       if (a.step === 'failed') {
-        body += '<div class="notice notice--danger" role="alert" id="add-err"><span class="notice__title">无法订阅这个地址</span><span class="mono">HTTP 404 Not Found</span></div>';
+        body += '<div class="notice notice--danger" role="alert" id="add-err">' + icon('alert', 'notice__icon') + '<div class="notice__text"><span class="notice__title">无法订阅这个地址</span><span class="mono">HTTP 404 Not Found</span></div></div>';
       }
-      body += '<details class="disclose"><summary>网络</summary><div>' + networkSelect('add-net', 'inherit') + '</div></details>';
+      body += '<details class="disclose"><summary>' + icon('chevron-right') + '网络</summary><div>' + networkSelect('add-net', 'inherit') + '</div></details>';
       foot = '<button type="button" class="btn" data-act="close-dialog">取消</button>' + primary('add-find', '查找订阅源', '查找中…', !a.value.trim());
     }
     return sheet('add-title', '添加订阅', body, foot);
   }
+  // Checkbox drawn as a toggle chip (GitHub sub-feeds).
+  function pill(label, checked) {
+    return '<label class="pill"><input type="checkbox"' + (checked ? ' checked' : '') + '><span>' + icon('check') + label + '</span></label>';
+  }
 
   var HELP = [
-    ['阅读', [[['j', 'k'], '下一篇 / 上一篇并打开'], [['n', 'p'], '下一篇 / 上一篇（不打开）'], [['o', 'Enter'], '打开选中文章'], [['v'], '在新标签页打开原文'], [['Esc'], '关闭文章 / 对话框']]],
+    ['阅读', [[['j', 'k'], '下一篇 / 上一篇并打开'], [['n', 'p'], '下一篇 / 上一篇（不打开）'], [['o', 'Enter'], '打开选中文章'], [['f'], '专注阅读'], [['v'], '在新标签页打开原文'], [['Esc'], '关闭文章 / 对话框']]],
     ['标记', [[['m'], '切换已读'], [['s'], '切换星标'], [['Shift', 'A'], '当前范围全部标为已读'], [['r'], '刷新列表']]],
-    ['转到', [[['g', 'u'], '转到 未读'], [['g', 'a'], '转到 全部'], [['g', 's'], '转到 星标'], [['?'], '显示快捷键']]]
+    ['转到', [[[MOD, 'K'], '搜索或跳转'], [['g', 'u'], '转到 未读'], [['g', 'a'], '转到 全部'], [['g', 's'], '转到 星标'], [['?'], '显示快捷键']]]
   ];
   function helpDialog() {
-    var body = HELP.map(function (g) {
+    var body = '<div class="shortcuts-grid">' + HELP.map(function (g) {
       return '<div><h3 class="shortcuts__group">' + g[0] + '</h3><dl class="shortcuts">' + g[1].map(function (h) {
-        return '<dt>' + h[0].map(function (k) { return '<kbd>' + esc(k) + '</kbd>'; }).join('') + '</dt><dd>' + esc(h[1]) + '</dd>';
+        return '<div class="shortcuts__row"><dt>' + esc(h[1]) + '</dt><dd>' + keys(h[0]) + '</dd></div>';
       }).join('') + '</dl></div>';
-    }).join('');
-    return sheet('help-title', '键盘快捷键', body, '<span class="field__hint">可在「设置」的「通用」中关闭快捷键。</span><button type="button" class="btn" data-act="close-dialog">关闭</button>');
+    }).join('') + '</div>';
+    return sheet('help-title', '键盘快捷键', body, '<span class="field__hint">可在「设置」的「通用」中关闭快捷键。</span><button type="button" class="btn" data-act="close-dialog">关闭</button>', 'dialog--wide');
+  }
+
+  /* ---------------- command palette ---------------- */
+
+  // Commands are what the reader can already do; feeds and folders are jump targets.
+  // No article full-text search: the backend has no search API.
+  function commands() {
+    var t = currentTheme();
+    var nextTheme = { system: 'light', light: 'dark', dark: 'system' }[t];
+    var list = [
+      { group: '操作', icon: 'plus', label: '添加订阅', run: function () { ACT['open-add'](); } },
+      { group: '操作', icon: 'check-all', label: '全部标为已读', keys: ['Shift', 'A'], when: ui.screen === 'reader' && ui.scope.view !== 'starred', run: function () { ui.dialog = null; ACT['mark-all'](); } },
+      { group: '操作', icon: 'refresh', label: '刷新列表', keys: ['r'], when: ui.screen === 'reader', run: function () { ui.dialog = null; ACT.reload(); } },
+      { group: '操作', icon: 'focus', label: ui.zen ? '退出专注阅读' : '专注阅读', keys: ['f'], when: ui.screen === 'reader' && !!ui.entry, run: function () { ui.dialog = null; ACT['toggle-zen'](); } },
+      { group: '操作', icon: THEME_ICON[nextTheme], label: '切换主题：' + THEMES.filter(function (o) { return o[0] === nextTheme; })[0][1], run: function () { ui.dialog = null; ACT['cycle-theme'](); } },
+      { group: '操作', icon: 'keyboard', label: '键盘快捷键', keys: ['?'], run: function () { ui.dialog = 'help'; render(); } },
+      { group: '转到', icon: 'inbox', label: '未读', keys: ['g', 'u'], run: function () { jump({ view: 'unread' }); } },
+      { group: '转到', icon: 'list', label: '全部', keys: ['g', 'a'], run: function () { jump({ view: 'all' }); } },
+      { group: '转到', icon: 'star', label: '星标', keys: ['g', 's'], run: function () { jump({ view: 'starred' }); } },
+      { group: '转到', icon: 'settings', label: '设置', run: function () { goto('settings-feeds'); } }
+    ];
+    if (problemFeeds().length) list.push({ group: '转到', icon: 'alert', label: '异常订阅', run: function () { goto('settings-feeds-errors'); } });
+    db.folders.forEach(function (fo) { list.push({ group: '文件夹', icon: 'folder', label: fo.name, meta: feedsIn(fo.id).length + ' 个订阅', run: function () { jump({ view: 'unread', folder: fo.id }); } }); });
+    db.feeds.forEach(function (f) { list.push({ group: '订阅', mono: f.title, label: f.title, meta: db.unread[f.id] ? db.unread[f.id] + ' 篇未读' : '', run: function () { jump({ view: 'all', feed: f.id }); } }); });
+    var q = (ui.cmd.q || '').trim().toLowerCase();
+    return list.filter(function (c) { return c.when !== false && (!q || c.label.toLowerCase().indexOf(q) >= 0); });
+  }
+  function jump(scope) {
+    ui.dialog = null;
+    if (ui.screen !== 'reader') { goto('reader-list'); }
+    setScope(scope);
+  }
+
+  function commandDialog() {
+    var items = commands();
+    if (ui.cmd.active >= items.length) ui.cmd.active = Math.max(0, items.length - 1);
+    var html = '', last = '';
+    items.forEach(function (c, i) {
+      if (c.group !== last) {
+        if (last) html += '</div>';
+        html += '<div class="palette__group" role="group" aria-labelledby="cmd-g' + i + '"><div class="palette__label" id="cmd-g' + i + '">' + c.group + '</div>';
+        last = c.group;
+      }
+      html += '<div class="palette__item" role="option" id="cmd-opt-' + i + '" data-act="cmd-run" data-i="' + i + '" aria-selected="' + (i === ui.cmd.active) + '">' +
+        (c.mono ? monogram(c.mono) : icon(c.icon)) + '<span class="palette__text" dir="auto">' + esc(c.label) + '</span>' +
+        (c.meta ? '<span class="palette__meta">' + esc(c.meta) + '</span>' : '') + (c.keys ? '<span class="palette__keys">' + keys(c.keys) + '</span>' : '') + '</div>';
+    });
+    if (last) html += '</div>';
+    return '<div class="overlay overlay--palette" data-act="overlay"><div class="palette" role="dialog" aria-modal="true" aria-label="搜索或跳转">' +
+      '<div class="palette__search">' + icon('search') + '<input id="cmd-input" class="palette__input" type="text" role="combobox" aria-expanded="true" aria-controls="cmd-list" aria-autocomplete="list"' +
+      (items.length ? ' aria-activedescendant="cmd-opt-' + ui.cmd.active + '"' : '') + ' placeholder="搜索订阅、文件夹或命令" autocomplete="off" spellcheck="false" value="' + esc(ui.cmd.q) + '" data-act-input="cmd"><kbd>Esc</kbd></div>' +
+      '<div class="palette__list" id="cmd-list" role="listbox" aria-label="结果">' + (html || '<p class="palette__empty">没有匹配的订阅或命令</p>') + '</div>' +
+      '<div class="palette__foot"><span>' + keys(['↑', '↓']) + '选择</span><span>' + keys(['Enter']) + '执行</span><span>' + keys(['Esc']) + '关闭</span></div></div></div>';
   }
 
   function dialog() {
     if (ui.dialog === 'add') return addDialog();
     if (ui.dialog === 'help') return helpDialog();
+    if (ui.dialog === 'command') return commandDialog();
     return '';
   }
 
   /* ---------------- settings ---------------- */
 
   var SECTIONS = [
-    { group: '内容', items: [['feeds', '订阅'], ['folders', '文件夹'], ['github', 'GitHub'], ['opml', 'OPML']] },
-    { group: '分享', items: [['collections', '公开集合']] },
-    { group: '系统', items: [['proxies', '代理'], ['general', '通用'], ['account', '账户']] }
+    { group: '内容', items: [['feeds', '订阅', 'rss'], ['folders', '文件夹', 'folder'], ['github', 'GitHub', 'branch'], ['opml', 'OPML', 'upload']] },
+    { group: '分享', items: [['collections', '公开集合', 'share']] },
+    { group: '系统', items: [['proxies', '代理', 'globe'], ['general', '通用', 'settings'], ['account', '账户', 'user']] }
   ];
 
   function settings() {
-    var nav = '<nav class="settings__nav" aria-label="设置分区">' + wordmark() +
-      '<a class="act settings__back" href="/unread" data-act="goto" data-state="reader">' + icon('chevron-left', 'icon--sm') + '返回阅读</a>' +
+    var nav = '<nav class="settings__nav" aria-label="设置分区">' +
+      '<div class="settings__navhead"><a class="act settings__back" href="/unread" data-act="goto" data-state="reader">' + icon('chevron-left') + '返回阅读</a>' +
+      iconBtn('open-command', 'search', '搜索或跳转 (' + MOD + '+K)') + '</div>' +
       SECTIONS.map(function (g) {
-        return '<div class="navgroup"><div class="navgroup__label">' + g.group + '</div><ul class="navlist">' + g.items.map(function (it) {
-          return '<li><a class="navitem" href="/settings/' + it[0] + '" data-act="goto" data-state="settings-' + it[0] + '"' + (ui.section === it[0] ? ' aria-current="page"' : '') + '><span class="navitem__name">' + it[1] + '</span></a></li>';
+        return '<div class="navgroup"><h2 class="navgroup__label">' + g.group + '</h2><ul class="navlist">' + g.items.map(function (it) {
+          return '<li><a class="navitem" href="/settings/' + it[0] + '" data-act="goto" data-state="settings-' + it[0] + '"' + (ui.section === it[0] ? ' aria-current="page"' : '') + '>' + icon(it[2], 'navitem__icon') + '<span class="navitem__name">' + it[1] + '</span></a></li>';
         }).join('') + '</ul></div>';
       }).join('') + '</nav>';
     var page = { feeds: pageFeeds, folders: pageFolders, github: pageGithub, collections: pageCollections, proxies: pageProxies, opml: pageOpml, general: pageGeneral, account: pageAccount }[ui.section]();
@@ -629,7 +714,7 @@
         var t = ui.tests && ui.tests[p.id];
         var result = t === 'running' ? '<span class="status"><span class="spinner"></span>测试中…</span>'
           : t ? (t.ok ? '<span class="status status--ok">连接正常（HTTP ' + t.status + '，' + t.elapsed_ms + ' ms）</span>' : '<span class="status status--danger">' + esc(t.error) + '</span>') : '';
-        return '<li class="table__row"><div class="table__main"><div class="table__title"><span class="table__name">' + esc(p.name) + '</span>' + (p.is_default ? tag('默认', 'accent') : '') + '</div>' +
+        return '<li class="table__row"><div class="table__main"><div class="table__title"><span class="table__name">' + esc(p.name) + '</span>' + (p.is_default ? tag('默认') : '') + '</div>' +
           '<div class="table__url">' + esc(p.scheme + '://' + (p.username ? p.username + '@' : '') + p.host + ':' + p.port) + '</div>' +
           '<div class="table__sub">' + (p.has_password ? '<span>已设置密码</span>' : '') + '<span>' + p.feeds_using + ' 个订阅使用</span>' + result + '</div></div>' +
           '<div class="table__actions">' + act('test-proxy', '测试', ' data-id="' + p.id + '"' + (t === 'running' ? ' disabled' : '')) + act('noop', '编辑') +
@@ -697,7 +782,7 @@
   /* ---------------- auth ---------------- */
 
   function authHead(href, title, desc) {
-    return '<div class="auth__head">' + wordmark(href) + '<span class="titlepage__rule"></span><h1>' + title + '</h1>' + (desc ? '<p>' + desc + '</p>' : '') + '</div>';
+    return '<div class="auth__head"><a class="auth__mark" href="' + href + '" aria-label="NanoRSS">' + icon('logo') + '</a><h1>' + title + '</h1>' + (desc ? '<p>' + desc + '</p>' : '') + '</div>';
   }
 
   function login() {
@@ -739,7 +824,7 @@
     var html = ui.screen === 'settings' ? settings() : ui.screen === 'login' ? login() : ui.screen === 'setup' ? setup() : reader();
     sec.innerHTML = html;
     var target = ui.focus ? sec.querySelector(ui.focus) : null;
-    if (!target && ui.dialog && !openDialog) target = sec.querySelector('[role="dialog"] button, [role="dialog"] input');
+    if (!target && ui.dialog && !openDialog) target = sec.querySelector('[role="dialog"] input, [role="dialog"] button');
     if (!target && !ui.dialog && openDialog) target = (opener && sec.querySelector(opener)) || sec.querySelector('.entry.is-selected .entry__link, .entry__link');
     if (target) target.focus();
     if (!ui.dialog) opener = null;
@@ -811,7 +896,12 @@
     'open-nav': function () { ui.navOpen = true; render(); },
     'close-nav': function () { ui.navOpen = false; render(); },
     'open-entry': function (el) { openEntry(+el.dataset.id); },
-    'close-entry': function () { ui.entry = null; render(); },
+    'quick-star': function (el) { var e = entryById(+el.dataset.id); e.starred = !e.starred; db.starred += e.starred ? 1 : -1; ui.focus = '[data-act="quick-star"][data-id="' + e.id + '"]'; render(); announce(e.starred ? '已加星标' : '已取消星标'); },
+    'quick-read': function (el) { var e = entryById(+el.dataset.id); setRead(e, !e.read); ui.focus = '[data-act="quick-read"][data-id="' + e.id + '"]'; render(); announce(e.read ? '已标为已读' : '已标为未读'); },
+    'toggle-zen': function () { if (!ui.entry) return; ui.zen = !ui.zen; ui.focus = '.zen-btn'; render(); announce(ui.zen ? '已进入专注阅读' : '已退出专注阅读'); },
+    'open-command': function () { ui.dialog = 'command'; ui.cmd = { q: '', active: 0 }; ui.focus = '#cmd-input'; render(); },
+    'cmd-run': function (el) { runCommand(+el.dataset.i); },
+    'close-entry': function () { ui.entry = null; ui.zen = false; render(); },
     'prev': function () { step(-1); },
     'next': function () { step(1); },
     'toggle-read': function () { var e = entryById(ui.entry); setRead(e, !e.read); render(); announce(e.read ? '已标为已读' : '已标为未读'); },
@@ -868,6 +958,13 @@
     'noop': function (el, ev) { if (ev) ev.preventDefault(); }
   };
 
+  function runCommand(i) {
+    var c = commands()[i];
+    if (!c) return;
+    c.run();
+    if (ui.dialog === 'command') { ui.dialog = null; render(); }
+  }
+
   var SUBMIT = {
     'save-feed': function () { ui.editing = null; render(); toast('已保存'); },
     'create-folder': function (form) { var v = form.querySelector('input').value.trim(); if (!v) return; db.folders.push({ id: 99, name: v, position: 99 }); render(); },
@@ -903,6 +1000,10 @@
       if (before !== after) { ui.focus = '#add-url'; render(); var inp = doc.querySelector('#add-url'); if (inp) inp.setSelectionRange(inp.value.length, inp.value.length); }
       else { var btn = doc.querySelector('[data-act="add-find"]'); if (btn) btn.disabled = !el.value.trim(); }
     }
+    if (el.dataset.actInput === 'cmd') {
+      ui.cmd.q = el.value; ui.cmd.active = 0; var at = el.selectionStart; render();
+      var ci = doc.getElementById('cmd-input'); if (ci) { ci.focus(); ci.setSelectionRange(at, at); }
+    }
     if (el.dataset.actInput === 'feed-query') {
       ui.query = el.value; var pos = el.selectionStart; render();
       var q = doc.querySelector('[data-act-input="feed-query"]'); if (q) { q.focus(); q.setSelectionRange(pos, pos); }
@@ -922,9 +1023,26 @@
 
   var pendingG = false;
   doc.addEventListener('keydown', function (ev) {
-    if (!ui || ui.screen !== 'reader') return;
+    if (!ui || (ui.screen !== 'reader' && ui.screen !== 'settings')) return;
     var t = ev.target;
     if (ui.dialog && ev.key === 'Escape') { ev.preventDefault(); ui.dialog = null; render(); return; }
+    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && (ev.key === 'k' || ev.key === 'K')) {
+      ev.preventDefault();
+      if (ui.dialog === 'command') { ui.dialog = null; render(); } else if (!ui.dialog) { ACT['open-command'](); }
+      return;
+    }
+    if (ui.dialog === 'command' && (ev.key === 'ArrowDown' || ev.key === 'ArrowUp' || ev.key === 'Enter')) {
+      ev.preventDefault();
+      if (ev.key === 'Enter') { runCommand(ui.cmd.active); return; }
+      var n = commands().length;
+      if (n) ui.cmd.active = (ui.cmd.active + (ev.key === 'ArrowDown' ? 1 : -1) + n) % n;
+      var ci = doc.getElementById('cmd-input'), at = ci ? ci.selectionStart : 0;
+      render();
+      ci = doc.getElementById('cmd-input'); if (ci) { ci.focus(); ci.setSelectionRange(at, at); }
+      var opt = doc.getElementById('cmd-opt-' + ui.cmd.active); if (opt) opt.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    if (ui.screen !== 'reader') return;
     if (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || ev.metaKey || ev.ctrlKey || ev.altKey) return;
     var k = ev.key;
     // Enter on a focused link or button keeps its native meaning (as in production keyboard.ts).
@@ -942,11 +1060,12 @@
       p: function () { var i = ui.list.indexOf(ui.selected || ui.entry); var n = ui.list[i - 1]; if (n) { ui.selected = n; render(); } },
       o: function () { if (ui.selected) openEntry(ui.selected); }, Enter: function () { if (ui.selected && t === doc.body) openEntry(ui.selected); },
       m: function () { if (ui.entry) ACT['toggle-read'](); }, s: function () { if (ui.entry) ACT['toggle-star'](); },
+      f: function () { ACT['toggle-zen'](); },
       v: function () { var e = ui.entry && entryById(ui.entry); if (e && e.url) win.open(e.url, '_blank', 'noopener,noreferrer'); },
       A: function () { ACT['mark-all'](); }, r: function () { ACT.reload(); },
       g: function () { pendingG = true; },
       '?': function () { ui.dialog = 'help'; render(); },
-      Escape: function () { if (ui.confirm) ui.confirm = false; else if (ui.navOpen) ui.navOpen = false; else ui.entry = null; render(); }
+      Escape: function () { if (ui.confirm) ui.confirm = false; else if (ui.navOpen) ui.navOpen = false; else if (ui.zen) ui.zen = false; else ui.entry = null; render(); }
     };
     if (map[k]) { ev.preventDefault(); map[k](); }
   });
