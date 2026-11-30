@@ -6,6 +6,16 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 ## [Unreleased]
 
+### English
+
+**Fixed**
+- GitHub repository **Tags** sources could not be subscribed: GitHub's `tags.atom` has an empty `<content>` in every entry, which the parser rejected as "missing text". Empty Atom text elements are now ignored instead.
+
+### 中文
+
+**修复**
+- 无法订阅 GitHub 仓库的 **Tags**：GitHub 的 `tags.atom` 每个条目都带一个空的 `<content>`，解析器会以 “missing text” 拒绝整个文档。现在会忽略空的 Atom 文本元素。
+
 ## [0.1.0] - 2026-12-01
 
 First public release. / 首个正式版本。
