@@ -11,6 +11,10 @@ struct Assets;
 
 pub async fn serve(uri: Uri, headers: HeaderMap) -> Response {
     let path = uri.path().trim_start_matches('/');
+    // `/p/` belongs to public collections; never answer it with the SPA.
+    if path == "p" || path.starts_with("p/") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     if !path.is_empty()
         && let Some(res) = asset(path)
     {

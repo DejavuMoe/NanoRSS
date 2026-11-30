@@ -5,6 +5,7 @@ mod feed;
 mod fetch;
 mod github;
 mod opml;
+mod public;
 mod safehttp;
 mod secret;
 mod store;
