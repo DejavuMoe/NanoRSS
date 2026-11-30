@@ -1,0 +1,52 @@
+# 测试策略
+
+本文说明 NanoRSS 的测试分层、各层的约定，以及“修过的 bug 都要留下测试”这条规则如何落实。贡献流程见
+[`CONTRIBUTING.md`](../CONTRIBUTING.md)。
+
+## 分层
+
+| 层 | 位置 | 运行 | 作用 |
+|---|---|---|---|
+| 单元测试 | 各模块 `#[cfg(test)]`、`src/**/tests.rs` | `cargo test` | 纯函数：调度、解析、清洗、地址策略 |
+| 集成测试 | `src/fetch/tests.rs`、`src/safehttp/tests.rs`、`src/web/api_tests.rs` | `cargo test` | 进程内 HTTP / SOCKS5 假服务器 + 真 SQLite，覆盖抓取管线、代理、API |
+| 性质测试 | 各测试模块中的 `proptest!` | `cargo test` | 对任意输入成立的不变量，见下文 |
+| 规模测试 | `src/store/scale_tests.rs`（`#[ignore]`） | CI `scale` 作业 | 500 订阅 / 50 万条目下时间线 p95 < 50 ms |
+| 镜像与预算 | `.github/workflows/ci.yml` 的 `image` 作业 | CI | 镜像体积、空闲内存、冷启动、加固容器冒烟 |
+| 前端 | `web/` | `pnpm check`、CI `web` 作业 | 类型检查与包体预算 |
+
+## 性质测试
+
+依赖 `proptest`（仅 dev-dependency，不进入二进制）。约定：
+
+- 每条性质写成“对任意 X，Y 成立”的一句话注释；来源是某个已修复 bug 时，注释里写提交号。
+- 输入生成器尽量贴近真实形态（合法 Atom、HTML 片段、地址空间），再加一条“任意符号串”性质兜底防 panic。
+- 失败时 proptest 会把最小反例写入 `proptest-regressions/`。**这些文件要提交**，它们会在每次运行时先被重放。
+- 默认每条性质 256 个用例；耗时明显的性质用 `ProptestConfig::with_cases` 调低，CI 总时长优先。
+
+### 已有的性质与来源
+
+| 性质 | 位置 | 来源 |
+|---|---|---|
+| 含任意空白、注释、空 CDATA、自闭合文本元素的 Atom 文档都能解析，条目数与真实文本不变 | `src/feed/tests.rs` | `fa3182a` GitHub Tags 无法订阅 |
+| 空元素清理保留全部真实文本且幂等 | `src/feed/tests.rs` | `da440d0` 清理逻辑重写 |
+| 任意符号串输入下清理不 panic、不变长（线性时间另有用例） | `src/feed/tests.rs` | `da440d0` 二次方扫描 |
+| 序言中任意位置、任意长度填充、任意大小写的内部 DTD 子集都被拒绝 | `src/feed/tests.rs` | 仅扫描前 64 KiB 的绕过 |
+| 成功后的下次抓取在 [60 s, 24 h 或覆盖值] 内，自适应时不低于 5 分钟；失败退避在 [60 s, 24 h] 内 | `src/fetch/schedule.rs` | `da440d0` 抖动低于下限 |
+| `std` 判定为非公网的 IPv4 / IPv6 地址一律拒绝；IPv4 与其 IPv4-mapped 形式判定一致 | `src/safehttp/addr.rs` | SSRF 不变量 |
+| `redact` 输出不含 userinfo 密码与敏感查询值 | `src/safehttp/tests.rs` | 密钥不进日志 |
+| 清洗后不残留 script、事件属性、`javascript:`、iframe / style / svg / form 等 | `src/feed/sanitize.rs` | 只渲染清洗后的 HTML |
+
+其他已修复问题用示例测试覆盖：代理主机名不能作为抓取目标（`proxy_host_exemption_never_covers_targets`）、
+同主机排队不占全局名额（`a_busy_host_never_holds_global_permits`）。
+
+## 回归规则
+
+1. 修 bug 先写一个在修复前失败的测试，能概括成不变量的写成性质测试。
+2. `fix` 类 PR 若改动了 `src/`，CI 要求 diff 中新增至少一个 `#[test]`、`#[tokio::test]` 或 `proptest!`；
+   确实无法测试时加 `no-regression-test` 标签并在 PR 中说明原因。
+3. 测试名描述行为（`blank_text_constructs_never_reject_a_feed`），不描述实现。
+
+## 不做什么
+
+- 不为 async、SQLite、reqwest 相关的不变量做形式化证明（Kani 等）：成本远超收益，用性质测试和类型约束替代。
+- 不在 CI 里跑依赖外网的测试；外部行为（GitHub、WARP）在部署后用端到端脚本验证。

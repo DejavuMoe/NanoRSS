@@ -129,6 +129,36 @@ mod tests {
         }
     }
 
+    proptest::proptest! {
+        /// After a success the next fetch is at least a minute away and at
+        /// most a day (or the explicit override); adaptive waits stay at or
+        /// above 5 minutes whatever the jitter (fixed in da440d0).
+        #[test]
+        fn success_waits_stay_in_bounds(
+            gap in proptest::option::of(0i64..10_000_000),
+            interval_override in proptest::option::of(0i64..1_000_000),
+            default_interval in 60i64..200_000,
+            floor in 0i64..200_000,
+            skip_hours in 0u32..(1 << 24),
+            skip_days in 0u32..(1 << 7),
+            jitter in -2.0f64..2.0,
+        ) {
+            let plan = Plan { interval_override, default_interval, observed_gap: gap, floor, skip_hours, skip_days };
+            let wait = after_success(NOW, &plan, jitter) - NOW;
+            let cap = MAX_WAIT.max(interval_override.unwrap_or(0));
+            proptest::prop_assert!((60..=cap).contains(&wait), "{}", wait);
+            if interval_override.is_none() && gap.is_some() {
+                proptest::prop_assert!(wait >= MIN_ADAPTIVE, "{}", wait);
+            }
+        }
+
+        #[test]
+        fn failure_waits_stay_in_bounds(errors in 1i64..10_000, retry in proptest::option::of(-1_000_000i64..10_000_000)) {
+            let wait = after_failure(NOW, errors, retry.map(|r| NOW + r)) - NOW;
+            proptest::prop_assert!((60..=MAX_WAIT).contains(&wait), "{}", wait);
+        }
+    }
+
     #[test]
     fn skip_hours_and_days() {
         // 09:00 UTC is skipped -> pushed to 10:00.

@@ -20,9 +20,37 @@ use std::sync::Arc;
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Return freed memory to the OS right away instead of keeping it committed.
+/// Without this, one argon2id hash (64 MiB) or a burst of large feeds stays in
+/// the resident set for the life of the process (docs/design.md §1.3).
+/// `MIMALLOC_*` environment variables still win for experiments.
+#[cfg(target_env = "musl")]
+fn tune_allocator() {
+    use std::ffi::{c_int, c_long};
+    // `mi_option_e` in the bundled mimalloc v2 `mimalloc.h`; libmimalloc-sys
+    // only exports these ids behind its `extended` feature.
+    const ARENA_EAGER_COMMIT: c_int = 4;
+    const PURGE_DELAY: c_int = 15;
+    unsafe extern "C" {
+        fn mi_option_set(option: c_int, value: c_long);
+    }
+    for (option, env) in [(ARENA_EAGER_COMMIT, "MIMALLOC_ARENA_EAGER_COMMIT"), (PURGE_DELAY, "MIMALLOC_PURGE_DELAY")] {
+        if std::env::var_os(env).is_none() {
+            // SAFETY: a plain option setter of the statically linked mimalloc,
+            // called before any other thread exists.
+            unsafe { mi_option_set(option, 0) };
+        }
+    }
+}
+
+#[cfg(not(target_env = "musl"))]
+fn tune_allocator() {}
+
+/// Package version, plus `+<commit>` for untagged CI builds (see build.rs).
+pub const VERSION: &str = env!("NANORSS_VERSION");
 
 fn main() -> ExitCode {
+    tune_allocator();
     let command = match cli::parse(std::env::args().skip(1)) {
         Ok(cmd) => cmd,
         Err(msg) => {

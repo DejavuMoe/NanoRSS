@@ -220,4 +220,23 @@ mod tests {
         assert_eq!(text("<p>a b c</p>", 5), "a b c");
         assert_eq!(text_to_html("a < b\n\nsecond\nline"), "<p>a &lt; b</p><p>second<br>line</p>");
     }
+
+    proptest::proptest! {
+        /// Whatever the feed sends, no script, event handler, frame, style or
+        /// `javascript:` URL survives sanitising.
+        #[test]
+        fn no_active_content_survives(tokens in proptest::collection::vec(proptest::sample::select(vec![
+            "<script>", "</script>", "alert(1)", "<img src=x onerror=alert(1)>", "<a href=\"javascript:alert(1)\">",
+            "<a href=\"JaVaScRiPt:x\">", "<svg onload=x>", "<iframe src=//x>", "<style>", "</style>", "<p>", "</p>",
+            "<b onclick=x>", "text", "&lt;script&gt;", "<a href=\"/rel\">", "</a>", "<!--", "-->", "<math>",
+            "<object data=x>", "<form action=x>", "<input>", "<base href=//x>", "<meta http-equiv=refresh>",
+        ]), 0..40)) {
+            let base = Url::parse("https://blog.example/feed.xml").unwrap();
+            let out = html(&tokens.concat(), &base).to_ascii_lowercase();
+            for bad in ["<script", "javascript:", "<iframe", "<style", "<svg", "<object", "<form", "<input", "<base", "<meta"] {
+                proptest::prop_assert!(!out.contains(bad), "{} in {}", bad, out);
+            }
+            proptest::prop_assert!(!out.split('<').any(|tag| tag.split_whitespace().skip(1).any(|a| a.starts_with("on"))), "{}", out);
+        }
+    }
 }

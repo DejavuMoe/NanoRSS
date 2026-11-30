@@ -6,16 +6,15 @@
 # the target platform; no QEMU emulation is needed.
 #
 # Runtime: distroless static (Debian 13), nonroot, no shell.
-# Both base images are pinned by digest; Dependabot proposes updates.
+# Both base images are pinned by digest and written straight into their FROM
+# lines: Dependabot does not update images given through ARG defaults.
 #
 # BINARY_SOURCE=prebuilt skips compilation and packages binaries that CI
 # already built (dist/<arch>/nanorss plus an empty dist/<arch>/data/).
 
-ARG MISE_IMAGE=jdxcode/mise:2026.11.15-debian@sha256:4b05b10dd18507d895a0e8eb6db1a0bd160809dbb288b04914ce1b22dbdd40a9
-ARG RUNTIME_IMAGE=gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 ARG BINARY_SOURCE=build
 
-FROM --platform=$BUILDPLATFORM ${MISE_IMAGE} AS build
+FROM --platform=$BUILDPLATFORM jdxcode/mise:2026.11.15-debian@sha256:4b05b10dd18507d895a0e8eb6db1a0bd160809dbb288b04914ce1b22dbdd40a9 AS build
 ENV MISE_YES=1 \
     MISE_FETCH_REMOTE_VERSIONS_TIMEOUT=60s \
     CARGO_TERM_COLOR=never
@@ -57,7 +56,7 @@ COPY dist/${TARGETARCH}/ /out/
 
 FROM ${BINARY_SOURCE} AS binary
 
-FROM ${RUNTIME_IMAGE}
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 COPY --from=binary --chmod=0755 /out/nanorss /nanorss
 # Pre-create /data owned by nonroot so a fresh named volume inherits it.
 COPY --from=binary --chown=65532:65532 /out/data /data

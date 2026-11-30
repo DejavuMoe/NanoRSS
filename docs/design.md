@@ -206,6 +206,7 @@ CREATE TABLE feeds (
   last_fetched_at  INTEGER,
   last_success_at  INTEGER,
   etag             TEXT,
+  -- body_hash     BLOB（0002 迁移）：上次入库响应的 SHA-256，见 §5.3
   last_modified    TEXT,
   redirect_to      TEXT,                      -- 永久重定向目标（待确认）
   redirect_count   INTEGER NOT NULL DEFAULT 0,-- 连续指向 redirect_to 的次数
@@ -352,6 +353,7 @@ next     = now + max(target, floor) ± 10% 抖动（自适应时抖动后仍 ≥
 safehttp.get(url, proxy, {If-None-Match, If-Modified-Since})
   304 → 更新 last_fetched_at / next_fetch_at，结束
   200 → 读取 body（解压后 ≤ FETCH_MAX_BODY）
+      → body_hash = SHA-256(二进制版本, 最终 URL, body)；与上次成功入库的相同 → 按 304 处理（仍更新 ETag/Last-Modified），跳过解析、清洗与写入；版本参与哈希，升级后每个订阅会重新处理一次
       → 编码：HTTP charset > XML 声明 > BOM > UTF-8（feed-rs 内部处理 + 预检）
       → feed-rs 解析（拒绝带内部子集 `[` 或 `<!ENTITY` 的 DOCTYPE，放行 RSS 0.91 的纯 `PUBLIC` DOCTYPE；条目上限 1000；仅当 feed-rs 因空 Atom 文本元素报 `MissingContent` 时，线性扫描剔除空的 `content/summary/title/subtitle/rights`（含仅空白、注释、空 CDATA）后重试一次）
       → 每条：规范化 → 相对链接以 entry/feed base 解析 → ammonia 清洗 → 纯文本摘要
@@ -535,6 +537,8 @@ Cache-Control: no-store                        (/api/v1/*)
 ### 10.1 技术
 Svelte 5（runes）+ TypeScript 6 + Vite 8；pnpm；无 UI 框架、无 CSS 框架；手写 CSS（CSS 变量主题）。
 
+构建后由 `web/scripts/precompress.mjs` 为 ≥ 1 KiB 的 JS/CSS/HTML/SVG/JSON 生成 `.br`（brotli 11）与 `.gz`（gzip 9）同名文件（仅在更小时保留），随 `web/dist` 一起嵌入。服务端按 `Accept-Encoding` 优先返回 br、其次 gzip，`Content-Type` 取原文件，并带 `Vary: Accept-Encoding`；运行时不做压缩，不增加 CPU 与内存开销。
+
 ### 10.2 结构
 ```
 web/
@@ -613,7 +617,7 @@ v0.1 单 crate；超过约 15k 行再拆 workspace。
 
 ### 11.3 供应链
 - `Cargo.lock`、`pnpm-lock.yaml` 入库；pnpm `minimumReleaseAge` = 7 天；CI 跑 `cargo deny`（许可证 + 漏洞）与 `pnpm audit`。
-- Dockerfile 基础镜像固定 digest（发布前替换 tag 为 digest）。
+- Dockerfile 基础镜像以 tag+digest 直接写在 `FROM` 行（Dependabot 不更新 `ARG` 默认值里的镜像）；Dependabot 各生态冷却期 14 天，PR 标题带 Conventional Commits 前缀。
 - 发布：buildx 多架构（amd64/arm64）、SBOM + provenance、cosign 签名（v0.3）。
 
 ### 11.4 测试策略
@@ -623,7 +627,10 @@ v0.1 单 crate；超过约 15k 行再拆 workspace。
 | 集成 | 内存 SQLite + 本地 `axum` 假源：304、429+Retry-After、重定向到内网、DNS 指向 127.0.0.1、超大 body、DOCTYPE 拒绝、tombstone 防复活 |
 | API | 会话/CSRF/Origin、setup 一次性、限速、公开页不泄露字段（快照测试） |
 | 前端 | `svelte-check` 类型检查；关键组件 vitest（v0.2） |
+| 性质 | `proptest`：空 Atom 文本、DTD 序言、调度边界、SSRF 地址分类、`redact`、清洗输出（详见 `docs/testing.md`） |
 | 手工 | Docker 只读根启动、SOCKS5（本地 `microsocks`/`dante` 容器）联调 |
+
+测试分层、性质测试约定与“修 bug 必带回归测试”规则见 `docs/testing.md`；贡献流程与 PR 检查见 `CONTRIBUTING.md`。
 
 ### 11.5 日志与错误
 `tracing` + `tracing-subscriber`（text/json）；统一脱敏层在 `safehttp` 与 `error` 序列化处实施；对用户返回的错误不含内部细节。

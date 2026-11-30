@@ -28,6 +28,50 @@ env:
   IMAGE: ghcr.io/dejavumoe/nanorss
 
 jobs:
+  # Pull requests only: the title becomes the squash commit, user-facing
+  # changes reach the changelog, fixes bring a regression test
+  # (CONTRIBUTING.md, docs/testing.md).
+  pr-hygiene:
+    name: pr hygiene
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      TITLE: ${{ github.event.pull_request.title }}
+      BASE: ${{ github.event.pull_request.base.sha }}
+      LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Title follows Conventional Commits
+        run: |
+          re='^(feat|fix|perf|refactor|docs|test|ci|build|chore|revert|style)(\([a-z0-9._/-]+\))?!?: [^ ].+$'
+          if [[ ! "$TITLE" =~ $re ]]; then
+            echo "::error::PR title must be 'type(scope)?: summary' (Conventional Commits), got: $TITLE"
+            exit 1
+          fi
+      - name: User-facing changes are in the changelog
+        run: |
+          user_facing='^(feat|fix|perf)[(!:]'
+          [[ "$TITLE" =~ $user_facing ]] || exit 0
+          if jq -e 'index("skip-changelog")' <<<"$LABELS" >/dev/null; then exit 0; fi
+          if ! git diff --name-only "$BASE"...HEAD | grep -qx CHANGELOG.md; then
+            echo "::error::feat/fix/perf PRs add an [Unreleased] entry to CHANGELOG.md (or carry the skip-changelog label)"
+            exit 1
+          fi
+      - name: Fixes bring a regression test
+        run: |
+          fix='^fix[(!:]'
+          [[ "$TITLE" =~ $fix ]] || exit 0
+          git diff --name-only "$BASE"...HEAD | grep -q '^src/' || exit 0
+          if jq -e 'index("no-regression-test")' <<<"$LABELS" >/dev/null; then exit 0; fi
+          if ! git diff "$BASE"...HEAD -- src | grep -qE '^\+.*(#\[(tokio::)?test\]|proptest!)'; then
+            echo "::error::fix PRs touching src/ add a test that fails without the fix (or carry no-regression-test with a reason)"
+            exit 1
+          fi
+
   web:
     name: web
     runs-on: ubuntu-24.04
@@ -51,6 +95,7 @@ jobs:
           key: pnpm-${{ runner.os }}-${{ hashFiles('web/pnpm-lock.yaml') }}
           restore-keys: pnpm-${{ runner.os }}-
       - run: pnpm install --frozen-lockfile
+      - run: pnpm audit --audit-level high
       - run: pnpm check
       - run: pnpm build
       - name: Bundle budget (JS+CSS gzip <= 85 KiB)
@@ -183,7 +228,11 @@ jobs:
         with:
           shared-key: ${{ matrix.target }}-${{ env.PROFILE }}
           save-if: ${{ github.ref == 'refs/heads/master' }}
-      - run: cargo zigbuild --profile "$PROFILE" --locked --target ${{ matrix.target }}
+      - name: Compile
+        run: |
+          # Untagged builds (edge, PRs) report the commit: 0.1.1+1a2b3c4.
+          if [[ "$GITHUB_REF" != refs/tags/v* ]]; then export NANORSS_BUILD="${GITHUB_SHA::7}"; fi
+          cargo zigbuild --profile "$PROFILE" --locked --target ${{ matrix.target }}
       - name: Stage binary
         run: |
           install -D -m 0755 "target/${{ matrix.target }}/$PROFILE/nanorss" dist/nanorss
@@ -289,13 +338,14 @@ jobs:
   # Single required status check for branch protection.
   ci-ok:
     if: always()
-    needs: [web, fmt, clippy, test, scale, deny, build, image]
+    needs: [pr-hygiene, web, fmt, clippy, test, scale, deny, build, image]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
+      # pr-hygiene is skipped outside pull requests; everything else must pass.
       - env:
           NEEDS: ${{ toJSON(needs) }}
-        run: echo "$NEEDS" | jq -e 'all(.[]; .result == "success")'
+        run: echo "$NEEDS" | jq -e 'all(to_entries[]; .value.result == "success" or (.key == "pr-hygiene" and .value.result == "skipped"))'
 
   # Depends on the checks directly rather than on ci-ok, saving a job hop.
   publish:

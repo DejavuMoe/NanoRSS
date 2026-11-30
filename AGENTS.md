@@ -53,6 +53,13 @@ Keep CI green: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo 
 cargo-deny, and the budgets in `docs/design.md` §1.3 (image ≤ 12 MiB gzip, idle RSS ≤ 25 MiB, cold start ≤ 300 ms,
 frontend ≤ 85 KiB gzip).
 
+## Process
+
+Follow `CONTRIBUTING.md`: branch from `master`, Conventional Commits PR title (CI-checked), squash merge. `feat`, `fix`
+and `perf` PRs add a bilingual `CHANGELOG.md` entry (label `skip-changelog` otherwise); a `fix` touching `src/` adds a
+regression test, preferably a property (`docs/testing.md`; label `no-regression-test` only with a reason). Commit
+`proptest-regressions/` files when proptest writes them.
+
 ## UI changes
 
 UI/UX work follows the project-local skill `.agents/skills/prototype-first-ui/SKILL.md` (v3.1.0): prototypes live

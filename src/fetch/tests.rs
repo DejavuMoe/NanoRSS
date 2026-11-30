@@ -146,6 +146,11 @@ fn updated(o: Outcome) -> entries::UpsertStats {
     }
 }
 
+/// A 200 or an unchanged body (handled like a 304).
+fn succeeded(o: Outcome) {
+    assert!(matches!(o, Outcome::Updated(_) | Outcome::NotModified), "expected success, got {o:?}");
+}
+
 fn failed(o: Outcome) -> String {
     match o {
         Outcome::Failed(msg) => msg,
@@ -182,6 +187,30 @@ async fn conditional_get_dedupe_and_content_updates() {
     assert_eq!(rows[0], ("id:a".into(), Some("edited".into()), Some(1)));
     assert_eq!(env.feed_row::<i64>("error_count", id).await, 0);
     assert!(env.feed_row::<i64>("next_fetch_at", id).await > store::now());
+}
+
+#[tokio::test]
+async fn unchanged_bodies_skip_parsing_and_writes() {
+    let env = Env::new().await;
+    // No validators: the server answers 200 with the same bytes every time.
+    env.server.set("/same", ok_feed("", &rss(&[("a", "one")])));
+    let id = env.add_feed("/same").await;
+    assert_eq!(updated(env.fetcher.fetch_one(id).await.unwrap()).inserted, 1);
+    assert!(env.feed_row::<Option<Vec<u8>>>("body_hash", id).await.is_some());
+
+    // An entry edited locally would be rewritten by a real upsert; it is not.
+    env.sql("UPDATE entries SET summary_text = 'local' WHERE feed_id = ?1", id).await;
+    env.server.set("/same", ok_feed("ETag: \"late\"\r\n", &rss(&[("a", "one")])));
+    assert_eq!(env.fetcher.fetch_one(id).await.unwrap(), Outcome::NotModified);
+    assert_eq!(env.entries(id).await[0].1.as_deref(), Some("local"), "an unchanged body is not re-applied");
+    // The response is still a full one: new validators are kept.
+    assert_eq!(env.feed_row::<Option<String>>("etag", id).await.as_deref(), Some("\"late\""));
+    assert_eq!(env.feed_row::<i64>("error_count", id).await, 0);
+
+    // Any change in the bytes is processed normally.
+    env.sql("UPDATE feeds SET etag = NULL WHERE id = ?1", id).await;
+    env.server.set("/same", ok_feed("", &rss(&[("a", "one"), ("b", "two")])));
+    assert_eq!(updated(env.fetcher.fetch_one(id).await.unwrap()).inserted, 1);
 }
 
 #[tokio::test]
@@ -267,17 +296,17 @@ async fn permanent_redirects_move_the_subscription_after_confirmation() {
     let new_url = format!("{}/new", env.base);
 
     for round in 1..feeds::REDIRECT_CONFIRMATIONS {
-        updated(env.fetcher.fetch_one(id).await.unwrap());
+        succeeded(env.fetcher.fetch_one(id).await.unwrap());
         assert_eq!(env.feed_row::<String>("url", id).await, format!("{}/old", env.base), "round {round}");
         assert_eq!(env.feed_row::<i64>("redirect_count", id).await, round);
     }
-    updated(env.fetcher.fetch_one(id).await.unwrap());
+    succeeded(env.fetcher.fetch_one(id).await.unwrap());
     assert_eq!(env.feed_row::<String>("url", id).await, new_url);
     assert_eq!(env.feed_row::<Option<String>>("redirect_to", id).await, None);
 
     // Temporary redirects never rewrite the URL.
     for _ in 0..feeds::REDIRECT_CONFIRMATIONS + 1 {
-        updated(env.fetcher.fetch_one(tid).await.unwrap());
+        succeeded(env.fetcher.fetch_one(tid).await.unwrap());
     }
     assert_eq!(env.feed_row::<String>("url", tid).await, format!("{}/temp", env.base));
 }
@@ -371,8 +400,8 @@ async fn maintenance_purges_with_tombstones() {
     let keys: Vec<String> = env.entries(id).await.into_iter().map(|e| e.0).collect();
     assert_eq!(keys, ["id:b", "id:c"]);
 
-    // The purged entry is still in the feed but must not come back.
-    env.sql("UPDATE feeds SET etag = NULL WHERE id = ?1", id).await;
+    // The purged entry is still in the feed but must not come back (force a full parse).
+    env.sql("UPDATE feeds SET etag = NULL, body_hash = NULL WHERE id = ?1", id).await;
     let stats = updated(env.fetcher.fetch_one(id).await.unwrap());
     assert_eq!((stats.inserted, stats.skipped), (0, 1));
     let tomb: Option<i64> = env
@@ -384,4 +413,25 @@ async fn maintenance_purges_with_tombstones() {
         .await
         .unwrap();
     assert!(tomb.is_some_and(|t| t > store::now() - DAY_SECS));
+}
+
+#[tokio::test]
+async fn a_busy_host_never_holds_global_permits() {
+    let global = Arc::new(Semaphore::new(2));
+    let busy = Arc::new(Semaphore::new(1));
+    let first = acquire_slots(busy.clone(), global.clone()).await.unwrap();
+    // Many more feeds on the same host queue on its slot, not on the pool.
+    let queued: Vec<_> = (0..6).map(|_| tokio::spawn(acquire_slots(busy.clone(), global.clone()))).collect();
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(global.available_permits(), 1);
+    // A feed on another host goes straight through.
+    let other = Arc::new(Semaphore::new(1));
+    let got = tokio::time::timeout(Duration::from_millis(200), acquire_slots(other, global.clone())).await;
+    assert!(matches!(got, Ok(Ok(_))), "another host must not wait behind the busy one");
+    drop(first);
+    for q in queued {
+        q.abort();
+    }
 }

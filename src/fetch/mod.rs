@@ -16,7 +16,7 @@ use reqwest::header::{ACCEPT, ETAG, HeaderName, HeaderValue, IF_MODIFIED_SINCE, 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::{Notify, Semaphore};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use url::Url;
 
 const DUE_BATCH: usize = 64;
@@ -58,6 +58,29 @@ pub enum Outcome {
 
 /// Removes a feed from the in-flight set when dropped (also when the
 /// request that started a manual refresh is cancelled).
+/// SHA-256 over (binary version, final URL, body), length-prefixed. The
+/// version makes an upgrade re-process every feed once, so parser and
+/// sanitiser fixes reach feeds whose bytes never change.
+fn body_hash(url: &Url, body: &[u8]) -> Vec<u8> {
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    for part in [crate::VERSION.as_bytes(), url.as_str().as_bytes(), body] {
+        ctx.update(&(part.len() as u64).to_le_bytes());
+        ctx.update(part);
+    }
+    ctx.finish().as_ref().to_vec()
+}
+
+/// Host slot first, then a global permit: a task holding a global permit must
+/// never queue behind its host, or one busy host (GitHub) idles the pool.
+async fn acquire_slots(
+    host: Arc<Semaphore>,
+    global: Arc<Semaphore>,
+) -> Result<(OwnedSemaphorePermit, OwnedSemaphorePermit), tokio::sync::AcquireError> {
+    let host = host.acquire_owned().await?;
+    let global = global.acquire_owned().await?;
+    Ok((host, global))
+}
+
 struct InflightGuard<'a> {
     set: &'a Mutex<HashSet<i64>>,
     id: i64,
@@ -127,11 +150,7 @@ impl Fetcher {
             tokio::spawn(async move {
                 // Released even if the fetch panics, so the feed is not stuck.
                 let guard = InflightGuard { set: &this.inflight, id };
-                // Host slot first: a task holding a global permit must never
-                // queue behind its host, or one busy host (GitHub) idles the
-                // whole pool.
-                let host_permit = this.host_slot(&host).acquire_owned().await;
-                let global_permit = this.global.clone().acquire_owned().await;
+                let permits = acquire_slots(this.host_slot(&host), this.global.clone()).await;
                 // The due list may predate a fetch of this feed that finished
                 // in the meantime; only a fresh read (after our in-flight
                 // claim, hence after that fetch committed) is authoritative.
@@ -145,7 +164,7 @@ impl Fetcher {
                     tracing::warn!(feed = id, error = %format!("{e:#}"), "fetch bookkeeping failed");
                 }
                 drop(guard);
-                drop((global_permit, host_permit));
+                drop(permits);
                 this.prune_hosts();
                 // Drain backlogs without waiting for the next tick.
                 this.wake.notify_one();
@@ -304,7 +323,28 @@ impl Fetcher {
         let last_modified = header(LAST_MODIFIED);
         let final_url = fetched.url.clone();
         let body = fetched.body;
-        let parsed = tokio::task::spawn_blocking(move || feed::parse(&body, &final_url)).await?;
+        let previous = ctx.state.body_hash.clone();
+        let (hash, parsed) = tokio::task::spawn_blocking(move || {
+            let hash = body_hash(&final_url, &body);
+            // Same bytes from the same URL with the same binary: nothing to parse.
+            let parsed = (previous.as_deref() != Some(&hash[..])).then(|| feed::parse(&body, &final_url));
+            (hash, parsed)
+        })
+        .await?;
+        let Some(parsed) = parsed else {
+            let ok = feeds::Success {
+                etag,
+                last_modified,
+                ttl_floor: state.ttl_floor,
+                permanent_redirect,
+                next_fetch_at: schedule::after_success(now, &plan, jitter()),
+                full_response: true,
+                ..Default::default()
+            };
+            self.store.write(move |tx| feeds::record_success(tx, &state, &ok, now)).await?;
+            tracing::debug!(feed = id, "body unchanged");
+            return Ok(Outcome::NotModified);
+        };
         let mut parsed = match parsed {
             Ok(p) => p,
             Err(e) => return self.fail(&ctx, Failure::new(e.to_string(), None), now).await,
@@ -324,6 +364,8 @@ impl Fetcher {
             ttl_floor: (floor > 0).then_some(floor),
             permanent_redirect,
             next_fetch_at: schedule::after_success(now, &schedule::Plan { floor, ..plan }, jitter()),
+            full_response: true,
+            body_hash: Some(hash),
         };
         let oldest_allowed = now - ctx.settings.retain_unread_days * DAY;
         let new_entries = parsed.entries;
