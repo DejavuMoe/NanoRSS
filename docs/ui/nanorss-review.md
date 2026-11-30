@@ -1,6 +1,6 @@
 # NanoRSS UI 原型评审说明
 
-状态：**needs-review**（等待用户评审；未获批准前不改动 `web/` 生产代码）。
+状态：**approved**（2026-11-30 用户批准第七版原型 `6d0839b` 并要求实施到生产环境，见 `design-review.json`）。
 原型：`designs/nanorss/index.html`（应用，33 个状态）、`designs/nanorss/public.html`（公开页面，3 个状态）。
 现状审计：[capabilities.md](capabilities.md)。
 
@@ -397,7 +397,7 @@ python .agents/skills/prototype-first-ui/scripts/pfui.py serve designs/nanorss -
 - 极大数据量下的列表性能；生产实现的前端体积预算（≤ 60 KiB gzip）。
 - 原型用的是静态合成数据，没有接真实 API。
 
-## 批准后的实施范围（预告，未开始）
+## 批准后的实施范围
 
 按批准的版本改写 `web/src` 的组件和样式，接口不变。行为上新增或改变的有：
 

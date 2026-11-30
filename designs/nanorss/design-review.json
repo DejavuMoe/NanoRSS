@@ -3,13 +3,13 @@
   "assets": [
     {
       "path": "index.html",
-      "status": "needs-review",
-      "approvalEvidence": null
+      "status": "approved",
+      "approvalEvidence": "User approved the round-7 prototype (commit 6d0839b) for production on 2026-11-30: \"批准该原型 可以实施 并应用到生产环境\"."
     },
     {
       "path": "public.html",
-      "status": "needs-review",
-      "approvalEvidence": null
+      "status": "approved",
+      "approvalEvidence": "User approved the round-7 prototype (commit 6d0839b) for production on 2026-11-30: \"批准该原型 可以实施 并应用到生产环境\"."
     }
   ]
 }
