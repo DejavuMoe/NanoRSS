@@ -1,14 +1,17 @@
+mod auth;
 mod cli;
 mod config;
 mod feed;
 mod fetch;
 mod safehttp;
+mod secret;
 mod store;
 #[cfg(test)]
 mod testutil;
 mod web;
 
 use std::process::ExitCode;
+use std::sync::Arc;
 
 #[cfg(target_env = "musl")]
 #[global_allocator]
@@ -54,21 +57,34 @@ fn serve() -> anyhow::Result<()> {
         let store = store::Store::open(&config.data_dir)?;
         tracing::info!(version = VERSION, data_dir = %config.data_dir.display(), "store ready");
 
+        let (kek, kek_source) = secret::Kek::load(&config.kek_file, config.kek_file_explicit, &config.data_dir)?;
+        let keyring = Arc::new(store.write(move |tx| secret::Keyring::init(tx, &kek, store::now())).await?);
+
+        let needs_setup = store.read(|c| Ok(auth::session::user(c)?.is_none())).await?;
+        let setup_token = needs_setup.then(|| {
+            let token = secret::random_token::<16>();
+            tracing::warn!(setup_token = %token, "no user yet: open the web UI and finish setup with this one-time token");
+            token
+        });
+
         let fetch_policy = config.fetch.policy();
         tracing::info!(
             allow_cidrs = ?fetch_policy.allow_cidrs.iter().map(ToString::to_string).collect::<Vec<_>>(),
             allow_ports = ?fetch_policy.allow_ports,
             "fetch policy"
         );
-        let http = std::sync::Arc::new(safehttp::SafeHttp::new(fetch_policy, config.fetch.options())?);
-        let fetcher = fetch::Fetcher::new(store.clone(), http, config.fetch.concurrency, config.fetch.per_host);
+        let http = Arc::new(safehttp::SafeHttp::new(fetch_policy, config.fetch.options())?);
+        let fetcher =
+            fetch::Fetcher::new(store.clone(), http, keyring, config.fetch.concurrency, config.fetch.per_host);
         fetcher.spawn();
 
-        let state = web::AppState::new(config.clone(), store);
+        let hasher = auth::Hasher::for_this_machine();
+        let state = web::AppState::new(config.clone(), store, hasher, kek_source, setup_token);
         let listener = tokio::net::TcpListener::bind(config.listen).await?;
         tracing::info!(listen = %config.listen, base_url = %config.base_url, "listening");
 
-        axum::serve(listener, web::router(state)).with_graceful_shutdown(shutdown_signal()).await?;
+        let app = web::router(state).into_make_service_with_connect_info::<std::net::SocketAddr>();
+        axum::serve(listener, app).with_graceful_shutdown(shutdown_signal()).await?;
         tracing::info!("shutdown complete");
         Ok(())
     })

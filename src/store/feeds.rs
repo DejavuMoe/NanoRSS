@@ -61,6 +61,15 @@ pub fn due(conn: &Connection, now: i64, limit: usize) -> anyhow::Result<Vec<(i64
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+pub fn is_due(conn: &Connection, id: i64, now: i64) -> anyhow::Result<bool> {
+    let due = conn
+        .query_row("SELECT enabled = 1 AND next_fetch_at <= ?2 FROM feeds WHERE id = ?1", params![id, now], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    Ok(due.unwrap_or(false))
+}
+
 /// Everything the fetcher needs about one feed.
 #[derive(Debug, Clone)]
 pub struct FetchState {
