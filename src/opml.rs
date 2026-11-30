@@ -80,7 +80,7 @@ pub fn parse(body: &[u8]) -> Result<Vec<Outline>, String> {
             }
             Event::Start(e) if e.local_name().as_ref() == "outline" => {
                 let o = outline(&e)?;
-                stack.push(if o.url.is_none() { o.label } else { None });
+                stack.push(if o.url.is_none() { o.label.clone() } else { None });
                 push_feed(&mut out, o, &stack[..stack.len() - 1])?;
             }
             Event::Empty(e) if e.local_name().as_ref() == "outline" => {
