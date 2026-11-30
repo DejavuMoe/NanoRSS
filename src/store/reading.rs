@@ -216,13 +216,17 @@ pub struct Counters {
 }
 
 pub fn counters(conn: &Connection) -> anyhow::Result<Counters> {
+    // Counted from the `entries_unread` partial index alone (no row lookups);
+    // joining from `feeds` instead visits every entry.
     let mut st = conn.prepare_cached(
-        "SELECT f.id, f.folder_id, COUNT(e.id) FROM feeds f
-         LEFT JOIN entries e ON e.feed_id = f.id AND e.read_at IS NULL
-         GROUP BY f.id ORDER BY f.id",
+        "SELECT feed_id, COUNT(*) FROM entries INDEXED BY entries_unread WHERE read_at IS NULL GROUP BY feed_id",
     )?;
-    let rows: Vec<(i64, Option<i64>, i64)> =
-        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
+    let unread: HashMap<i64, i64> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    let mut st = conn.prepare_cached("SELECT id, folder_id FROM feeds ORDER BY id")?;
+    let rows: Vec<(i64, Option<i64>, i64)> = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .map(|row| row.map(|(id, folder)| (id, folder, unread.get(&id).copied().unwrap_or(0))))
+        .collect::<Result<_, _>>()?;
     let mut folders: HashMap<i64, i64> = HashMap::new();
     for (_, folder, n) in &rows {
         if let Some(f) = folder {

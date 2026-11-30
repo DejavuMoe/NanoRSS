@@ -100,7 +100,7 @@
 | `FETCH_ALLOW_PORTS` | 空 | 在 80/443 之外额外允许的目标端口，逗号分隔 |
 | `LOG` | `info` | tracing 过滤表达式 |
 | `LOG_FORMAT` | `text` | `text` / `json` |
-| `ALLOW_NETWORK_FS` | `0` | 见 3.1 |
+| `ALLOW_NETWORK_FS` | `0` | 见 3.1（**尚未实现**，见 §13） |
 
 运行时可变设置（全局默认代理、保留天数、默认轮询间隔、快捷键开关等）存 `settings` 表，经 UI 修改。
 
@@ -660,3 +660,40 @@ v0.1 单 crate；超过约 15k 行再拆 workspace。
 | zig 0.17 与 cargo-zigbuild 0.24 兼容性 | M0 验证，不兼容则回退 zig 版本 |
 | 镜像 12 MB 预算 | M0 起每个里程碑测量 |
 | 前后端类型漂移 | **已决定（M5）**：不用 ts-rs，手写 `types.ts`；`src/web/api_tests.rs` 固定 JSON 形状 |
+| 网络文件系统检测（§3.1 `statfs` + `ALLOW_NETWORK_FS`） | **未实现**：v0.1 仅在 README/compose 中提示数据卷必须是本地文件系统；检测留待后续版本 |
+| 规模预算（§1.3 500 feeds / 50 万条目） | M8 起由 CI `scale` 任务在 release 模式下测量时间线各视图分页的 p95（`src/store/scale_tests.rs`） |
+
+---
+
+## 14. 安全基线核对（v0.1，M8）
+
+对照 `docs/research/03-security-opencode.md` P0 清单。✅ 已实现并有测试/CI 兜底；🟡 部分实现或依赖部署方；⏭ 推迟（注明版本）。
+
+| P0 项 | 状态 | 落点 |
+|---|---|---|
+| 出站统一走 `safehttp`，仅 http/https，默认 80/443 | ✅ | `src/safehttp/`；GitHub REST、抓取、代理测试均经此 |
+| 拒绝非全局地址（Unmap、NAT64、CGNAT、link-local、metadata） | ✅ | `safehttp` 地址分类矩阵测试 |
+| 连接已校验 IP、保留 SNI/证书校验、防 DNS rebinding | ✅ | 自定义 resolver 在连接时校验；`socks5` 本地解析同样经过 |
+| 重定向逐跳复检、≤ 3 次、跨源删认证头 | ✅ | `MAX_REDIRECTS = 3`；GitHub Token 跨源丢弃测试 |
+| 网络层阻断私网/metadata，不用 host 网络、不挂 docker.sock | 🟡 | compose 默认 bridge 网络、无 socket；网络层 ACL 由部署方配置（README 说明） |
+| SOCKS5 仅全局可信配置；`socks5`/`socks5h` DNS 边界 | ✅ | 代理只能由管理员配置；代理主机本身豁免地址检查，目标地址在 `socks5` 下仍校验；`socks5h` 由代理解析（推荐 warpsocks） |
+| 体积/时间/并发上限 | ✅ | body 上限（压缩前后）、超时、抓取并发、条目数 `MAX_ENTRIES` |
+| XML 拒绝 DTD 内部子集/实体 | ✅ | 解析前预扫描（§13） |
+| HTML allowlist 清洗 | ✅ | ammonia，含 XSS 语料测试 |
+| 标量字段上下文转义 | ✅ | SPA 只用文本插值；公开页手写渲染统一 `escape` |
+| CSP（`default-src`、`frame-ancestors 'none'`、`base-uri 'none'`、`object-src 'none'`） | ✅ | 管理端无内联脚本故不需 nonce；公开页 `default-src 'none'`、零脚本 |
+| 媒体代理 | ⏭ v0.2 | 目前图片直连源站（`no-referrer`，CSP `img-src https: http:`），见 §8 |
+| Argon2id、修改密码要求旧密码 | ✅ | `src/auth/` |
+| `__Host-` cookie、Secure、HttpOnly、SameSite；登录轮换 | ✅ | HTTPS 下 `__Host-nanorss` |
+| CSRF token + Origin/Sec-Fetch-Site（含登录） | ✅ | `origin_guard` 覆盖全部 `/api/v1` 写请求 |
+| 登录限速、dummy hash、Argon2 并发上限、改密撤销其他会话 | ✅ | `Semaphore(1)`；API 测试 |
+| Token/代理密码 AEAD；KEK 不入库不进日志 | ✅ | `secret.rs`（AES-256-GCM，AAD 绑定表/列/行） |
+| GitHub Token 只发往 API 主机，跨主机不带 Authorization | ✅ | `api_tests.rs` 检查请求头 |
+| 公开页默认关闭、独立投影、不暴露 feed URL/未读/内部 ID | ✅ | `PublicEntry`；泄露测试（M7） |
+| 公开页独立域名 | ⏭ | 决策为同域 `/p/`（§11 决策 3）；`/p/` 不挂会话、不读 cookie、独立 CSP |
+| 容器非 root、只读 rootfs、`cap_drop: ALL`、`no-new-privileges`、默认 seccomp | ✅ | `compose.yaml`；CI `image` 任务加固冒烟测试 |
+| `/tmp` tmpfs、资源限制、日志轮转、无 shell 健康检查 | ✅ | `compose.yaml`（json-file 10m×3）；`HEALTHCHECK ["/nanorss","healthcheck"]` |
+| SBOM + provenance；镜像签名；compose digest 固定 | 🟡 | 发布镜像附 SBOM 与 provenance（buildx attestations）；cosign 签名 ⏭ v0.3；README 建议生产环境按 digest 固定 |
+| 依赖漏洞扫描、锁文件、Actions 最小权限与 SHA 固定 | ✅ | cargo-deny（advisories）、`Cargo.lock`/`pnpm-lock.yaml`、全部 Action 按 SHA 固定，`permissions: contents: read` |
+| SSRF/XSS/认证/资源限制/公开页泄露测试 | ✅ | 各模块测试；规模预算另有 `scale` 任务（§1.3） |
+
