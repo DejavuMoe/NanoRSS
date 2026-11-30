@@ -172,3 +172,22 @@ export interface Backup {
   file: string;
   size_bytes: number;
 }
+
+export type ShowContent = 'title' | 'summary' | 'full';
+
+export interface Collection {
+  id: number;
+  slug: string;
+  title: string;
+  description: string | null;
+  enabled: boolean;
+  show_content: ShowContent;
+  hide_source_urls: boolean;
+  noindex: boolean;
+  publish_opml: boolean;
+  max_items: number;
+  feed_ids: number[];
+  folder_ids: number[];
+  created_at: number;
+  updated_at: number;
+}

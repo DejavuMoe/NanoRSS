@@ -5,6 +5,7 @@
 //! * A small pool of `query_only` read connections ([`Store::read`]), used
 //!   from `spawn_blocking` so queries never block the async runtime.
 
+pub mod collections;
 pub mod entries;
 pub mod feeds;
 pub mod folders;

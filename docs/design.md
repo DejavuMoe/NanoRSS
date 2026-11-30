@@ -43,7 +43,7 @@
  浏览器(SPA) ──────▶ │ axum Router                                                       │
   /api/v1/*         │  ├─ middleware: 安全头/CSP · 请求体上限 · 超时 · 压缩 · 会话 · CSRF  │
   /assets/*, /*     │  ├─ api::v1        管理端 JSON API ───────────┐                   │
- 匿名访客 ─────────▶ │  ├─ public (/p/*)  askama SSR，零 JS，无会话 ──┤                   │
+ 匿名访客 ─────────▶ │  ├─ public (/p/*)  手写 SSR，零 JS，无会话 ───┤                   │
   /p/{slug}         │  └─ static         rust-embed SPA 资源        │                   │
                     │                                               ▼                   │
                     │  service 层（feeds / entries / collections / github / proxies）    │
@@ -415,21 +415,26 @@ safehttp.get(url, proxy, {If-None-Match, If-Modified-Since})
 ### 7.1 路由（同域，`/p/` 前缀）
 | 路径 | 输出 |
 |---|---|
-| `GET /p/{slug}` | HTML（askama，零 JS） |
+| `GET /p/{slug}` | HTML（服务端手写渲染，零 JS；每页 30 条） |
 | `GET /p/{slug}/feed.xml` | RSS 2.0 |
 | `GET /p/{slug}/feed.atom` | Atom 1.0 |
 | `GET /p/{slug}/feed.json` | JSON Feed 1.1 |
 | `GET /p/{slug}/subscriptions.opml` | OPML（仅 `publish_opml=1`） |
-| `GET /p/{slug}?before={cursor}` | HTML 翻页 |
+| `GET /p/{slug}?before={cursor}` | HTML 翻页；cursor 为 `{sort_at}.{条目标识}`，不含内部 ID |
+| `GET /p/style.css` | 公共样式（slug 不能含 `.`，不会冲突） |
 
 ### 7.2 行为
 - `enabled=0` 或 slug 不存在 → 统一 404（不区分）。
 - slug：默认 `base32(16 随机字节)` 小写；可自定义 `[a-z0-9-]{3,64}`，保留字黑名单；支持“轮换 slug”。
 - 输出字段由 `PublicEntry` 投影决定：标题、链接（`hide_source_urls` 时仍保留文章链接，但隐藏 feed URL/site URL）、作者、时间、内容（按 `show_content`）、来源 feed 显示名。**绝不**输出读/星标状态、内部 ID、错误信息、代理信息。
-- 缓存：`ETag = SHA-256(collection.updated_at, max(first_seen_at), count)`；`Cache-Control: public, max-age=60, stale-while-revalidate=300`；支持 304。
+- 渲染：不引入 askama 等模板引擎（省依赖与体积），`src/public/` 用转义辅助函数手写 HTML/XML；链接只输出 http(s)；条目 ID 为 `tag:nanorss,2026:{SHA-256(feed_url, dedupe_key) 前 16 字节}`，RSS `guid isPermaLink="false"`。
+- feed 输出 `max_items` 条；`show_content`：`title` 只输出标题，`summary` 输出纯文本摘要，`full` 输出已清洗 HTML（无则退回摘要）。`hide_source_urls`（默认开）时不输出来源 feed/站点地址，只保留来源名称。
+- OPML 需显式开启 `publish_opml`，且必然包含成员订阅地址（与 `hide_source_urls` 无关）。
+- 缓存：`ETag` = 响应体 SHA-256 前 16 字节（内容即版本，无需额外维护）；`Cache-Control: public, max-age=60, stale-while-revalidate=300`；支持 304。
 - 头：`X-Robots-Tag: noindex, nofollow`（`noindex=1` 时）；`Referrer-Policy: no-referrer`；CSP `default-src 'none'; img-src https: http: data:; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`。
 - `/p/*` 路由层**不挂会话中间件**，不读取任何 cookie。
-- 简单限流：每 IP 每分钟 120 次（内存令牌桶）。
+- 简单限流：每 IP 每分钟 120 次（内存令牌桶，每秒回填 2 个；超出返回 429 + `Retry-After`）。客户端 IP 取法同登录限速（仅信任 `NANORSS_TRUSTED_PROXIES` 的 `X-Forwarded-For`）。
+- `/p/` 下未知路径一律 404（包括 SPA 回退）；不认识的查询参数也返回 404。
 
 ---
 
@@ -511,8 +516,7 @@ Cache-Control: no-store                        (/api/v1/*)
 | POST | `/proxies/{id}/test` | 经代理 GET `https://github.com/robots.txt`，返回 `{ ok, status, elapsed_ms, error }` |
 | GET/PATCH | `/settings` | 全局默认代理、默认间隔、保留天数、快捷键开关、每页条数 |
 | GET/POST | `/collections` | |
-| GET/PATCH/DELETE | `/collections/{id}` | 含成员 `feed_ids`、`folder_ids` |
-| POST | `/collections/{id}/rotate-slug` | |
+| GET/PATCH/DELETE | `/collections/{id}` | 含成员 `feed_ids`、`folder_ids`（整体替换）；`slug` 自定义，`rotate_slug: true` 换成新的随机地址；非公开仓库的子源拒绝加入（`private_feed`） |
 | GET | `/opml/export` | `text/x-opml` 下载 |
 | POST | `/opml/import` | 请求体即 OPML 原文（非 multipart），≤ 2 MiB；拒绝含内部子集的 DOCTYPE；返回 `{ imported, existing, failed }`；导入的 feed 不同步抓取，由调度器立即处理 |
 | GET | `/system/status` | 版本、启动时间、在途抓取（`fetching`）、DB 大小、警告（KEK 同卷、未 https） |
@@ -588,7 +592,7 @@ NanoRSS/
     feed/{parse.rs, sanitize.rs, normalize.rs}
     github/  secret/  auth/  opml/
     api/v1/{mod.rs, auth.rs, feeds.rs, …}
-    public/{mod.rs, render.rs}  templates/ (askama)
+    public/{mod.rs, style.css}  （手写渲染，无模板引擎）
     web/{mod.rs, security_headers.rs, static_files.rs}
   web/                     Svelte SPA
   docs/  compose.yaml  Dockerfile  .dockerignore
@@ -630,7 +634,7 @@ v0.1 单 crate；超过约 15k 行再拆 workspace。
 | M4 | 管理 API | folders/feeds/entries/counters/proxies/settings/opml | OPML 导出→导入往返一致 |
 | M5 | 前端阅读器 | 路由、布局、列表/正文、快捷键、主题、设置页 | 桌面/移动手测清单 |
 | M6 | GitHub | 仓库源、Atom 子源、Token 校验、回填、元数据刷新 | 无 Token / 有 Token 两路径均可用 |
-| M7 | 公开集合 | CRUD、askama 页面、4 种 feed 输出、缓存、限流 | 字段泄露快照测试；W3C Feed Validator 通过 |
+| M7 | 公开集合 | CRUD、手写 SSR 页面、4 种 feed 输出、缓存、限流 | 字段泄露测试；输出经 feed-rs 回读校验（W3C Validator 无法在 CI 中运行，发布前手动校验一次） |
 | M8 | 加固与发布 | 预算测量、compose 加固、README、镜像多架构 | 预算全部达标；安全基线 P0 清单逐项勾选 |
 
 ### 12.1 v0.1 端到端验收

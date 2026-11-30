@@ -4,8 +4,10 @@ mod admin;
 #[cfg(test)]
 mod api_tests;
 mod auth;
+mod collections;
 mod feeds;
 mod github;
+mod public;
 mod reading;
 mod security;
 mod static_files;
@@ -47,6 +49,8 @@ struct Inner {
     started_at: u64,
     /// Last "refresh all" (Unix seconds), for rate limiting.
     last_refresh_all: Mutex<i64>,
+    /// Per-client limit for `/p/` pages.
+    public_limit: public::Limiter,
 }
 
 impl AppState {
@@ -73,6 +77,7 @@ impl AppState {
                 origin,
                 started_at,
                 last_refresh_all: Mutex::new(0),
+                public_limit: public::Limiter::default(),
             }),
         }
     }
@@ -140,6 +145,8 @@ pub fn router(state: AppState) -> Router {
         .route("/proxies/{id}/test", post(admin::test_proxy))
         .route("/github/token", get(github::get_token).put(github::put_token).delete(github::delete_token))
         .route("/github/repos", post(github::add_repo))
+        .route("/collections", get(collections::list).post(collections::create))
+        .route("/collections/{id}", get(collections::get).patch(collections::update).delete(collections::delete))
         .route("/settings", get(admin::get_settings).patch(admin::update_settings))
         .route("/opml/export", get(feeds::export_opml))
         .route("/opml/import", post(feeds::import_opml).layer(DefaultBodyLimit::max(crate::opml::MAX_BYTES)))
@@ -155,8 +162,9 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .nest("/api/v1", api)
-        // Public collection pages arrive in M7; keep the namespace reserved.
-        .route("/p/{*rest}", get(not_found))
+        // Public collections; any other `/p/` path is a 404 (static_files).
+        .route("/p/{slug}", get(public::page))
+        .route("/p/{slug}/{file}", get(public::file))
         .fallback(static_files::serve)
         .layer(middleware::from_fn_with_state(state.clone(), security::headers))
         .with_state(state)
@@ -255,10 +263,6 @@ async fn api_not_found() -> ApiError {
     ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such endpoint")
 }
 
-async fn not_found() -> StatusCode {
-    StatusCode::NOT_FOUND
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,9 +302,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn public_namespace_reserved() {
-        let res = send("/p/anything", "text/html").await;
-        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    async fn public_namespace_is_never_the_spa() {
+        for path in ["/p/", "/p/anything", "/p/anything/feed.xml", "/p/a/b/c", "/p/no-such-collection"] {
+            let res = send(path, "text/html").await;
+            assert_eq!(res.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+        let res = send("/p/style.css", "text/css").await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(res.headers()["content-security-policy"].to_str().unwrap().starts_with("default-src 'none'"));
     }
 
     #[tokio::test]
