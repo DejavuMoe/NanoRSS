@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 pub const DEFAULT_LISTEN: &str = "0.0.0.0:8080";
+pub const DEFAULT_KEK_FILE: &str = "/run/secrets/nanorss_kek";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogFormat {
@@ -23,6 +24,11 @@ pub struct Config {
     pub log: String,
     pub log_format: LogFormat,
     pub fetch: FetchConfig,
+    pub kek_file: PathBuf,
+    /// `NANORSS_KEK_FILE` was set explicitly (then it must exist).
+    pub kek_file_explicit: bool,
+    /// Reverse proxies whose `X-Forwarded-For` is trusted.
+    pub trusted_proxies: Vec<safehttp::Cidr>,
 }
 
 #[derive(Debug, Clone)]
@@ -108,18 +114,43 @@ impl Config {
         let per_host = count("FETCH_PER_HOST", 2, 16)?;
         let fetch = FetchConfig { timeout, max_body, allow_cidrs, extra_ports, concurrency, per_host };
 
-        Ok(Self { listen, data_dir, base_url, log, log_format, fetch })
+        let kek_raw = var("KEK_FILE");
+        let kek_file_explicit = kek_raw.is_some();
+        let kek_file = PathBuf::from(kek_raw.unwrap_or_else(|| DEFAULT_KEK_FILE.into()));
+        let trusted_proxies = list(var("TRUSTED_PROXIES"))
+            .map(|c| c.parse().map_err(anyhow::Error::msg))
+            .collect::<anyhow::Result<_>>()
+            .context("NANORSS_TRUSTED_PROXIES")?;
+
+        Ok(Self { listen, data_dir, base_url, log, log_format, fetch, kek_file, kek_file_explicit, trusted_proxies })
     }
 
     /// Defaults with the given data directory.
     #[cfg(test)]
     pub fn for_tests(data_dir: &std::path::Path) -> Self {
+        Self::for_tests_with(data_dir, &[])
+    }
+
+    /// Defaults plus the given `NANORSS_*` variables.
+    #[cfg(test)]
+    pub fn for_tests_with(data_dir: &std::path::Path, vars: &[(&str, &str)]) -> Self {
         let dir = data_dir.display().to_string();
-        Self::from_lookup(|k| (k == "NANORSS_DATA_DIR").then(|| dir.clone())).unwrap()
+        Self::from_lookup(|k| {
+            if k == "NANORSS_DATA_DIR" {
+                return Some(dir.clone());
+            }
+            vars.iter().find(|(name, _)| *name == k).map(|(_, v)| (*v).to_owned())
+        })
+        .unwrap()
     }
 
     pub fn is_https(&self) -> bool {
         self.base_url.starts_with("https://")
+    }
+
+    /// `scheme://host[:port]` of `BASE_URL`, as browsers send it in `Origin`.
+    pub fn origin(&self) -> String {
+        url::Url::parse(&self.base_url).map(|u| u.origin().ascii_serialization()).unwrap_or_default()
     }
 }
 
@@ -214,6 +245,7 @@ mod tests {
         assert!(cfg(&[("NANORSS_FETCH_ALLOW_PORTS", "70000")]).is_err());
         assert!(cfg(&[("NANORSS_FETCH_CONCURRENCY", "0")]).is_err());
         assert!(cfg(&[("NANORSS_FETCH_PER_HOST", "lots")]).is_err());
+        assert!(cfg(&[("NANORSS_TRUSTED_PROXIES", "proxy")]).is_err());
     }
 
     #[test]
@@ -224,6 +256,7 @@ mod tests {
         assert_eq!(c.fetch.policy().allow_ports, vec![80, 443]);
         assert!(c.fetch.policy().allow_cidrs.is_empty());
         assert_eq!((c.fetch.concurrency, c.fetch.per_host), (8, 2));
+        assert!(!c.kek_file_explicit && c.trusted_proxies.is_empty());
 
         let c = cfg(&[
             ("NANORSS_FETCH_TIMEOUT", "1500ms"),

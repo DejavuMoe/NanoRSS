@@ -443,12 +443,15 @@ safehttp.get(url, proxy, {If-None-Match, If-Modified-Since})
 - 会话 token 32 字节随机，库中只存 SHA-256；绝对过期 30 天，空闲过期 7 天。
 - Cookie：`BASE_URL` 为 https → `__Host-nanorss=…; Path=/; Secure; HttpOnly; SameSite=Strict`；为 http（局域网/开发）→ `nanorss=…; Path=/; HttpOnly; SameSite=Strict` 并在 UI 顶部显示“未启用 HTTPS”警告。
 - CSRF：会话绑定的 `csrf_token` 通过 `GET /api/v1/auth/state` 返回给 SPA，所有非 GET 请求须带 `X-CSRF-Token`；同时校验 `Origin`（或 `Sec-Fetch-Site: same-origin`）与 `BASE_URL` 一致。
-- 登录限速：按 IP 与用户双维度，5 次失败后渐进延迟（1 s, 2 s, 4 s … 上限 60 s），计数持久化；未知用户名执行 dummy hash。
+- 登录限速：按 IP 与用户双维度，5 次失败后渐进延迟（1 s, 2 s, 4 s … 上限 60 s），计数持久化（窗口 1 h）；未知用户名执行 dummy hash（与真实哈希同参数、启动时不计算，避免冷启动与内存开销）；锁定期间返回 429 + `Retry-After`。改密接口的旧密码校验共用同一限速。
+- 客户端 IP：仅当直连对端属于 `TRUSTED_PROXIES` 时采信 `X-Forwarded-For`，取最右侧非可信地址；IPv4-mapped 地址规范化。
+- 会话 `last_seen_at` 最多每 5 min 写一次；过期会话与限速记录随每日维护清理。
+- Origin 校验覆盖全部 `/api/v1` 非 GET 请求（含 setup/login）：`Origin` 必须等于 `BASE_URL` 的 origin；无 `Origin` 时要求 `Sec-Fetch-Site: same-origin`，两者皆无则拒绝（v0.1 管理 API 仅供同源 SPA 使用）。
 - 登录成功轮换会话；登出 POST + CSRF。
 
 ### 8.3 机密存储（`secret` 模块）
 - KEK：`KEK_FILE` 读取（32 字节；支持 raw/base64/hex）；缺失时生成 `${DATA_DIR}/kek`（0400）并 `WARN`：“KEK 与数据库同卷，仅防单独泄露 DB 文件”。
-- DEK：首次启动生成，AES-256-GCM(KEK) 包裹存 `keyring`。
+- DEK：首次启动生成，AES-256-GCM(KEK) 包裹存 `keyring`。启动时解包全部 DEK；KEK 不匹配则拒绝启动（明确报错，而不是让加密字段静默失效）。AES-GCM 与随机数均用 ring（已在依赖树中），不额外引入 aes-gcm。
 - 字段加密：`Sealed = version(1B) | key_id(4B) | nonce(12B) | ciphertext+tag`；AAD = `"{table}.{column}:{row_id}"`。
 - 覆盖字段：`proxies.password_enc`、`github_token.token_enc`（v0.2 起：Feed 自定义认证头）。
 - 内存中解密后的机密用 `zeroize`/`secrecy` 包装，`Debug` 输出 `***`。

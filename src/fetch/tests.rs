@@ -47,6 +47,7 @@ impl Server {
 struct Env {
     _dir: tempfile::TempDir,
     store: Store,
+    keyring: Arc<Keyring>,
     fetcher: Arc<Fetcher>,
     server: Arc<Server>,
     base: String,
@@ -76,8 +77,26 @@ impl Env {
             ..Default::default()
         };
         let http = Arc::new(SafeHttp::for_tests(policy, opts, &[("feeds.test", "127.0.0.1")]));
-        let fetcher = Fetcher::new(store.clone(), http, 4, 2);
-        Self { _dir: dir, store, fetcher, server, base: format!("http://feeds.test:{}", addr.port()) }
+        let kek = crate::secret::Kek::from_bytes(&[3u8; 32]).unwrap();
+        let keyring = Arc::new(store.write(move |tx| Keyring::init(tx, &kek, 1)).await.unwrap());
+        let fetcher = Fetcher::new(store.clone(), http, keyring.clone(), 4, 2);
+        Self { _dir: dir, store, keyring, fetcher, server, base: format!("http://feeds.test:{}", addr.port()) }
+    }
+
+    /// A socks5 proxy row at a closed local port, password sealed for `seal_for`.
+    async fn add_proxy(&self, seal_for: i64) -> i64 {
+        let sealed = self.keyring.seal(&Keyring::aad("proxies", "password_enc", seal_for), b"s3cret-pass");
+        self.store
+            .write(move |tx| {
+                tx.execute(
+                    "INSERT INTO proxies (name, scheme, host, port, username, password_enc, created_at, updated_at)
+                     VALUES (?1, 'socks5h', '127.0.0.1', 9, 'u', ?2, 1, 1)",
+                    rusqlite::params![format!("warp-{seal_for}"), sealed],
+                )?;
+                Ok(tx.last_insert_rowid())
+            })
+            .await
+            .unwrap()
     }
 
     async fn add_feed(&self, path: &str) -> i64 {
@@ -277,6 +296,27 @@ async fn missing_default_proxy_fails_closed() {
     // Direct mode ignores the default proxy.
     env.sql("UPDATE feeds SET proxy_mode = 'direct' WHERE id = ?1", id).await;
     updated(env.fetcher.fetch_one(id).await.unwrap());
+}
+
+#[tokio::test]
+async fn proxy_passwords_are_decrypted_and_never_bypassed() {
+    let env = Env::new().await;
+    env.server.set("/feed", ok_feed("", &rss(&[("a", "x")])));
+    let id = env.add_feed("/feed").await;
+
+    // Sealed for another row: the AAD check fails, nothing is fetched.
+    let pid = env.add_proxy(12345).await;
+    env.store.write(move |tx| settings::set(tx, "default_proxy_id", &pid)).await.unwrap();
+    let msg = failed(env.fetcher.fetch_one(id).await.unwrap());
+    assert!(msg.contains("cannot be decrypted"), "{msg}");
+
+    // Correctly sealed: the proxy (closed port) is used, and fails closed.
+    let pid2 = env.add_proxy(pid + 1).await;
+    assert_eq!(pid2, pid + 1);
+    env.store.write(move |tx| settings::set(tx, "default_proxy_id", &pid2)).await.unwrap();
+    let msg = failed(env.fetcher.fetch_one(id).await.unwrap());
+    assert!(!msg.contains("decrypted") && !msg.contains("s3cret"), "{msg}");
+    assert_eq!(env.server.hits(), 0, "no direct-connection fallback");
 }
 
 #[tokio::test]
