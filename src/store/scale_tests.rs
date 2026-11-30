@@ -40,8 +40,8 @@ fn seed(c: &Connection) -> anyhow::Result<()> {
         )?;
     }
     for f in 1..=FEEDS {
-        // Every fifth feed unfiled.
-        let folder = (f % 5 != 0).then_some(f % FOLDERS + 1);
+        // Every seventh feed unfiled; every folder gets feeds.
+        let folder = (f % 7 != 0).then_some(f % FOLDERS + 1);
         c.execute(
             "INSERT INTO feeds (id, kind, url, title, folder_id, next_fetch_at, created_at, updated_at)
              VALUES (?1, 'feed', ?2, ?3, ?4, ?5, ?5, ?5)",
@@ -89,17 +89,23 @@ fn seed(c: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// p50 / p95 / max of `f` over [`RUNS`] calls.
-fn measure(mut f: impl FnMut(usize) -> anyhow::Result<usize>) -> anyhow::Result<[Duration; 3]> {
+/// Name, whether budgeted, and p50 / p95 / max of `f` over [`RUNS`] calls.
+type Timing = (&'static str, bool, [Duration; 3]);
+
+fn measure(
+    name: &'static str,
+    budgeted: bool,
+    mut f: impl FnMut(usize) -> anyhow::Result<usize>,
+) -> anyhow::Result<Timing> {
     let mut times = Vec::with_capacity(RUNS);
     for i in 0..RUNS {
         let t = Instant::now();
         let n = f(i)?;
         times.push(t.elapsed());
-        assert!(n > 0, "query returned nothing");
+        assert!(n > 0, "{name} returned nothing (run {i})");
     }
     times.sort();
-    Ok([times[RUNS / 2], times[RUNS * 95 / 100], times[RUNS - 1]])
+    Ok((name, budgeted, [times[RUNS / 2], times[RUNS * 95 / 100], times[RUNS - 1]]))
 }
 
 #[tokio::test]
@@ -121,35 +127,25 @@ async fn scale_timeline_paging() {
                 let sort_at: i64 = c.query_row("SELECT sort_at FROM entries WHERE id = ?1", [id], |r| r.get(0))?;
                 cursors.push(Cursor { sort_at, id });
             }
-            let first_or_deep = |i: usize| (i % 4 != 0).then(|| cursors[i]);
+            let first_or_deep = |i: usize| (!i.is_multiple_of(4)).then(|| cursors[i]);
             let list = |scope: Scope, after: Option<Cursor>| -> anyhow::Result<usize> {
                 Ok(reading::list(c, &scope, after, PAGE, false)?.0.len())
             };
             let scope = |view, feed_id, folder_id| Scope { view, feed_id, folder_id };
-            let mut out = Vec::new();
-            out.push(("all", true, measure(|i| list(scope(View::All, None, None), first_or_deep(i)))?));
-            out.push(("unread", true, measure(|i| list(scope(View::Unread, None, None), first_or_deep(i)))?));
-            out.push(("starred", true, measure(|_| list(scope(View::Starred, None, None), None))?));
-            out.push(("feed", true, measure(|i| list(scope(View::All, Some(i as i64 % FEEDS + 1), None), None))?));
-            out.push((
-                "feed unread",
-                true,
-                measure(|i| list(scope(View::Unread, Some(i as i64 % FEEDS + 1), None), None))?,
-            ));
-            out.push((
-                "folder",
-                true,
-                measure(|i| list(scope(View::All, None, Some(i as i64 % FOLDERS + 1)), first_or_deep(i)))?,
-            ));
-            out.push((
-                "folder unread",
-                true,
-                measure(|i| list(scope(View::Unread, None, Some(i as i64 % FOLDERS + 1)), None))?,
-            ));
-            out.push(("public collection", true, measure(|_| Ok(collections::entries(c, 1, None, 50)?.len()))?));
-            // Reported, not budgeted: loaded once per session.
-            out.push(("counters", false, measure(|_| Ok(reading::counters(c)?.feeds.len()))?));
-            Ok(out)
+            let folder = |i: usize| Some(i as i64 % FOLDERS + 1);
+            let feed = |i: usize| Some(i as i64 % FEEDS + 1);
+            Ok(vec![
+                measure("all", true, |i| list(scope(View::All, None, None), first_or_deep(i)))?,
+                measure("unread", true, |i| list(scope(View::Unread, None, None), first_or_deep(i)))?,
+                measure("starred", true, |_| list(scope(View::Starred, None, None), None))?,
+                measure("feed", true, |i| list(scope(View::All, feed(i), None), None))?,
+                measure("feed unread", true, |i| list(scope(View::Unread, feed(i), None), None))?,
+                measure("folder", true, |i| list(scope(View::All, None, folder(i)), first_or_deep(i)))?,
+                measure("folder unread", true, |i| list(scope(View::Unread, None, folder(i)), None))?,
+                measure("public collection", true, |_| Ok(collections::entries(c, 1, None, 50)?.len()))?,
+                // Reported, not budgeted: loaded once per session.
+                measure("counters", false, |_| Ok(reading::counters(c)?.feeds.len()))?,
+            ])
         })
         .await
         .unwrap();
