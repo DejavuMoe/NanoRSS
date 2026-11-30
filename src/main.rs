@@ -21,7 +21,7 @@ use std::sync::Arc;
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 /// Return freed memory to the OS right away instead of keeping it committed.
-/// Without this, one argon2id hash (64 MiB) or a burst of large feeds stays in
+/// Without this, one argon2id hash (19 or 64 MiB) or a burst of large feeds stays in
 /// the resident set for the life of the process (docs/design.md §1.3).
 /// `MIMALLOC_*` environment variables still win for experiments.
 #[cfg(target_env = "musl")]
@@ -111,7 +111,7 @@ fn serve() -> anyhow::Result<()> {
         let github = github::GitHub::new(store.clone(), fetcher.clone(), github::Endpoints::default());
         github.spawn();
 
-        let hasher = auth::Hasher::for_this_machine();
+        let hasher = auth::Hasher::with_strength(config.password_hash);
         let state = web::AppState::new(config.clone(), store, fetcher, github, hasher, kek_source, setup_token);
         let listener = tokio::net::TcpListener::bind(config.listen).await?;
         tracing::info!(listen = %config.listen, base_url = %config.base_url, "listening");

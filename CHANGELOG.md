@@ -6,6 +6,16 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 ## [Unreleased]
 
+### English
+
+**Changed**
+- Password hashing now uses Argon2id with 19 MiB and two passes by default (one of the OWASP-recommended settings) instead of 64 MiB and three passes, so a login no longer needs a 64 MiB burst of memory. Set `NANORSS_PASSWORD_HASH=strong` to keep the previous cost. Stored passwords are converted at the next login; that one login still uses the old cost. Hashing strength no longer depends on how much memory the machine has.
+
+### 中文
+
+**变更**
+- 密码哈希默认改为 Argon2id 19 MiB、2 轮（OWASP 推荐配置之一），原为 64 MiB、3 轮，登录时不再需要瞬时占用 64 MiB 内存。设置 `NANORSS_PASSWORD_HASH=strong` 可保留原来的强度。已保存的密码在下次登录时自动转换，那一次登录仍按旧强度计算。哈希强度不再随机器内存大小自动变化。
+
 ## [0.1.1] - 2026-12-01
 
 ### English

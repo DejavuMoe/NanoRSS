@@ -73,6 +73,38 @@ pub fn username_problem(username: &str) -> Option<&'static str> {
     None
 }
 
+/// Cost of one password hash (`NANORSS_PASSWORD_HASH`, docs/design.md §8.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HashStrength {
+    /// argon2id m = 19 MiB, t = 2, p = 1.
+    #[default]
+    Standard,
+    /// argon2id m = 64 MiB, t = 3, p = 1.
+    Strong,
+}
+
+impl HashStrength {
+    fn params(self) -> Params {
+        let (m_kib, t) = match self {
+            Self::Standard => (19 * 1024, 2),
+            Self::Strong => (64 * 1024, 3),
+        };
+        Params::new(m_kib, t, 1, None).expect("static argon2 parameters are valid")
+    }
+}
+
+impl std::str::FromStr for HashStrength {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "standard" => Ok(Self::Standard),
+            "strong" => Ok(Self::Strong),
+            _ => Err(()),
+        }
+    }
+}
+
 /// argon2id with a global concurrency of one, so the login endpoint cannot be
 /// used to exhaust memory.
 #[derive(Clone)]
@@ -85,12 +117,8 @@ pub struct Hasher {
 }
 
 impl Hasher {
-    /// m = 64 MiB, t = 3 (19 MiB, t = 2 when the machine or cgroup has
-    /// less than 256 MiB).
-    pub fn for_this_machine() -> Self {
-        let low_memory = memory_limit().is_some_and(|bytes| bytes < 256 << 20);
-        let params = if low_memory { Params::new(19 * 1024, 2, 1, None) } else { Params::new(64 * 1024, 3, 1, None) };
-        Self::new(params.expect("static argon2 parameters are valid"))
+    pub fn with_strength(strength: HashStrength) -> Self {
+        Self::new(strength.params())
     }
 
     #[cfg(test)]
@@ -152,22 +180,6 @@ impl Hasher {
     }
 }
 
-/// Memory available to this process: the cgroup v2 limit if set, otherwise
-/// the machine's total memory.
-fn memory_limit() -> Option<u64> {
-    let cgroup = std::fs::read_to_string("/sys/fs/cgroup/memory.max").ok().and_then(|s| s.trim().parse::<u64>().ok());
-    let total = std::fs::read_to_string("/proc/meminfo").ok().and_then(|s| {
-        s.lines()
-            .find_map(|l| l.strip_prefix("MemTotal:"))
-            .and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<u64>().ok())
-            .map(|kib| kib * 1024)
-    });
-    match (cgroup, total) {
-        (Some(c), Some(t)) => Some(c.min(t)),
-        (c, t) => c.or(t),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,6 +196,19 @@ mod tests {
         assert!(username_problem("").is_some());
         assert!(username_problem(" ann").is_some());
         assert!(username_problem("a\nb").is_some());
+    }
+
+    #[test]
+    fn strength_parameters() {
+        let standard = Hasher::with_strength(HashStrength::default());
+        assert!(standard.dummy.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"), "{}", standard.dummy);
+        let strong = Hasher::with_strength(HashStrength::Strong);
+        assert!(strong.dummy.starts_with("$argon2id$v=19$m=65536,t=3,p=1$"), "{}", strong.dummy);
+        // Changing the setting in either direction migrates the stored hash at the next login.
+        assert!(standard.needs_rehash(&strong.dummy) && strong.needs_rehash(&standard.dummy));
+        assert_eq!("strong".parse(), Ok(HashStrength::Strong));
+        assert_eq!("standard".parse(), Ok(HashStrength::Standard));
+        assert!("Strong".parse::<HashStrength>().is_err());
     }
 
     #[tokio::test]
