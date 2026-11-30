@@ -49,6 +49,7 @@ fn get<T: DeserializeOwned>(conn: &Connection, key: &str) -> anyhow::Result<Opti
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code, reason = "called by the management API (M4)"))]
 pub fn set<T: serde::Serialize>(conn: &Connection, key: &str, value: &T) -> anyhow::Result<()> {
     conn.execute(
         "INSERT INTO settings (key, value) VALUES (?1, ?2)

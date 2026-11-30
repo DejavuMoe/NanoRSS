@@ -6,6 +6,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 /// before the subscription URL is rewritten (docs/design.md §5.3).
 pub const REDIRECT_CONFIRMATIONS: i64 = 3;
 
+#[cfg_attr(not(test), allow(dead_code, reason = "called by the management API (M4)"))]
 #[derive(Debug, Clone)]
 pub struct NewFeed {
     pub url: String,
@@ -23,6 +24,7 @@ pub enum ProxyMode {
 }
 
 impl ProxyMode {
+    #[cfg_attr(not(test), allow(dead_code, reason = "called by the management API (M4)"))]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Inherit => "inherit",
@@ -40,6 +42,7 @@ impl ProxyMode {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code, reason = "called by the management API (M4)"))]
 pub fn insert(conn: &Connection, feed: &NewFeed, now: i64) -> anyhow::Result<i64> {
     conn.execute(
         "INSERT INTO feeds (kind, url, title, folder_id, proxy_mode, proxy_id, next_fetch_at, created_at, updated_at)
