@@ -743,12 +743,14 @@ async fn collections_publish_only_what_they_should() {
         let page = api.public(&format!("{home}/{file}"), None).await;
         assert_eq!(page.status, StatusCode::OK, "{file}");
         assert_eq!(titles(page.body.as_bytes()), ["a1", "a2", "b1"], "{file}");
-        // Source URLs are hidden by default; nothing internal leaks.
-        for secret in ["feed-a.xml", "feed-b.xml", "site.test", "read_at", "starred", "proxy", "error"] {
+        // Source URLs are hidden by default (source titles are fine);
+        // nothing internal leaks.
+        let (url_a, url_b) = (api.url("/feed-a.xml"), api.url("/feed-b.xml"));
+        for secret in [url_a.as_str(), &url_b, "site.test", "read_at", "starred", "proxy", "error"] {
             assert!(!page.body.contains(secret), "{file} leaks {secret}");
         }
     }
-    assert!(!page.body.contains("feed-a.xml") && !page.body.contains("site.test"));
+    assert!(!page.body.contains(&api.url("/feed-a.xml")) && !page.body.contains("site.test"));
 
     // OPML is opt-in and does list feed URLs.
     let opml_path = format!("{home}/subscriptions.opml");
