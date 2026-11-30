@@ -1,0 +1,153 @@
+// JSON shapes of /api/v1 (docs/design.md §9). Mirrors the Rust structs in
+// src/store/* and src/web/*; the API integration tests pin these shapes.
+
+export type View = 'all' | 'unread' | 'starred';
+export type ProxyMode = 'inherit' | 'direct' | 'proxy';
+export type ProxyScheme = 'http' | 'https' | 'socks5' | 'socks5h';
+
+export interface AuthState {
+  needs_setup: boolean;
+  authenticated: boolean;
+  username?: string;
+  csrf_token?: string;
+  https: boolean;
+}
+
+export interface Folder {
+  id: number;
+  name: string;
+  position: number;
+}
+
+export interface Feed {
+  id: number;
+  kind: 'feed' | 'github';
+  url: string;
+  site_url: string | null;
+  title: string;
+  source_title: string;
+  user_title: string | null;
+  description: string | null;
+  folder_id: number | null;
+  proxy_mode: ProxyMode;
+  proxy_id: number | null;
+  enabled: boolean;
+  interval_override: number | null;
+  next_fetch_at: number;
+  last_fetched_at: number | null;
+  last_success_at: number | null;
+  error_count: number;
+  last_error: string | null;
+  paused_reason: string | null;
+  redirect_to: string | null;
+  created_at: number;
+}
+
+export interface Enclosure {
+  url: string;
+  type?: string | null;
+  length?: number | null;
+}
+
+export interface EntrySummary {
+  id: number;
+  feed_id: number;
+  title: string;
+  url: string | null;
+  author: string | null;
+  summary_text: string | null;
+  published_at: number | null;
+  sort_at: number;
+  read: boolean;
+  starred: boolean;
+  enclosures: Enclosure[] | null;
+}
+
+export interface EntryDetail extends EntrySummary {
+  updated_at: number | null;
+  feed_title: string;
+  /** Sanitised by the server; the only field rendered as HTML. */
+  content_html: string | null;
+}
+
+export interface EntryPage {
+  items: EntrySummary[];
+  next_cursor: string | null;
+  newest_cursor: string | null;
+}
+
+export interface Count {
+  id: number;
+  unread: number;
+}
+
+export interface Counters {
+  unread: number;
+  starred: number;
+  feeds: Count[];
+  folders: Count[];
+}
+
+export interface Proxy {
+  id: number;
+  name: string;
+  scheme: ProxyScheme;
+  host: string;
+  port: number;
+  username: string | null;
+  has_password: boolean;
+  feeds_using: number;
+  is_default: boolean;
+  updated_at: number;
+}
+
+export interface ProxyTest {
+  ok: boolean;
+  status: number | null;
+  elapsed_ms: number;
+  error: string | null;
+}
+
+export interface Settings {
+  default_interval: number;
+  default_proxy_id: number | null;
+  retain_read_days: number;
+  retain_unread_days: number;
+  tombstone_days: number;
+  keyboard_shortcuts: boolean;
+  mark_read_on_open: boolean;
+  page_size: number;
+}
+
+export interface Candidate {
+  url: string;
+  title: string | null;
+}
+
+export interface RefreshResult {
+  outcome: 'updated' | 'not_modified' | 'failed' | 'skipped';
+  inserted: number;
+  updated: number;
+  error: string | null;
+  feed: Feed;
+}
+
+export interface ImportStats {
+  imported: number;
+  existing: number;
+  failed: { url: string; error: string }[];
+}
+
+export interface SystemStatus {
+  version: string;
+  started_at: number;
+  db_size_bytes: number;
+  https: boolean;
+  fetching: number;
+  warnings: ('kek_in_data_dir' | 'no_https')[];
+}
+
+export interface Backup {
+  file: string;
+  size_bytes: number;
+}
