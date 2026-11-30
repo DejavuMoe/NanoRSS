@@ -57,7 +57,7 @@ fn entries() -> Vec<PublicEntry> {
 }
 
 fn view<'a>(c: &'a Collection, e: &'a [PublicEntry]) -> View<'a> {
-    View { collection: c, base: "https://rss.example.org", entries: e, next: None }
+    View { collection: c, base: "https://rss.example.org", entries: e, next: None, lang: Lang::ZhCn }
 }
 
 #[test]
@@ -105,7 +105,7 @@ fn html_escapes_and_hides() {
     assert!(!html.contains("<script"), "no scripts at all");
     assert!(html.contains("href=\"https://example.com/a?x=1&amp;y=2\""));
     assert!(!html.contains("javascript:"), "only web links");
-    assert!(html.contains("<div class=\"content\"><p>Full <em>content</em></p></div>"));
+    assert!(html.contains("<div class=\"row__content\" dir=\"auto\"><p>Full <em>content</em></p></div>"));
     assert!(html.contains("<meta name=\"robots\" content=\"noindex, nofollow\">"));
     assert!(html.contains("?before=1699999000.ffeeddccbbaa99887766554433221100"));
     assert!(html.contains("subscriptions.opml"));
@@ -188,4 +188,73 @@ fn opml_lists_feed_urls() {
     let parsed = crate::opml::parse(xml.as_bytes()).unwrap();
     assert_eq!(parsed.len(), 1);
     assert_eq!(parsed[0].title.as_deref(), Some("Example & Co"));
+}
+
+#[test]
+fn chrome_language_negotiation() {
+    for (header, want) in [
+        (None, Lang::En),
+        (Some(""), Lang::En),
+        (Some("zh"), Lang::ZhCn),
+        (Some("zh-CN,zh;q=0.9,en;q=0.8"), Lang::ZhCn),
+        (Some("zh-CN;q=0.9,en;q=0.8"), Lang::ZhCn),
+        (Some("zh-TW"), Lang::ZhCn),
+        (Some("en-US,en;q=0.9,zh-CN;q=0.8"), Lang::En),
+        (Some("en;q=0.5, ZH-cn;q=0.7"), Lang::ZhCn),
+        (Some("fr"), Lang::En),
+        (Some("fr-FR,fr;q=0.9,zh;q=0.5"), Lang::ZhCn),
+        (Some("zh;q=0, en;q=0.1"), Lang::En),
+        (Some("*"), Lang::En),
+        (Some("de, zh;q=garbage"), Lang::ZhCn),
+    ] {
+        assert_eq!(Lang::negotiate(header), want, "{header:?}");
+    }
+}
+
+#[test]
+fn html_chrome_follows_language_content_does_not() {
+    let (c, e) = (collection(ShowContent::Summary, true), entries());
+    let next = Some(cursor(&e[1]));
+    let zh = html(&View { next: next.clone(), ..view(&c, &e) });
+    assert!(zh.contains("<html lang=\"zh-CN\">"));
+    // 2023-11-14 22:15 UTC was a Tuesday; 1_699_999_000 is the same day.
+    assert!(zh.contains(">2023年11月14日<span>星期二</span></h2>"), "{zh}");
+    assert_eq!(zh.matches("class=\"day\"").count(), 1, "one day, one group");
+    assert!(zh.contains(">22:15</time>") && zh.contains(">21:56</time>"));
+    assert!(zh.contains("aria-label=\"订阅这个页面\"") && zh.contains("更早的文章</a>"));
+    let en = html(&View { next, lang: Lang::En, ..view(&c, &e) });
+    assert!(en.contains("<html lang=\"en\">"));
+    assert!(en.contains(">November 14, 2023<span>Tuesday</span></h2>"), "{en}");
+    assert!(en.contains("aria-label=\"Subscribe to this page\"") && en.contains("Older articles</a>"));
+    // The owner's and feeds' own text is never translated.
+    for page in [&zh, &en] {
+        assert!(page.contains("<title>Reads &lt;&amp;&gt;</title>"));
+        assert!(page.contains("Plain summary &lt;b&gt;not bold&lt;/b&gt;"));
+        assert!(page.contains("<span class=\"mark\" aria-hidden=\"true\">E</span>"));
+        assert!(page.contains("<span class=\"row__by\" dir=\"auto\">Ann</span>"));
+    }
+}
+
+#[test]
+fn html_empty_and_untitled() {
+    let c = collection(ShowContent::Title, true);
+    assert!(html(&view(&c, &[])).contains("<p class=\"pub__empty\">还没有文章。新文章抓取后会出现在这里。</p>"));
+    let en = html(&View { lang: Lang::En, ..view(&c, &[]) });
+    assert!(en.contains("<p class=\"pub__empty\">No articles yet."));
+    assert!(!en.contains("class=\"day\""), "no empty groups");
+    let mut e = entries();
+    e[0].title = "  ".into();
+    let page = html(&view(&c, &e));
+    assert!(page.contains("<h3 class=\"row__title row__title--none\"><a href=\"https://example.com/a?x=1&amp;y=2\" rel=\"noopener noreferrer nofollow\">（无标题）</a></h3>"));
+}
+
+#[test]
+fn days_group_entries() {
+    let c = collection(ShowContent::Title, true);
+    let mut e = entries();
+    e[1].sort_at = 1_700_000_100 - 2 * 86_400;
+    let page = html(&View { lang: Lang::En, ..view(&c, &e) });
+    assert_eq!(page.matches("<section class=\"day\"").count(), 2);
+    assert!(page.contains(">November 12, 2023<span>Sunday</span></h2>"));
+    assert_eq!(page.matches("</section>").count(), 2, "every group is closed");
 }

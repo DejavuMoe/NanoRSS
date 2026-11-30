@@ -10,8 +10,8 @@
 - **安全抓取**：所有出站请求经过同一个 `safehttp`——连接时校验 IP（防 SSRF / DNS rebinding）、重定向逐跳复检、体积与超时上限；Feed HTML 用 allowlist 严格清洗，页面启用严格 CSP。
 - **命名代理**：HTTP / HTTPS / SOCKS5 / SOCKS5h，全局默认 + 每个订阅单独选择；代理不可用时抓取直接失败，**绝不回退直连**。
 - **GitHub 仓库源**：输入 `owner/repo` 即可订阅 Releases / Commits / Tags；可选一个只读 Token，用于回填历史和同步仓库改名。
-- **公开集合**：挑选订阅或文件夹，在 `/p/<地址>` 发布只读网页（零 JavaScript）与 RSS / Atom / JSON Feed / OPML；不会暴露阅读状态、内部 ID 或（默认）订阅地址。
-- 文件夹、OPML 导入导出、键盘快捷键、暗色模式、移动端单栏布局。
+- **公开页面**：挑选订阅或文件夹，在 `/p/<地址>` 发布只读网页（零 JavaScript）与 RSS / Atom / JSON Feed / OPML；不会暴露阅读状态、内部 ID 或（默认）订阅地址。
+- 简体中文 / English 界面（默认跟随浏览器）、文件夹、OPML 导入导出、命令面板（`Ctrl/⌘+K`）、键盘快捷键、暗色模式、移动端单栏布局。
 
 ## 快速开始
 
@@ -80,13 +80,13 @@ docker compose logs nanorss    # 首次启动会打印一次性 setup token
 “设置 → GitHub”中输入 `owner/repo` 或仓库 URL，勾选 Releases / Commits / Tags。
 
 - **不配置 Token**：只用 GitHub 公开的 Atom 地址（每个子源最近约 10 条），不消耗 API 额度。
-- **配置 Token**：添加时额外回填更早的 Releases（30 条）和 Commits（50 条），并每天同步仓库改名、默认分支变更；仓库变为私有时自动从公开集合中移除。
+- **配置 Token**：添加时额外回填更早的 Releases（30 条）和 Commits（50 条），并每天同步仓库改名、默认分支变更；仓库变为私有时自动从公开页面中移除。
 
 Token 建议使用 fine-grained personal access token：Repository access 选 “Public repositories (read-only)”，不授予任何额外权限。Token 加密存储，只会发送给 `api.github.com`。
 
-## 公开集合
+## 公开页面
 
-“设置 → 公开集合”中新建集合，选择订阅或文件夹（文件夹以后新增的订阅会自动包含），勾选“发布”后即可访问：
+在“设置 → 公开页面”中填写标题，选择要公开的订阅或文件夹（文件夹以后新增的订阅会自动包含），打开“发布”并保存后即可访问：
 
 | 地址 | 内容 |
 |---|---|
@@ -96,7 +96,7 @@ Token 建议使用 fine-grained personal access token：Repository access 选 �
 | `/p/<地址>/feed.json` | JSON Feed 1.1 |
 | `/p/<地址>/subscriptions.opml` | OPML（需单独开启，会公开成员订阅地址） |
 
-默认：随机地址（可自定义或一键更换使旧链接失效）、只显示摘要、隐藏来源地址、`noindex`。未发布或不存在的集合一律返回 404；每个 IP 每分钟限 120 次请求。
+默认：随机地址（可自定义或一键更换使旧链接失效）、只显示摘要、隐藏来源地址、`noindex`。网页的界面文字按访客浏览器语言显示中文或英文。未发布或不存在的页面一律返回 404；每个 IP 每分钟限 120 次请求。
 
 ## 备份
 

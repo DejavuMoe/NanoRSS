@@ -3,7 +3,7 @@
 
 use super::AppState;
 use super::auth::ClientIp;
-use crate::public::{self, View};
+use crate::public::{self, Lang, View};
 use crate::store::collections::{self, Collection, PublicEntry, PublicFeed};
 use axum::body::Body;
 use axum::extract::{Path, RawQuery, State};
@@ -95,7 +95,7 @@ pub async fn page(
         return too_many(wait);
     }
     if slug == "style.css" {
-        return cached(public::STYLE.into(), "text/css; charset=utf-8", false, &headers);
+        return cached(public::STYLE.into(), "text/css; charset=utf-8", false, false, &headers);
     }
     let before = match query.as_deref().map(parse_before) {
         None => None,
@@ -169,7 +169,9 @@ async fn render(
         None
     };
     let base = state.inner.config.base_url.as_str();
-    let view = View { collection: &col, base, entries: &entries, next };
+    // Only the HTML chrome is localised; feeds are the same for everyone.
+    let lang = Lang::negotiate(headers.get(header::ACCEPT_LANGUAGE).and_then(|v| v.to_str().ok()));
+    let view = View { collection: &col, base, entries: &entries, next, lang };
     let body = match format {
         Format::Html => public::html(&view),
         Format::Rss => public::rss(&view),
@@ -177,7 +179,7 @@ async fn render(
         Format::Json => public::json(&view),
         Format::Opml => public::opml(&view, &feeds),
     };
-    cached(body, format.content_type(), col.settings.noindex, headers)
+    cached(body, format.content_type(), col.settings.noindex, format == Format::Html, headers)
 }
 
 /// Slugs from [`public::random_slug`] are always valid; this only keeps
@@ -187,7 +189,8 @@ fn is_generated(slug: &str) -> bool {
 }
 
 /// 200 with an ETag over the body, or 304 when the client already has it.
-fn cached(body: String, content_type: &'static str, noindex: bool, req: &HeaderMap) -> Response {
+/// `by_language`: the body follows `Accept-Language` (`Vary`).
+fn cached(body: String, content_type: &'static str, noindex: bool, by_language: bool, req: &HeaderMap) -> Response {
     let digest = ring::digest::digest(&ring::digest::SHA256, body.as_bytes());
     let hex: String = digest.as_ref()[..16].iter().map(|b| format!("{b:02x}")).collect();
     let etag = format!("\"{hex}\"");
@@ -209,6 +212,9 @@ fn cached(body: String, content_type: &'static str, noindex: bool, req: &HeaderM
         h.insert(header::ETAG, v);
     }
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static(CACHE));
+    if by_language {
+        h.insert(header::VARY, HeaderValue::from_static("accept-language"));
+    }
     if noindex {
         h.insert("x-robots-tag", HeaderValue::from_static("noindex, nofollow"));
     }
@@ -244,6 +250,19 @@ mod tests {
         assert!(l.take(ip, t0 + Duration::from_secs(1)).is_ok());
         assert!(l.take(ip, t0 + Duration::from_secs(1)).is_ok());
         assert!(l.take(ip, t0 + Duration::from_secs(1)).is_err());
+    }
+
+    #[test]
+    fn html_varies_by_language() {
+        let html = cached("x".into(), "text/html; charset=utf-8", false, true, &HeaderMap::new());
+        assert_eq!(html.headers()[header::VARY], "accept-language");
+        let mut req = HeaderMap::new();
+        req.insert(header::IF_NONE_MATCH, html.headers()[header::ETAG].clone());
+        let again = cached("x".into(), "text/html; charset=utf-8", false, true, &req);
+        assert_eq!(again.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(again.headers()[header::VARY], "accept-language", "304 keeps Vary");
+        let feed = cached("x".into(), "application/rss+xml; charset=utf-8", false, false, &HeaderMap::new());
+        assert!(feed.headers().get(header::VARY).is_none());
     }
 
     #[test]

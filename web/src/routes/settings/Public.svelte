@@ -1,0 +1,294 @@
+<script lang="ts">
+  // One public page per instance: the owner picks feeds and folders; their entries are merged into
+  // /p/{slug} with RSS, Atom and JSON Feed. Every row is always rendered; switching things off dims
+  // rows instead of removing them, so nothing jumps. Changes are committed with the save bar.
+  import { onMount } from 'svelte';
+  import { api } from '../../lib/api/client';
+  import type { Collection, Feed } from '../../lib/api/types';
+  import { errorText } from '../../lib/errors';
+  import { tr } from '../../lib/i18n.svelte';
+  import { data } from '../../lib/stores/data.svelte';
+  import { announce, confirmer, toast } from '../../lib/ui.svelte';
+  import { Validator } from '../../lib/validate.svelte';
+  import Field from '../../ui/Field.svelte';
+  import Group from '../../ui/Group.svelte';
+  import Icon from '../../ui/Icon.svelte';
+  import IconButton from '../../ui/IconButton.svelte';
+  import Mono from '../../ui/Mono.svelte';
+  import NumInput from '../../ui/NumInput.svelte';
+  import PageHead from '../../ui/PageHead.svelte';
+  import Savebar from '../../ui/Savebar.svelte';
+  import Seg from '../../ui/Seg.svelte';
+  import Srow from '../../ui/Srow.svelte';
+  import SwitchRow from '../../ui/SwitchRow.svelte';
+
+  type Form = Pick<
+    Collection,
+    'enabled' | 'slug' | 'title' | 'description' | 'show_content' | 'max_items' | 'hide_source_urls' | 'noindex' | 'publish_opml' | 'feed_ids' | 'folder_ids'
+  >;
+  const pick = (c: Form): Form => ({
+    enabled: c.enabled,
+    slug: c.slug,
+    title: c.title,
+    description: c.description ?? '',
+    show_content: c.show_content,
+    max_items: c.max_items,
+    hide_source_urls: c.hide_source_urls,
+    noindex: c.noindex,
+    publish_opml: c.publish_opml,
+    feed_ids: [...c.feed_ids],
+    folder_ids: [...c.folder_ids],
+  });
+  const NEW: Form = {
+    enabled: false,
+    slug: '',
+    title: '',
+    description: '',
+    show_content: 'summary',
+    max_items: 50,
+    hide_source_urls: true,
+    noindex: true,
+    publish_opml: false,
+    feed_ids: [],
+    folder_ids: [],
+  };
+
+  const v = new Validator();
+  let root = $state<HTMLElement>();
+  let saveText = $state<HTMLElement>();
+  let col = $state<Collection | null>(null);
+  let base = $state<Form>(pick(NEW));
+  let c = $state<Form>(pick(NEW));
+  let loaded = $state(false);
+  let busy = $state(false);
+  let copied = $state<string | null>(null);
+  const dirty = $derived(loaded && JSON.stringify(c) !== JSON.stringify(base));
+
+  function use(x: Collection | null): void {
+    col = x;
+    base = pick(x ?? NEW);
+    c = pick(base);
+  }
+  onMount(() => {
+    api<Collection[]>('GET', '/collections').then(
+      (list) => {
+        use(list[0] ?? null);
+        loaded = true;
+      },
+      (e: unknown) => toast(errorText(e)),
+    );
+  });
+
+  const home = $derived(col ? `${location.origin}/p/${col.slug}` : '');
+  const links = $derived([
+    [tr('网页'), home, true],
+    ['RSS', `${home}/feed.xml`, true],
+    ['Atom', `${home}/feed.atom`, true],
+    ['JSON Feed', `${home}/feed.json`, true],
+    ['OPML', `${home}/subscriptions.opml`, !!col?.publish_opml],
+  ] as const);
+  const live = $derived(!!col?.enabled);
+  const priv = (f: Feed): boolean => !!f.github?.private;
+  const nFeeds = $derived(
+    data.feeds.filter((f) => !priv(f) && (c.feed_ids.includes(f.id) || (f.folder_id != null && c.folder_ids.includes(f.folder_id)))).length,
+  );
+
+  function toggle(list: 'feed_ids' | 'folder_ids', id: number, on: boolean): void {
+    c[list] = on ? [...c[list], id] : c[list].filter((x) => x !== id);
+  }
+  async function save(): Promise<void> {
+    if (busy || !v.check(root)) return;
+    busy = true;
+    const body = { ...c, description: c.description?.trim() || null, slug: c.slug || undefined };
+    if (col && body.slug === col.slug) delete body.slug;
+    try {
+      use(col ? await api<Collection>('PATCH', `/collections/${col.id}`, body) : await api<Collection>('POST', '/collections', body));
+      saveText?.focus();
+      toast(tr('已保存'));
+    } catch (e) {
+      const t = errorText(e);
+      if (/slug/.test((e as Error).message)) v.fail('slug', t);
+      else toast(t);
+    } finally {
+      busy = false;
+    }
+  }
+  function discard(): void {
+    c = pick(base);
+    v.reset();
+    saveText?.focus();
+  }
+  function rotate(el: HTMLElement): void {
+    if (!col) return;
+    const id = col.id;
+    confirmer.ask(el, {
+      key: 'rotate',
+      title: tr('更换公开地址？'),
+      body: tr('旧链接会立即失效，已经订阅的人需要改用新地址。'),
+      confirm: tr('更换地址'),
+      run: async () => {
+        try {
+          const x = await api<Collection>('PATCH', `/collections/${id}`, { rotate_slug: true });
+          col = x;
+          base.slug = x.slug;
+          c.slug = x.slug;
+          toast(tr('已更换地址，旧链接已失效'));
+        } catch (e) {
+          toast(errorText(e));
+        }
+      },
+    });
+  }
+  async function copy(text: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = text;
+      announce(tr('已复制'));
+      setTimeout(() => copied === text && (copied = null), 1600);
+    } catch {
+      toast(tr('无法复制，请手动选中地址复制'));
+    }
+  }
+</script>
+
+{#snippet member(f: Feed, viaFolder: boolean)}
+  <label class="member member--child" class:is-disabled={priv(f) || viaFolder}
+    ><input
+      type="checkbox"
+      class="box"
+      checked={(viaFolder || c.feed_ids.includes(f.id)) && !priv(f)}
+      disabled={priv(f) || viaFolder}
+      onchange={(ev) => toggle('feed_ids', f.id, ev.currentTarget.checked)}
+    /><Mono title={f.title} /><span class="member__name" dir="auto">{f.title}</span
+    >{#if priv(f)}<span class="member__note member__note--warn">{tr('仓库非公开')}</span>{:else if viaFolder}<span class="member__note"
+        >{tr('随文件夹')}</span
+      >{/if}{#if !f.enabled}<span class="member__note">{tr('已停用，不会输出')}</span>{/if}</label
+  >
+{/snippet}
+
+<PageHead title={tr('公开页面')} desc={tr('把选中的订阅和文件夹汇总到一个只读页面，同时提供 RSS、Atom 和 JSON Feed。访问不需要登录。')}>
+  {#snippet actions()}
+    {#if live}
+      <a class="btn" href={home} target="_blank" rel="noopener noreferrer"><Icon id="external" /><span class="btn__label">{tr('打开公开页')}</span></a>
+    {:else}
+      <button type="button" class="btn" disabled><Icon id="external" /><span class="btn__label">{tr('打开公开页')}</span></button>
+    {/if}
+  {/snippet}
+</PageHead>
+<div bind:this={root} use:v.attach>
+  <Group title={tr('发布')}>
+    <SwitchRow label={tr('公开这个页面')} hint={tr('关闭后，公开地址和订阅源都返回 404')} bind:checked={c.enabled} />
+    <div class="srow srow--stack">
+      <Field id="slug" label={tr('地址')} hint={tr('3–64 个小写字母、数字或连字符')} error={v.errors.slug}>
+        <div class="slug">
+          <span class="affix"
+            ><span class="affix__text">/p/</span><input
+              class="affix__input input--mono"
+              id="slug"
+              name="slug"
+              minlength="3"
+              maxlength="64"
+              pattern="[a-z0-9\-]{'{'}3,64}"
+              required={!!col}
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              bind:value={c.slug}
+            /></span
+          >
+          {#if col}
+            <button
+              type="button"
+              class="btn"
+              aria-haspopup="dialog"
+              aria-expanded={confirmer.open('rotate')}
+              onclick={(ev) => rotate(ev.currentTarget)}><Icon id="refresh" /><span class="btn__label">{tr('随机地址')}</span></button
+            >
+          {/if}
+        </div>
+      </Field>
+    </div>
+    {#each links as [name, url, shown] (name)}
+      {@const on = live && shown}
+      <div class="srow srow--link" class:is-off={!on}>
+        <span class="srow__label">{name}</span><span class="srow__url" class:srow__url--none={!shown || !col}
+          >{shown && col ? url : tr('未公开')}</span
+        >
+        <span class="srow__actions">
+          <IconButton
+            icon={copied === url ? 'check' : 'copy'}
+            label={tr('复制 {name} 地址', { name })}
+            cls={copied === url ? 'is-done' : ''}
+            disabled={!on}
+            onclick={() => copy(url)}
+          />
+          {#if on}
+            <a
+              class="iconbtn"
+              href={url}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label={tr('在新标签页打开 {name} 地址', { name })}
+              data-tip={tr('在新标签页打开')}><Icon id="external" /></a
+            >
+          {:else}
+            <button type="button" class="iconbtn" aria-label={tr('在新标签页打开 {name} 地址', { name })} disabled><Icon id="external" /></button>
+          {/if}
+        </span>
+      </div>
+    {/each}
+  </Group>
+  <Group title={tr('公开的订阅')} desc={tr('选中文件夹会包含其中现有及以后加入的订阅。非公开的 GitHub 仓库不会出现在公开页面。')}>
+    {#snippet badge()}<span class="group__count">{tr('已选 {n} 个订阅', { n: nFeeds })}</span>{/snippet}
+    <div class="members">
+      {#each data.folders as fo (fo.id)}
+        {@const on = c.folder_ids.includes(fo.id)}
+        <label class="member member--folder"
+          ><input type="checkbox" class="box" checked={on} onchange={(ev) => toggle('folder_ids', fo.id, ev.currentTarget.checked)} /><Icon
+            id="folder"
+            cls="member__icon"
+          /><span class="member__name">{fo.name}</span><span class="member__note">{tr('{n} 个订阅', { n: data.feedsIn(fo.id).length })}</span></label
+        >
+        {#each data.feedsIn(fo.id) as f (f.id)}{@render member(f, on)}{/each}
+      {/each}
+      {#if data.feedsIn(null).length}
+        <div class="member member--folder member--heading">
+          <span class="member__lead" aria-hidden="true"></span><Icon id="folder" cls="member__icon" /><span class="member__name">{tr('未分类')}</span>
+        </div>
+        {#each data.feedsIn(null) as f (f.id)}{@render member(f, false)}{/each}
+      {/if}
+    </div>
+  </Group>
+  <Group title={tr('页面信息')} pad>
+    <div class="formstack">
+      <Field id="pub-title" label={tr('标题')} error={v.errors['pub-title']}>
+        <input class="input" id="pub-title" maxlength="200" required bind:value={c.title} />
+      </Field>
+      <Field id="pub-desc" label={tr('简介')} hint={tr('显示在公开页面标题下方，可留空')}>
+        <textarea class="textarea" id="pub-desc" maxlength="1000" rows="2" bind:value={c.description}></textarea>
+      </Field>
+    </div>
+  </Group>
+  <Group title={tr('输出内容')}>
+    <Srow label={tr('每篇文章显示')}>
+      <Seg
+        name="show_content"
+        label={tr('每篇文章显示')}
+        items={[
+          ['title', tr('仅标题')],
+          ['summary', tr('摘要')],
+          ['full', tr('全文')],
+        ]}
+        bind:value={c.show_content}
+      />
+    </Srow>
+    <Srow id="max-items" label={tr('最多输出')} hint={tr('更早的文章不会出现在页面和订阅源中')} error={v.errors['max-items']}>
+      <NumInput id="max-items" unit={tr('篇')} min="1" max="500" required bind:value={c.max_items} />
+    </Srow>
+    <SwitchRow label={tr('隐藏来源网站与订阅地址')} hint={tr('只显示订阅名称')} bind:checked={c.hide_source_urls} />
+    <SwitchRow label={tr('禁止搜索引擎索引')} bind:checked={c.noindex} />
+    <SwitchRow label={tr('公开 OPML')} hint={tr('会暴露所选订阅的地址')} bind:checked={c.publish_opml} />
+  </Group>
+</div>
+<p class="page__note">{tr('不会公开阅读状态、星标、错误信息或代理配置。')}</p>
+<Savebar {dirty} {busy} ondiscard={discard} onsave={save} bind:text={saveText} />

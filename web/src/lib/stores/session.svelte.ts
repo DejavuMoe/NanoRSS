@@ -33,6 +33,10 @@ class Session {
     this.apply(await api<AuthState>('POST', '/auth/setup', { setup_token: setupToken, username, password }));
   }
 
+  async changePassword(current: string, next: string): Promise<void> {
+    await api<void>('POST', '/auth/password', { current, new: next });
+  }
+
   async logout(): Promise<void> {
     try {
       await api<void>('POST', '/auth/logout');

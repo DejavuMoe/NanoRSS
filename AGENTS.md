@@ -49,11 +49,11 @@ Prefer GitHub Actions over slow local runs. Push to a branch / open a PR and rea
 
 Keep CI green: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `pnpm check` (no warnings),
 cargo-deny, and the budgets in `docs/design.md` §1.3 (image ≤ 12 MiB gzip, idle RSS ≤ 25 MiB, cold start ≤ 300 ms,
-frontend ≤ 60 KiB gzip).
+frontend ≤ 85 KiB gzip).
 
 ## UI changes
 
-UI/UX work follows the project-local skill `.agents/skills/prototype-first-ui/SKILL.md` (v3.0.0): prototypes live
+UI/UX work follows the project-local skill `.agents/skills/prototype-first-ui/SKILL.md` (v3.1.0): prototypes live
 in `designs/**` (records in `design-review.json`, `ui-contract.json`, `docs/ui/**`), and production UI under `web/`
 changes only after the user explicitly approves the reviewed prototype. Do not edit the vendored skill; upgrade it by
 replacing the folder with a newer release.

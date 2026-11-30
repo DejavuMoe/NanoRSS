@@ -1,5 +1,7 @@
-// Reader shortcuts (docs/design.md §10.4). Disabled while typing and when the
-// user turned shortcuts off (WCAG 2.1.4).
+// Reader shortcuts (docs/design.md §10.4). Disabled while typing, while a dialog is open and when
+// the user turned shortcuts off (WCAG 2.1.4). Enter on a focused link or button keeps its meaning.
+
+import { MOD } from './ui.svelte';
 
 export type Action =
   | 'next'
@@ -10,6 +12,7 @@ export type Action =
   | 'open-original'
   | 'toggle-read'
   | 'toggle-star'
+  | 'zen'
   | 'mark-all-read'
   | 'reload'
   | 'go-unread'
@@ -18,18 +21,38 @@ export type Action =
   | 'help'
   | 'close';
 
-export const HELP: [string, string][] = [
-  ['j / k', '下一篇 / 上一篇并打开'],
-  ['n / p', '下一篇 / 上一篇（不打开）'],
-  ['o / Enter', '打开选中文章'],
-  ['v', '在新标签页打开原文'],
-  ['m', '切换已读'],
-  ['s', '切换星标'],
-  ['Shift + A', '当前范围全部标为已读'],
-  ['r', '刷新列表'],
-  ['g u / g a / g s', '转到 未读 / 全部 / 星标'],
-  ['?', '显示快捷键'],
-  ['Esc', '关闭文章 / 对话框'],
+/** Help dialog groups: [group, [keys, description][]]. */
+export const HELP: [string, [string[], string][]][] = [
+  [
+    '阅读',
+    [
+      [['j', 'k'], '下一篇 / 上一篇并打开'],
+      [['n', 'p'], '下一篇 / 上一篇（不打开）'],
+      [['o', 'Enter'], '打开选中文章'],
+      [['f'], '专注阅读'],
+      [['v'], '在新标签页打开原文'],
+      [['Esc'], '关闭文章 / 对话框'],
+    ],
+  ],
+  [
+    '标记',
+    [
+      [['m'], '切换已读'],
+      [['s'], '切换星标'],
+      [['Shift', 'A'], '当前范围全部标为已读'],
+      [['r'], '刷新列表'],
+    ],
+  ],
+  [
+    '转到',
+    [
+      [[MOD, 'K'], '搜索或跳转'],
+      [['g', 'u'], '转到 未读'],
+      [['g', 'a'], '转到 全部'],
+      [['g', 's'], '转到 星标'],
+      [['?'], '显示快捷键'],
+    ],
+  ],
 ];
 
 const SINGLE: Record<string, Action> = {
@@ -39,28 +62,30 @@ const SINGLE: Record<string, Action> = {
   p: 'select-prev',
   o: 'open',
   Enter: 'open',
+  f: 'zen',
   v: 'open-original',
   m: 'toggle-read',
   s: 'toggle-star',
   A: 'mark-all-read',
   r: 'reload',
   '?': 'help',
-  Escape: 'close',
 };
 
 const AFTER_G: Record<string, Action> = { u: 'go-unread', a: 'go-all', s: 'go-starred' };
 
 function typing(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
-  if (!el) return false;
-  return el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName);
+  return !!el && (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName));
 }
 
 /** Install the key handler; returns an uninstall function. */
 export function shortcuts(enabled: () => boolean, run: (a: Action) => void): () => void {
   let pendingG = 0;
   const onKey = (e: KeyboardEvent): void => {
+    // While an IME is composing, Enter and the arrows belong to the IME.
+    if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
     if (e.ctrlKey || e.metaKey || e.altKey || typing(e.target)) return;
+    if (document.querySelector('dialog[open]:not([data-leaving]), .pop:popover-open')) return;
     if (e.key === 'Escape') {
       run('close');
       return;
@@ -79,7 +104,6 @@ export function shortcuts(enabled: () => boolean, run: (a: Action) => void): () 
       pendingG = Date.now();
       return;
     }
-    // Enter on a focused link or button keeps its native meaning.
     if (e.key === 'Enter' && (e.target as Element | null)?.closest?.('a, button')) return;
     const action = SINGLE[e.key];
     if (action) {

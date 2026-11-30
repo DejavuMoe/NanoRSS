@@ -1,195 +1,205 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
-  import { api, errorMessage } from '../../lib/api/client';
+  import { tick } from 'svelte';
+  import { api, ApiError } from '../../lib/api/client';
   import type { Proxy, ProxyScheme, ProxyTest } from '../../lib/api/types';
+  import { errorText } from '../../lib/errors';
+  import { tr } from '../../lib/i18n.svelte';
+  import { data } from '../../lib/stores/data.svelte';
+  import { confirmer, toast } from '../../lib/ui.svelte';
+  import { Validator } from '../../lib/validate.svelte';
+  import Field from '../../ui/Field.svelte';
+  import Icon from '../../ui/Icon.svelte';
+  import IconButton from '../../ui/IconButton.svelte';
+  import Notice from '../../ui/Notice.svelte';
+  import NumInput from '../../ui/NumInput.svelte';
+  import PageHead from '../../ui/PageHead.svelte';
+  import PassInput from '../../ui/PassInput.svelte';
+  import Seg from '../../ui/Seg.svelte';
 
-  type Form = {
-    name: string;
-    scheme: ProxyScheme;
-    host: string;
-    port: number;
-    username: string;
-    password: string;
-    clearPassword: boolean;
-  };
-
-  const blank = (): Form => ({
+  const IDENT = { autocorrect: 'off', autocapitalize: 'none', spellcheck: false } as const;
+  const SCHEMES: [ProxyScheme, string][] = [
+    ['socks5h', 'socks5h'],
+    ['socks5', 'socks5'],
+    ['http', 'http'],
+    ['https', 'https'],
+  ];
+  const blank = (): { name: string; scheme: ProxyScheme; host: string; port: number | null; username: string; password: string } => ({
     name: '',
     scheme: 'socks5h',
     host: '',
     port: 1080,
     username: '',
     password: '',
-    clearPassword: false,
   });
 
-  let proxies = $state<Proxy[]>([]);
-  let message = $state<{ kind: 'ok' | 'error'; text: string } | null>(null);
-  /** `null`: closed; `0`: creating; otherwise the proxy being edited. */
+  const v = new Validator();
+  let form = $state<HTMLFormElement>();
+  // null: closed; 0: adding; id: editing that proxy
   let editing = $state<number | null>(null);
-  let form = $state<Form>(blank());
-  let deleting = $state<number | null>(null);
+  let f = $state(blank());
+  let busy = $state(false);
   let tests = $state<Record<number, ProxyTest | 'running'>>({});
+  let blocked = $state<number | null>(null);
 
-  async function load(): Promise<void> {
-    try {
-      proxies = await api<Proxy[]>('GET', '/proxies');
-    } catch (e) {
-      message = { kind: 'error', text: errorMessage(e) };
+  async function openForm(p: Proxy | null): Promise<void> {
+    if (editing != null && editing === (p?.id ?? 0)) {
+      editing = null;
+      return;
     }
-  }
-
-  onMount(load);
-
-  function edit(p: Proxy | null): void {
+    v.reset();
     editing = p?.id ?? 0;
-    form = p
-      ? { ...blank(), name: p.name, scheme: p.scheme, host: p.host, port: p.port, username: p.username ?? '' }
-      : blank();
+    f = p ? { name: p.name, scheme: p.scheme, host: p.host, port: p.port, username: p.username ?? '', password: '' } : blank();
+    await tick();
+    document.getElementById('px-name')?.focus();
   }
-
-  async function save(e: SubmitEvent): Promise<void> {
-    e.preventDefault();
-    const body: Record<string, unknown> = {
-      name: form.name,
-      scheme: form.scheme,
-      host: form.host,
-      port: form.port,
-      username: form.username || null,
-    };
-    // Blank keeps the stored password on edit; the checkbox clears it.
-    if (form.clearPassword) body.password = null;
-    else if (form.password) body.password = form.password;
+  async function save(ev: SubmitEvent): Promise<void> {
+    ev.preventDefault();
+    if (busy || !v.check(form)) return;
+    busy = true;
+    const body: Record<string, unknown> = { name: f.name.trim(), scheme: f.scheme, host: f.host.trim(), port: f.port, username: f.username.trim() || null };
+    if (f.password) body.password = f.password;
     try {
       if (editing) await api<Proxy>('PATCH', `/proxies/${editing}`, body);
       else await api<Proxy>('POST', '/proxies', body);
-      message = { kind: 'ok', text: '已保存' };
       editing = null;
-      form = blank();
-      await load();
-    } catch (err) {
-      message = { kind: 'error', text: errorMessage(err) };
+      await data.loadProxies();
+      toast(tr('已保存'));
+    } catch (e) {
+      toast(errorText(e));
+    } finally {
+      busy = false;
     }
   }
-
   async function test(p: Proxy): Promise<void> {
+    if (tests[p.id] === 'running') return;
     tests[p.id] = 'running';
     try {
       tests[p.id] = await api<ProxyTest>('POST', `/proxies/${p.id}/test`);
     } catch (e) {
-      delete tests[p.id];
-      message = { kind: 'error', text: errorMessage(e) };
+      tests[p.id] = { ok: false, status: null, elapsed_ms: 0, error: errorText(e) };
     }
   }
-
-  async function remove(p: Proxy): Promise<void> {
-    if (deleting !== p.id) {
-      deleting = p.id;
-      return;
-    }
-    deleting = null;
-    try {
-      await api<void>('DELETE', `/proxies/${p.id}`);
-      await load();
-    } catch (e) {
-      message = { kind: 'error', text: errorMessage(e) };
-    }
+  function remove(el: HTMLElement, p: Proxy): void {
+    confirmer.ask(el, {
+      key: `proxy${p.id}`,
+      title: tr('删除代理「{name}」？', { name: p.name }),
+      confirm: tr('删除'),
+      run: async () => {
+        el.focus();
+        if (p.feeds_using || p.is_default) {
+          blocked = p.id;
+          return;
+        }
+        try {
+          await api('DELETE', `/proxies/${p.id}`);
+          await data.loadProxies();
+          document.querySelector<HTMLElement>('.pagehead__actions .btn')?.focus();
+          toast(tr('已删除代理 {name}', { name: p.name }));
+        } catch (e) {
+          if (e instanceof ApiError && e.code === 'in_use') blocked = p.id;
+          else toast(errorText(e));
+        }
+      },
+    });
   }
 </script>
 
-<div class="toolbar">
-  <button class="primary" onclick={() => (editing === 0 ? (editing = null) : edit(null))}>
-    {editing === 0 ? '收起' : '＋ 添加代理'}
-  </button>
-</div>
-
-{#if message}
-  <p class="banner" class:error={message.kind === 'error'} class:ok={message.kind === 'ok'} role="status">{message.text}</p>
-{/if}
-
-{#snippet editor()}
-  <form class="card stack" onsubmit={save}>
-    <label>名称 <input bind:value={form.name} maxlength="100" required /></label>
-    <div class="grid">
-      <label>
-        协议
-        <select bind:value={form.scheme}>
-          <option value="socks5h">socks5h（代理端解析 DNS，推荐）</option>
-          <option value="socks5">socks5</option>
-          <option value="http">http</option>
-          <option value="https">https</option>
-        </select>
-      </label>
-      <label>主机 <input bind:value={form.host} required placeholder="warpsocks" /></label>
-      <label>端口 <input type="number" min="1" max="65535" bind:value={form.port} required /></label>
-    </div>
-    <div class="grid">
-      <label>用户名 <input bind:value={form.username} autocomplete="off" /></label>
-      <label>
-        密码
-        <input
-          type="password"
-          bind:value={form.password}
-          autocomplete="new-password"
-          disabled={form.clearPassword}
-          placeholder={editing ? '留空则保持不变' : ''}
-        />
-      </label>
-    </div>
-    {#if editing && proxies.find((p) => p.id === editing)?.has_password}
-      <label class="check"><input type="checkbox" bind:checked={form.clearPassword} /> 清除已保存的密码</label>
-    {/if}
-    <div class="toolbar">
-      <button class="primary">保存</button>
-      <button type="button" onclick={() => (editing = null)}>取消</button>
+<PageHead title={tr('代理')} desc={tr('为订阅抓取指定 SOCKS5 或 HTTP 代理。')}>
+  {#snippet actions()}
+    <button type="button" class="btn btn--primary" aria-expanded={editing === 0} onclick={() => openForm(null)}
+      ><Icon id="plus" /><span class="btn__label">{tr('添加代理')}</span></button
+    >
+  {/snippet}
+</PageHead>
+{#if editing != null}
+  <form method="post" novalidate class="group" bind:this={form} use:v.attach onsubmit={save}>
+    <div class="group__head"><div class="group__title"><h2>{editing ? tr('编辑代理') : tr('添加代理')}</h2></div></div>
+    <div class="group__card">
+      <div class="group__body">
+        <p class="form__legend">
+          {#each tr('带 {mark} 的为必填项。').split('{mark}') as part, i (i)}{#if i}<span aria-hidden="true">*</span>{/if}{part}{/each}
+        </p>
+        <div class="formgrid">
+          <Field id="px-name" label={tr('名称')} req error={v.errors['px-name']}>
+            <input class="input" id="px-name" maxlength="100" required bind:value={f.name} />
+          </Field>
+          <fieldset class="field" aria-describedby="px-scheme-hint">
+            <legend class="field__label">{tr('协议')}</legend>
+            <span class="field__hint" id="px-scheme-hint">{tr('socks5h 由代理解析 DNS，推荐')}</span>
+            <Seg name="scheme" items={SCHEMES} bind:value={f.scheme} />
+          </fieldset>
+          <Field id="px-host" label={tr('主机')} req error={v.errors['px-host']}>
+            <input class="input" id="px-host" required placeholder="warpsocks" bind:value={f.host} {...IDENT} />
+          </Field>
+          <Field id="px-port" label={tr('端口')} req error={v.errors['px-port']}>
+            <NumInput id="px-port" min="1" max="65535" required bind:value={f.port} />
+          </Field>
+          <Field id="px-user" label={tr('用户名')}>
+            <input class="input" id="px-user" autocomplete="off" bind:value={f.username} {...IDENT} />
+          </Field>
+          <Field id="px-pass" label={tr('密码')} hint={editing ? tr('留空则保留原密码') : tr('加密存储')}>
+            <PassInput id="px-pass" autocomplete="new-password" bind:value={f.password} />
+          </Field>
+        </div>
+      </div>
+      <div class="group__foot">
+        <p class="group__footnote">{tr('保存后可以在列表中测试连接。')}</p>
+        <div class="group__actions">
+          <button type="button" class="btn" onclick={() => (editing = null)}>{tr('取消')}</button>
+          <button class="btn btn--primary" class:is-busy={busy} aria-busy={busy || undefined}>{editing ? tr('保存') : tr('添加代理')}</button>
+        </div>
+      </div>
     </div>
   </form>
-{/snippet}
-
-{#if editing === 0}{@render editor()}{/if}
-
-<ul class="rows">
-  {#each proxies as p (p.id)}
+{/if}
+<ul class="table">
+  {#each data.proxies as p (p.id)}
     {@const t = tests[p.id]}
-    <li class="row">
-      <div class="main">
-        <strong>{p.name}{#if p.is_default}<span class="tag">默认</span>{/if}</strong>
-        <small class="muted">
-          {p.scheme}://{p.username ? `${p.username}@` : ''}{p.host}:{p.port}
-          {#if p.has_password}· 已设置密码{/if} · {p.feeds_using} 个订阅使用
-        </small>
-        {#if t === 'running'}
-          <small class="muted">测试中…</small>
-        {:else if t}
-          <small class:error-text={!t.ok}>
-            {t.ok ? `✓ 连接正常（HTTP ${t.status}，${t.elapsed_ms} ms）` : `✗ ${t.error ?? `HTTP ${t.status}`}`}
-          </small>
-        {/if}
+    <li class="table__row">
+      <div class="table__main">
+        <div class="table__title">
+          <span class="table__lead"><Icon id="globe" /></span><span class="table__name">{p.name}</span>{#if p.is_default}<span class="tag">{tr('默认')}</span>{/if}
+        </div>
+        <div class="table__url table__indent">{p.scheme}://{p.username ? `${p.username}@` : ''}{p.host}:{p.port}</div>
+        <div class="table__sub table__indent">
+          {#if p.has_password}<span>{tr('已设置密码')}</span>{/if}
+          <span>{tr('{n} 个订阅使用', { n: p.feeds_using })}</span>
+          {#if t === 'running'}
+            <span class="status"><span class="spinner" aria-hidden="true"></span>{tr('测试中…')}</span>
+          {:else if t}
+            <span class="status {t.ok ? 'status--ok' : 'status--danger'}"
+              ><span class="status__dot" aria-hidden="true"></span>{t.ok
+                ? tr('连接正常（HTTP {status}，{ms} ms）', { status: String(t.status), ms: t.elapsed_ms })
+                : t.error}</span
+            >
+          {/if}
+        </div>
       </div>
-      <div class="actions">
-        <button class="small" disabled={t === 'running'} onclick={() => test(p)}>测试</button>
-        <button class="small" onclick={() => (editing === p.id ? (editing = null) : edit(p))}>编辑</button>
-        <button class="small" class:danger={deleting === p.id} onclick={() => remove(p)}
-          >{deleting === p.id ? '确认删除' : '删除'}</button
-        >
+      <div class="table__actions">
+        <IconButton icon="activity" label={tr('测试连接 {name}', { name: p.name })} busy={t === 'running'} onclick={() => test(p)} />
+        <IconButton icon="edit" label={tr('编辑 {name}', { name: p.name })} aria-expanded={editing === p.id} onclick={() => openForm(p)} />
+        <IconButton
+          icon="trash"
+          label={tr('删除 {name}', { name: p.name })}
+          cls="iconbtn--danger"
+          aria-haspopup="dialog"
+          aria-expanded={confirmer.open(`proxy${p.id}`)}
+          onclick={(ev) => remove(ev.currentTarget, p)}
+        />
       </div>
-      {#if editing === p.id}<div class="full">{@render editor()}</div>{/if}
+      {#if blocked === p.id}
+        <div class="table__full">
+          <Notice
+            kind="danger"
+            role="alert"
+            title={tr('无法删除：代理正在使用')}
+            body={p.is_default
+              ? tr('{n} 个订阅使用它，且它是默认代理。请先在订阅或「通用」中改用其他网络设置。', { n: p.feeds_using })
+              : tr('{n} 个订阅使用它。请先在订阅或「通用」中改用其他网络设置。', { n: p.feeds_using })}
+          />
+        </div>
+      {/if}
     </li>
-  {:else}
-    <li class="muted">还没有代理。</li>
   {/each}
 </ul>
-<p class="hint">
-  订阅可选择“跟随默认设置”“直连”或“指定代理”。代理不可用时抓取直接失败，绝不会回退为直连。默认代理在“通用”中设置。
-</p>
-
-<style>
-  .grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
-    gap: 0.75rem;
-  }
-  .full {
-    flex-basis: 100%;
-  }
-</style>
+<p class="page__note">{tr('代理不可用时，使用它的订阅会抓取失败，不会改用直连。默认代理在「通用」中设置。')}</p>

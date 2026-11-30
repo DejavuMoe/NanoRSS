@@ -1,69 +1,68 @@
 <script lang="ts">
-  import { api, errorMessage } from '../../lib/api/client';
-  import { router } from '../../lib/router.svelte';
+  import { ApiError } from '../../lib/api/client';
+  import { errorText } from '../../lib/errors';
+  import { tr } from '../../lib/i18n.svelte';
   import { session } from '../../lib/stores/session.svelte';
+  import { toast } from '../../lib/ui.svelte';
+  import { Validator } from '../../lib/validate.svelte';
+  import Field from '../../ui/Field.svelte';
+  import Group from '../../ui/Group.svelte';
+  import Icon from '../../ui/Icon.svelte';
+  import PageHead from '../../ui/PageHead.svelte';
+  import PassInput from '../../ui/PassInput.svelte';
+  import Srow from '../../ui/Srow.svelte';
 
+  const v = new Validator();
+  let form = $state<HTMLFormElement>();
   let current = $state('');
   let next = $state('');
-  let confirm = $state('');
-  let message = $state<{ kind: 'ok' | 'error'; text: string } | null>(null);
   let busy = $state(false);
 
-  async function change(e: SubmitEvent): Promise<void> {
-    e.preventDefault();
-    if (next !== confirm) {
-      message = { kind: 'error', text: '两次输入的新密码不一致' };
-      return;
-    }
+  async function submit(ev: SubmitEvent): Promise<void> {
+    ev.preventDefault();
+    if (busy || !v.check(form)) return;
     busy = true;
-    message = null;
     try {
-      await api<void>('POST', '/auth/password', { current, new: next });
-      current = next = confirm = '';
-      message = { kind: 'ok', text: '密码已修改，其他设备上的会话已退出。' };
-    } catch (err) {
-      message = { kind: 'error', text: errorMessage(err) };
+      await session.changePassword(current, next);
+      current = next = '';
+      v.reset();
+      toast(tr('密码已修改，其他会话已退出'));
+    } catch (e) {
+      const t = errorText(e);
+      if (e instanceof ApiError && e.code === 'wrong_password') v.fail('a-cur', t);
+      else if (e instanceof ApiError && e.code === 'weak_password') v.fail('a-new', t);
+      else toast(t);
     } finally {
       busy = false;
     }
   }
-
-  async function logout(): Promise<void> {
-    await session.logout();
-    router.navigate('/', { replace: true });
-  }
 </script>
 
-<form class="card stack" onsubmit={change}>
-  <h2>修改密码</h2>
-  <input type="text" autocomplete="username" value={session.username ?? ''} hidden readonly />
-  <label>当前密码 <input type="password" autocomplete="current-password" bind:value={current} required /></label>
-  <label>新密码 <input type="password" autocomplete="new-password" minlength="12" bind:value={next} required /></label>
-  <label>确认新密码 <input type="password" autocomplete="new-password" bind:value={confirm} required /></label>
-  <p class="hint">至少 12 个字符，不能与用户名相同。</p>
-  {#if message}
-    <p class="banner" class:error={message.kind === 'error'} class:ok={message.kind === 'ok'} role="status">
-      {message.text}
-    </p>
-  {/if}
-  <button class="primary" disabled={busy}>修改密码</button>
+<PageHead title={tr('账户')} />
+<form method="post" novalidate class="group" bind:this={form} use:v.attach onsubmit={submit}>
+  <div class="group__head"><div class="group__title"><h2>{tr('修改密码')}</h2></div></div>
+  <div class="group__card">
+    <div class="group__body">
+      <div class="formstack formstack--narrow">
+        <input type="text" id="a-user" name="username" autocomplete="username" value={session.username ?? ''} hidden readonly />
+        <Field id="a-cur" label={tr('当前密码')} error={v.errors['a-cur']}>
+          <PassInput id="a-cur" name="current_password" autocomplete="current-password" required bind:value={current} />
+        </Field>
+        <Field id="a-new" label={tr('新密码')} hint={tr('至少 12 个字符，不能与用户名相同')} error={v.errors['a-new']}>
+          <PassInput id="a-new" name="new_password" autocomplete="new-password" minlength={12} required data-differs="a-user" bind:value={next} />
+        </Field>
+      </div>
+    </div>
+    <div class="group__foot">
+      <p class="group__footnote">{tr('修改后，其他设备上的登录会退出。')}</p>
+      <div class="group__actions">
+        <button class="btn btn--primary" class:is-busy={busy} aria-busy={busy || undefined}>{tr('修改密码')}</button>
+      </div>
+    </div>
+  </div>
 </form>
-
-<section class="card stack">
-  <h2>会话</h2>
-  <p>当前登录：<strong>{session.username}</strong></p>
-  <button onclick={logout}>退出登录</button>
-</section>
-
-<style>
-  h2 {
-    margin: 0;
-    font-size: 1.05rem;
-  }
-  .card + .card {
-    margin-top: 1rem;
-  }
-  button {
-    align-self: flex-start;
-  }
-</style>
+<Group title={tr('会话')}>
+  <Srow label={tr('当前登录')} hint={session.username ?? ''}>
+    <button type="button" class="btn" onclick={() => session.logout()}><Icon id="logout" /><span class="btn__label">{tr('退出登录')}</span></button>
+  </Srow>
+</Group>
