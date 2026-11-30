@@ -143,8 +143,8 @@ async fn scale_timeline_paging() {
                 measure("folder", true, |i| list(scope(View::All, None, folder(i)), first_or_deep(i)))?,
                 measure("folder unread", true, |i| list(scope(View::Unread, None, folder(i)), None))?,
                 measure("public collection", true, |_| Ok(collections::entries(c, 1, None, 50)?.len()))?,
-                // Reported, not budgeted: loaded once per session.
-                measure("counters", false, |_| Ok(reading::counters(c)?.feeds.len()))?,
+                // Refreshed after marking entries read.
+                measure("counters", true, |_| Ok(reading::counters(c)?.feeds.len()))?,
             ])
         })
         .await

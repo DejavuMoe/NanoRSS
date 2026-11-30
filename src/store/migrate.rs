@@ -4,7 +4,10 @@ use anyhow::Context;
 use rusqlite::Connection;
 
 /// Ordered migrations; index + 1 is the resulting `user_version`.
-const MIGRATIONS: &[(&str, &str)] = &[("0001_init", include_str!("../../migrations/0001_init.sql"))];
+const MIGRATIONS: &[(&str, &str)] = &[
+    ("0001_init", include_str!("../../migrations/0001_init.sql")),
+    ("0002_starred_index", include_str!("../../migrations/0002_starred_index.sql")),
+];
 
 pub fn latest_version() -> i64 {
     MIGRATIONS.len() as i64

@@ -242,6 +242,7 @@ CREATE TABLE entries (
 CREATE INDEX entries_timeline ON entries(sort_at DESC, id DESC);
 CREATE INDEX entries_feed     ON entries(feed_id, sort_at DESC, id DESC);
 CREATE INDEX entries_unread   ON entries(feed_id, sort_at DESC, id DESC) WHERE read_at IS NULL;
+CREATE INDEX entries_starred  ON entries(sort_at DESC, id DESC) WHERE starred_at IS NOT NULL;  -- 0002
 CREATE INDEX entries_starred  ON entries(starred_at DESC, id DESC)      WHERE starred_at IS NOT NULL;
 
 -- 被清理/删除的条目，防止源中旧条目“复活”为未读
