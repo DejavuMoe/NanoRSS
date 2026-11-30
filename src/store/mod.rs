@@ -7,8 +7,11 @@
 
 pub mod entries;
 pub mod feeds;
+pub mod folders;
 pub mod maintenance;
 mod migrate;
+pub mod proxies;
+pub mod reading;
 pub mod settings;
 
 use anyhow::{Context, anyhow};
@@ -161,6 +164,24 @@ fn open_connection(path: &Path, fresh: bool) -> anyhow::Result<Connection> {
          PRAGMA temp_store = MEMORY;",
     )?;
     Ok(conn)
+}
+
+/// For `Option<Option<T>>` fields with `#[serde(default)]`: absent → `None`,
+/// `null` → `Some(None)`, a value → `Some(Some(v))`.
+pub fn double_option<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    serde::Deserialize::deserialize(d).map(Some)
+}
+
+/// Is this a UNIQUE / PRIMARY KEY constraint violation?
+pub fn is_unique_violation(err: &anyhow::Error) -> bool {
+    matches!(
+        err.downcast_ref::<rusqlite::Error>(),
+        Some(rusqlite::Error::SqliteFailure(f, _)) if f.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
+    )
 }
 
 /// Current Unix time in seconds.

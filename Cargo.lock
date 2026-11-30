@@ -1058,6 +1058,7 @@ dependencies = [
  "httpdate",
  "mimalloc",
  "mime_guess",
+ "quick-xml",
  "reqwest",
  "ring",
  "rusqlite",

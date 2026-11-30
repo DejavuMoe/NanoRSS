@@ -17,6 +17,8 @@ base64 = "0.23.1"
 feed-rs = "3.1"
 httpdate = "1.0.3"
 mime_guess = "2.0.5"
+# Already in the tree via feed-rs; OPML import/export.
+quick-xml = "0.42"
 # Already in the tree via rustls; used directly for SHA-256.
 ring = "0.17.14"
 # HTTP/1.1 only; rustls with the ring provider (installed in main) keeps the

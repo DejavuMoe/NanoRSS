@@ -1,9 +1,6 @@
 //! Auth API flows through the full router (no network).
 
 use super::*;
-use crate::config::Config;
-use crate::secret::KekSource;
-use crate::store::Store;
 use crate::web::router;
 use axum::Router;
 use axum::body::Body;
@@ -46,12 +43,10 @@ struct Opts<'a> {
 }
 
 impl App {
-    fn new(vars: &[(&str, &str)]) -> Self {
+    async fn new(vars: &[(&str, &str)]) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(dir.path()).unwrap();
-        let config = Config::for_tests_with(dir.path(), vars);
-        let state =
-            AppState::new(config, store, auth::Hasher::for_tests(), KekSource::External, Some(SETUP_TOKEN.to_owned()));
+        let http = crate::safehttp::SafeHttp::for_tests(Default::default(), Default::default(), &[]);
+        let state = AppState::for_tests(dir.path(), vars, http, Some(SETUP_TOKEN.to_owned())).await;
         Self { _dir: dir, router: router(state) }
     }
 
@@ -116,7 +111,7 @@ impl App {
 
 #[tokio::test]
 async fn setup_flow() {
-    let app = App::new(&[]);
+    let app = App::new(&[]).await;
     let r = app.get("/auth/state", None).await;
     assert_eq!(r.body["needs_setup"], true);
     assert_eq!(r.body["authenticated"], false);
@@ -158,7 +153,7 @@ async fn setup_flow() {
 
 #[tokio::test]
 async fn sessions_csrf_and_origin() {
-    let app = App::new(&[]);
+    let app = App::new(&[]).await;
     let (cookie, csrf) = app.setup().await;
 
     assert_eq!(app.get("/system/status", None).await.status, StatusCode::UNAUTHORIZED);
@@ -192,7 +187,7 @@ async fn sessions_csrf_and_origin() {
 
 #[tokio::test]
 async fn login_throttling_and_rotation() {
-    let app = App::new(&[]);
+    let app = App::new(&[]).await;
     let (setup_cookie, _) = app.setup().await;
 
     for _ in 0..4 {
@@ -225,7 +220,7 @@ async fn login_throttling_and_rotation() {
 
 #[tokio::test]
 async fn password_change_revokes_other_sessions() {
-    let app = App::new(&[]);
+    let app = App::new(&[]).await;
     let (other, _) = app.setup().await;
     let r = app.login(PASSWORD).await;
     let (cookie, csrf) = (r.cookie(), r.body["csrf_token"].as_str().unwrap().to_owned());
@@ -246,7 +241,8 @@ async fn password_change_revokes_other_sessions() {
 
 #[tokio::test]
 async fn https_cookie_and_forwarded_client_ip() {
-    let app = App::new(&[("NANORSS_BASE_URL", "https://rss.example.com"), ("NANORSS_TRUSTED_PROXIES", "10.0.0.0/8")]);
+    let app =
+        App::new(&[("NANORSS_BASE_URL", "https://rss.example.com"), ("NANORSS_TRUSTED_PROXIES", "10.0.0.0/8")]).await;
     let o = Opts { origin: Some("https://rss.example.com"), ..Default::default() };
     let r =
         app.post("/auth/setup", json!({"setup_token": SETUP_TOKEN, "username": "ann", "password": PASSWORD}), o).await;

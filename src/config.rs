@@ -125,12 +125,6 @@ impl Config {
         Ok(Self { listen, data_dir, base_url, log, log_format, fetch, kek_file, kek_file_explicit, trusted_proxies })
     }
 
-    /// Defaults with the given data directory.
-    #[cfg(test)]
-    pub fn for_tests(data_dir: &std::path::Path) -> Self {
-        Self::for_tests_with(data_dir, &[])
-    }
-
     /// Defaults plus the given `NANORSS_*` variables.
     #[cfg(test)]
     pub fn for_tests_with(data_dir: &std::path::Path, vars: &[(&str, &str)]) -> Self {

@@ -3,6 +3,7 @@ mod cli;
 mod config;
 mod feed;
 mod fetch;
+mod opml;
 mod safehttp;
 mod secret;
 mod store;
@@ -79,7 +80,7 @@ fn serve() -> anyhow::Result<()> {
         fetcher.spawn();
 
         let hasher = auth::Hasher::for_this_machine();
-        let state = web::AppState::new(config.clone(), store, hasher, kek_source, setup_token);
+        let state = web::AppState::new(config.clone(), store, fetcher, hasher, kek_source, setup_token);
         let listener = tokio::net::TcpListener::bind(config.listen).await?;
         tracing::info!(listen = %config.listen, base_url = %config.base_url, "listening");
 
