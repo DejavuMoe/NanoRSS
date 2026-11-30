@@ -1,0 +1,355 @@
+//! Hardened outbound HTTP for feed fetching (docs/design.md §5.4).
+//!
+//! * Every URL — the initial one and each redirect hop — passes
+//!   [`Policy::check_url`].
+//! * Host names are resolved by [`resolver::GuardedResolver`]: every address
+//!   is checked before it is dialled (direct route) or handed to a `socks5`
+//!   proxy, so the checked address is the used address.
+//! * `http`, `https` and `socks5h` proxies resolve target names themselves;
+//!   for those routes only URL-level checks apply and the proxy is the
+//!   private-network boundary (the UI says so).
+//! * A failing proxy is an error. There is never a silent direct fallback.
+//! * Redirects are followed manually (at most [`MAX_REDIRECTS`]); request
+//!   headers are dropped once a hop leaves the original origin. The
+//!   decompressed body is capped while streaming.
+#![cfg_attr(not(test), allow(dead_code, reason = "the fetcher (M2) is the first caller"))]
+
+mod addr;
+mod resolver;
+#[cfg(test)]
+mod tests;
+
+pub use addr::{Cidr, DEFAULT_PORTS, Denied, Policy};
+
+use reqwest::header::{self, HeaderMap};
+use reqwest::{Client, StatusCode};
+use resolver::{GuardedResolver, Lookup};
+use std::collections::HashMap;
+use std::fmt;
+use std::str::FromStr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use url::Url;
+
+pub const MAX_REDIRECTS: usize = 3;
+
+#[derive(Debug, Clone)]
+pub struct Options {
+    pub connect_timeout: Duration,
+    /// Whole request, body included.
+    pub timeout: Duration,
+    /// Limit on the decompressed body.
+    pub max_body: usize,
+    pub user_agent: String,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            connect_timeout: Duration::from_secs(10),
+            timeout: Duration::from_secs(20),
+            max_body: 15 << 20,
+            user_agent: format!("NanoRSS/{}", crate::VERSION),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProxyScheme {
+    Http,
+    Https,
+    Socks5,
+    Socks5h,
+}
+
+impl ProxyScheme {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Http => "http",
+            Self::Https => "https",
+            Self::Socks5 => "socks5",
+            Self::Socks5h => "socks5h",
+        }
+    }
+
+    /// The proxy resolves target host names, so NanoRSS can check URLs but
+    /// not addresses: private-network protection is then the proxy's job.
+    pub fn resolves_remotely(self) -> bool {
+        self != Self::Socks5
+    }
+}
+
+impl FromStr for ProxyScheme {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(match s {
+            "http" => Self::Http,
+            "https" => Self::Https,
+            "socks5" => Self::Socks5,
+            "socks5h" => Self::Socks5h,
+            other => return Err(format!("unknown proxy scheme `{other}`")),
+        })
+    }
+}
+
+/// A named proxy (row of the `proxies` table, password already decrypted).
+#[derive(Clone)]
+pub struct ProxySpec {
+    pub id: i64,
+    /// Cache key together with `id`: editing a proxy rebuilds its client.
+    pub updated_at: i64,
+    pub scheme: ProxyScheme,
+    pub host: String,
+    pub port: u16,
+    pub username: Option<String>,
+    pub password: Option<String>,
+}
+
+impl fmt::Debug for ProxySpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProxySpec")
+            .field("id", &self.id)
+            .field("scheme", &self.scheme)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum Route<'a> {
+    Direct,
+    Proxy(&'a ProxySpec),
+}
+
+#[derive(Debug, Clone)]
+pub struct Request {
+    pub url: Url,
+    /// Extra headers (conditional GET, Accept, Authorization, ...). All of
+    /// them are dropped as soon as a redirect leaves the original origin.
+    pub headers: HeaderMap,
+}
+
+impl Request {
+    pub fn get(url: Url) -> Self {
+        Self { url, headers: HeaderMap::new() }
+    }
+}
+
+#[derive(Debug)]
+pub struct Fetched {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    /// URL of the final response, after redirects.
+    pub url: Url,
+    /// At least one redirect was followed and every hop was 301/308.
+    pub permanent_redirect: bool,
+    pub body: Vec<u8>,
+}
+
+#[derive(Debug)]
+pub enum Error {
+    Denied(Denied),
+    TooManyRedirects,
+    BadRedirect,
+    BodyTooLarge {
+        limit: usize,
+    },
+    Timeout,
+    Proxy(String),
+    /// Transport error; the message never contains the request URL.
+    Http(String),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Denied(d) => write!(f, "blocked: {d}"),
+            Self::TooManyRedirects => write!(f, "more than {MAX_REDIRECTS} redirects"),
+            Self::BadRedirect => f.write_str("redirect without a valid Location"),
+            Self::BodyTooLarge { limit } => write!(f, "response body larger than {limit} bytes"),
+            Self::Timeout => f.write_str("timed out"),
+            Self::Proxy(m) => write!(f, "proxy configuration: {m}"),
+            Self::Http(m) => f.write_str(m),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+pub struct SafeHttp {
+    policy: Arc<Policy>,
+    opts: Options,
+    lookup: Lookup,
+    direct: Client,
+    /// proxy id -> (updated_at, client)
+    proxied: Mutex<HashMap<i64, (i64, Client)>>,
+}
+
+impl SafeHttp {
+    pub fn new(policy: Policy, opts: Options) -> Result<Self, Error> {
+        Self::with_lookup(policy, opts, Lookup::System)
+    }
+
+    fn with_lookup(policy: Policy, opts: Options, lookup: Lookup) -> Result<Self, Error> {
+        // reqwest is built with `rustls-no-provider`; ring keeps the binary small.
+        // Err only means a provider is already installed.
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let policy = Arc::new(policy);
+        let direct = build_client(&policy, &opts, &lookup, None)?;
+        Ok(Self { policy, opts, lookup, direct, proxied: Mutex::default() })
+    }
+
+    /// Drop the cached client of a deleted proxy.
+    pub fn forget_proxy(&self, id: i64) {
+        self.proxied.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+    }
+
+    fn client(&self, route: Route<'_>) -> Result<Client, Error> {
+        let Route::Proxy(spec) = route else { return Ok(self.direct.clone()) };
+        let mut cache = self.proxied.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((version, client)) = cache.get(&spec.id)
+            && *version == spec.updated_at
+        {
+            return Ok(client.clone());
+        }
+        let client = build_client(&self.policy, &self.opts, &self.lookup, Some(spec))?;
+        cache.insert(spec.id, (spec.updated_at, client.clone()));
+        Ok(client)
+    }
+
+    pub async fn get(&self, route: Route<'_>, req: Request) -> Result<Fetched, Error> {
+        let client = self.client(route)?;
+        let origin = req.url.origin();
+        let mut url = req.url;
+        let mut extra = req.headers;
+        let mut hops = 0;
+        let mut permanent = true;
+        loop {
+            self.policy.check_url(&url).map_err(Error::Denied)?;
+            let resp = client.get(url.clone()).headers(extra.clone()).send().await.map_err(classify)?;
+            let status = resp.status();
+            if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
+                if hops == MAX_REDIRECTS {
+                    return Err(Error::TooManyRedirects);
+                }
+                let next = resp
+                    .headers()
+                    .get(header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|loc| url.join(loc).ok())
+                    .ok_or(Error::BadRedirect)?;
+                permanent &= matches!(status.as_u16(), 301 | 308);
+                if next.origin() != origin {
+                    extra.clear();
+                }
+                url = next;
+                hops += 1;
+                continue;
+            }
+            let headers = resp.headers().clone();
+            let body = read_capped(resp, self.opts.max_body).await?;
+            return Ok(Fetched { status, headers, url, permanent_redirect: hops > 0 && permanent, body });
+        }
+    }
+}
+
+fn build_client(
+    policy: &Arc<Policy>,
+    opts: &Options,
+    lookup: &Lookup,
+    proxy: Option<&ProxySpec>,
+) -> Result<Client, Error> {
+    let resolver = GuardedResolver::new(policy.clone(), lookup.clone(), proxy.map(|p| p.host.as_str()));
+    // `no_proxy` first: it clears system/env proxies; `proxy` below re-adds ours.
+    let mut builder = Client::builder()
+        .no_proxy()
+        .dns_resolver(resolver)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(opts.connect_timeout)
+        .timeout(opts.timeout)
+        .user_agent(opts.user_agent.clone())
+        .http1_only()
+        .pool_max_idle_per_host(2)
+        .pool_idle_timeout(Duration::from_secs(60));
+    if let Some(p) = proxy {
+        let host = if p.host.contains(':') { format!("[{}]", p.host) } else { p.host.clone() };
+        let mut px = reqwest::Proxy::all(format!("{}://{host}:{}", p.scheme.as_str(), p.port))
+            .map_err(|e| Error::Proxy(error_chain(&e)))?;
+        if let Some(user) = &p.username {
+            px = px.basic_auth(user, p.password.as_deref().unwrap_or_default());
+        }
+        builder = builder.proxy(px);
+    }
+    builder.build().map_err(|e| Error::Http(error_chain(&e)))
+}
+
+async fn read_capped(mut resp: reqwest::Response, limit: usize) -> Result<Vec<u8>, Error> {
+    let too_large = Error::BodyTooLarge { limit };
+    let declared = resp.content_length().unwrap_or(0);
+    if declared > limit as u64 {
+        return Err(too_large);
+    }
+    let mut body = Vec::with_capacity(declared as usize);
+    while let Some(chunk) = resp.chunk().await.map_err(classify)? {
+        if body.len() + chunk.len() > limit {
+            return Err(too_large);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+/// Map a reqwest error, surfacing a policy refusal from the resolver.
+fn classify(err: reqwest::Error) -> Error {
+    let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(&err);
+    while let Some(e) = cur {
+        if let Some(denied) = e.downcast_ref::<Denied>() {
+            return Error::Denied(denied.clone());
+        }
+        cur = e.source();
+    }
+    if err.is_timeout() {
+        return Error::Timeout;
+    }
+    Error::Http(error_chain(&err.without_url()))
+}
+
+fn error_chain(err: &dyn std::error::Error) -> String {
+    let mut out = err.to_string();
+    let mut cur = err.source();
+    while let Some(e) = cur {
+        let msg = e.to_string();
+        if !out.contains(&msg) {
+            out.push_str(": ");
+            out.push_str(&msg);
+        }
+        cur = e.source();
+    }
+    out
+}
+
+const SECRET_QUERY_KEYS: &[&str] = &["token", "key", "secret", "password", "passwd", "sig", "code", "auth"];
+
+/// URL for logs: no userinfo or fragment; secret-looking query values masked.
+pub fn redact(url: &Url) -> String {
+    let mut u = url.clone();
+    let _ = u.set_username("");
+    let _ = u.set_password(None);
+    u.set_fragment(None);
+    if u.query().is_some() {
+        let pairs: Vec<(String, String)> = u
+            .query_pairs()
+            .map(|(k, v)| {
+                let lower = k.to_ascii_lowercase();
+                let secret = SECRET_QUERY_KEYS.iter().any(|s| lower.contains(s));
+                (k.into_owned(), if secret { "REDACTED".to_owned() } else { v.into_owned() })
+            })
+            .collect();
+        u.query_pairs_mut().clear().extend_pairs(pairs);
+    }
+    u.into()
+}

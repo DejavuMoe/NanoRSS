@@ -1,0 +1,32 @@
+# Hardened single-container deployment. Put a TLS reverse proxy in front and
+# set NANORSS_BASE_URL to the external https:// URL.
+services:
+  nanorss:
+    build: .
+    image: nanorss:dev
+    restart: unless-stopped
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    environment:
+      NANORSS_BASE_URL: "http://localhost:8080"
+      # NANORSS_KEK_FILE: /run/secrets/nanorss_kek
+    volumes:
+      - nanorss-data:/data   # must be a local filesystem (SQLite WAL), not NFS/SMB
+    ports:
+      - "127.0.0.1:8080:8080"
+    pids_limit: 128
+    mem_limit: 256m
+    # secrets:
+    #   - nanorss_kek
+
+volumes:
+  nanorss-data:
+
+# secrets:
+#   nanorss_kek:
+#     file: ./secrets/nanorss_kek   # 32 random bytes: `openssl rand -out secrets/nanorss_kek 32`

@@ -1,0 +1,226 @@
+//! Process configuration from `NANORSS_*` environment variables.
+
+use crate::safehttp;
+use anyhow::{Context, bail};
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::Duration;
+
+pub const DEFAULT_LISTEN: &str = "0.0.0.0:8080";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogFormat {
+    Text,
+    Json,
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub listen: SocketAddr,
+    pub data_dir: PathBuf,
+    /// External base URL without trailing slash, e.g. `https://rss.example.com`.
+    pub base_url: String,
+    pub log: String,
+    pub log_format: LogFormat,
+    pub fetch: FetchConfig,
+}
+
+#[derive(Debug, Clone)]
+pub struct FetchConfig {
+    pub timeout: Duration,
+    pub max_body: usize,
+    /// Private ranges explicitly re-opened for fetching.
+    pub allow_cidrs: Vec<safehttp::Cidr>,
+    /// Ports allowed in addition to 80 and 443.
+    pub extra_ports: Vec<u16>,
+}
+
+impl FetchConfig {
+    pub fn policy(&self) -> safehttp::Policy {
+        let mut allow_ports = safehttp::DEFAULT_PORTS.to_vec();
+        allow_ports.extend(self.extra_ports.iter().filter(|p| !safehttp::DEFAULT_PORTS.contains(p)));
+        safehttp::Policy { allow_cidrs: self.allow_cidrs.clone(), allow_ports }
+    }
+
+    pub fn options(&self) -> safehttp::Options {
+        safehttp::Options { timeout: self.timeout, max_body: self.max_body, ..Default::default() }
+    }
+}
+
+impl Config {
+    pub fn from_env() -> anyhow::Result<Self> {
+        Self::from_lookup(|key| std::env::var(key).ok())
+    }
+
+    fn from_lookup(get: impl Fn(&str) -> Option<String>) -> anyhow::Result<Self> {
+        let var = |name: &str| get(&format!("NANORSS_{name}")).filter(|v| !v.trim().is_empty());
+
+        let listen_raw = var("LISTEN").unwrap_or_else(|| DEFAULT_LISTEN.into());
+        let listen =
+            listen_raw.parse().with_context(|| format!("NANORSS_LISTEN is not a socket address: {listen_raw}"))?;
+
+        let data_dir = PathBuf::from(var("DATA_DIR").unwrap_or_else(|| "/data".into()));
+
+        let base_url = var("BASE_URL").unwrap_or_else(|| "http://localhost:8080".into());
+        let base_url = normalize_base_url(&base_url)?;
+
+        let log = var("LOG").unwrap_or_else(|| "info".into());
+        let log_format = match var("LOG_FORMAT").as_deref() {
+            None | Some("text") => LogFormat::Text,
+            Some("json") => LogFormat::Json,
+            Some(other) => bail!("NANORSS_LOG_FORMAT must be `text` or `json`, got `{other}`"),
+        };
+
+        let timeout = match var("FETCH_TIMEOUT") {
+            Some(v) => parse_duration(&v).context("NANORSS_FETCH_TIMEOUT")?,
+            None => Duration::from_secs(20),
+        };
+        if !(Duration::from_secs(1)..=Duration::from_secs(300)).contains(&timeout) {
+            bail!("NANORSS_FETCH_TIMEOUT must be between 1s and 300s");
+        }
+        let max_body = match var("FETCH_MAX_BODY") {
+            Some(v) => parse_size(&v).context("NANORSS_FETCH_MAX_BODY")?,
+            None => 15 << 20,
+        };
+        if !(64 << 10..=256 << 20).contains(&max_body) {
+            bail!("NANORSS_FETCH_MAX_BODY must be between 64KiB and 256MiB");
+        }
+        let allow_cidrs = list(var("FETCH_ALLOW_CIDRS"))
+            .map(|c| c.parse().map_err(anyhow::Error::msg))
+            .collect::<anyhow::Result<_>>()
+            .context("NANORSS_FETCH_ALLOW_CIDRS")?;
+        let extra_ports = list(var("FETCH_ALLOW_PORTS"))
+            .map(|p| p.parse::<u16>().ok().filter(|p| *p != 0).with_context(|| format!("invalid port `{p}`")))
+            .collect::<anyhow::Result<_>>()
+            .context("NANORSS_FETCH_ALLOW_PORTS")?;
+        let fetch = FetchConfig { timeout, max_body, allow_cidrs, extra_ports };
+
+        Ok(Self { listen, data_dir, base_url, log, log_format, fetch })
+    }
+
+    /// Defaults with the given data directory.
+    #[cfg(test)]
+    pub fn for_tests(data_dir: &std::path::Path) -> Self {
+        let dir = data_dir.display().to_string();
+        Self::from_lookup(|k| (k == "NANORSS_DATA_DIR").then(|| dir.clone())).unwrap()
+    }
+
+    pub fn is_https(&self) -> bool {
+        self.base_url.starts_with("https://")
+    }
+}
+
+fn normalize_base_url(raw: &str) -> anyhow::Result<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    let rest = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .with_context(|| format!("NANORSS_BASE_URL must start with http:// or https://, got `{raw}`"))?;
+    if rest.is_empty() || rest.contains(['@', '?', '#', ' ']) {
+        bail!("NANORSS_BASE_URL is not a valid origin/base URL: `{raw}`");
+    }
+    Ok(trimmed.to_string())
+}
+
+fn list(raw: Option<String>) -> impl Iterator<Item = String> {
+    raw.unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect::<Vec<_>>()
+        .into_iter()
+}
+
+/// `20s`, `1500ms`, `2m`, or bare seconds.
+fn parse_duration(raw: &str) -> anyhow::Result<Duration> {
+    let s = raw.trim();
+    let (num, unit) = s.split_at(s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len()));
+    let n: u64 = num.parse().with_context(|| format!("invalid duration `{raw}`"))?;
+    Ok(match unit.trim() {
+        "" | "s" => Duration::from_secs(n),
+        "ms" => Duration::from_millis(n),
+        "m" => Duration::from_secs(n * 60),
+        _ => bail!("invalid duration `{raw}` (use e.g. 20s, 1500ms, 2m)"),
+    })
+}
+
+/// `15MiB`, `512KiB`, `1048576` (bytes). `K`/`M`/`KB`/`MB` are read as binary units too.
+fn parse_size(raw: &str) -> anyhow::Result<usize> {
+    let s = raw.trim();
+    let (num, unit) = s.split_at(s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len()));
+    let n: usize = num.parse().with_context(|| format!("invalid size `{raw}`"))?;
+    let mult = match unit.trim().to_ascii_lowercase().as_str() {
+        "" | "b" => 1,
+        "k" | "kb" | "kib" => 1 << 10,
+        "m" | "mb" | "mib" => 1 << 20,
+        _ => bail!("invalid size `{raw}` (use e.g. 15MiB, 512KiB)"),
+    };
+    n.checked_mul(mult).with_context(|| format!("size `{raw}` is too large"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn cfg(pairs: &[(&str, &str)]) -> anyhow::Result<Config> {
+        let map: HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        Config::from_lookup(|k| map.get(k).cloned())
+    }
+
+    #[test]
+    fn defaults() {
+        let c = cfg(&[]).unwrap();
+        assert_eq!(c.listen.to_string(), "0.0.0.0:8080");
+        assert_eq!(c.base_url, "http://localhost:8080");
+        assert!(!c.is_https());
+        assert_eq!(c.log_format, LogFormat::Text);
+    }
+
+    #[test]
+    fn base_url_validation() {
+        assert_eq!(
+            cfg(&[("NANORSS_BASE_URL", "https://rss.example.com/")]).unwrap().base_url,
+            "https://rss.example.com"
+        );
+        assert!(cfg(&[("NANORSS_BASE_URL", "ftp://x")]).is_err());
+        assert!(cfg(&[("NANORSS_BASE_URL", "https://user@x")]).is_err());
+        assert!(cfg(&[("NANORSS_BASE_URL", "https://")]).is_err());
+    }
+
+    #[test]
+    fn rejects_bad_values() {
+        assert!(cfg(&[("NANORSS_LISTEN", "nope")]).is_err());
+        assert!(cfg(&[("NANORSS_LOG_FORMAT", "xml")]).is_err());
+        assert!(cfg(&[("NANORSS_FETCH_TIMEOUT", "0s")]).is_err());
+        assert!(cfg(&[("NANORSS_FETCH_TIMEOUT", "20h")]).is_err());
+        assert!(cfg(&[("NANORSS_FETCH_MAX_BODY", "1GiB")]).is_err());
+        assert!(cfg(&[("NANORSS_FETCH_ALLOW_CIDRS", "10.0.0.0/40")]).is_err());
+        assert!(cfg(&[("NANORSS_FETCH_ALLOW_PORTS", "0")]).is_err());
+        assert!(cfg(&[("NANORSS_FETCH_ALLOW_PORTS", "70000")]).is_err());
+    }
+
+    #[test]
+    fn fetch_settings() {
+        let c = cfg(&[]).unwrap();
+        assert_eq!(c.fetch.timeout, Duration::from_secs(20));
+        assert_eq!(c.fetch.max_body, 15 << 20);
+        assert_eq!(c.fetch.policy().allow_ports, vec![80, 443]);
+        assert!(c.fetch.policy().allow_cidrs.is_empty());
+
+        let c = cfg(&[
+            ("NANORSS_FETCH_TIMEOUT", "1500ms"),
+            ("NANORSS_FETCH_MAX_BODY", "512KiB"),
+            ("NANORSS_FETCH_ALLOW_CIDRS", " 192.168.1.0/24, fd00::/8 "),
+            ("NANORSS_FETCH_ALLOW_PORTS", "8080,443"),
+        ])
+        .unwrap();
+        assert_eq!(c.fetch.timeout, Duration::from_millis(1500));
+        assert_eq!(c.fetch.max_body, 512 << 10);
+        assert_eq!(c.fetch.allow_cidrs.len(), 2);
+        assert_eq!(c.fetch.policy().allow_ports, vec![80, 443, 8080]);
+        assert_eq!(parse_duration("2m").unwrap(), Duration::from_secs(120));
+        assert_eq!(parse_size("15MB").unwrap(), 15 << 20);
+    }
+}
