@@ -1,6 +1,6 @@
 [package]
 name = "nanorss"
-version = "0.1.0-dev"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.90"
 license = "Apache-2.0"
@@ -49,3 +49,10 @@ tower = { version = "0.5", features = ["util"] }
 lto = "fat"
 codegen-units = 1
 strip = true
+
+# Pull-request builds: same code, thin LTO and parallel codegen so the image
+# checks run sooner. master and release tags always use `release`.
+[profile.ci]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
