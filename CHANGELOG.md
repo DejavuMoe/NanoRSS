@@ -8,6 +8,14 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 ### English
 
+**Performance**
+- Much lower memory use: freed memory is now returned to the system right away instead of staying resident after password hashing and fetch bursts. With 500 feeds and about 28,000 entries, resident memory 60 s after a full refresh dropped from 139 MiB to 31 MiB, and an idle empty instance from 18 MiB to 10 MiB. Set `MIMALLOC_PURGE_DELAY` / `MIMALLOC_ARENA_EAGER_COMMIT` to override.
+- A feed whose body has not changed since the last fetch (servers without `ETag` / `Last-Modified`) is treated like `304 Not Modified`: no parsing, sanitising or database writes.
+- The web interface is served precompressed (brotli or gzip, chosen by `Accept-Encoding`): about 76 KiB instead of 295 KiB on first load, with no compression work at run time.
+
+**Changed**
+- Builds from `master` report their commit in the version (`0.1.1+abc1234`), so an `edge` image can be told apart from a release in Settings → System.
+
 **Fixed**
 - GitHub repository **Tags** sources could not be subscribed: GitHub's `tags.atom` has an empty `<content>` in every entry, which the parser rejected as "missing text". Empty Atom text elements (including empty CDATA) are now ignored instead. Feeds that parse cleanly are left untouched, and the clean-up runs in linear time.
 - Many feeds on one host (for example GitHub) no longer stall fetching for every other host.
@@ -16,8 +24,22 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 **Security**
 - A proxy's own host name, which skips the private-address check so a sidecar proxy works, can no longer be used as a feed URL or redirect target through that proxy.
+- Internal DTD subsets are refused wherever they appear in the document prolog; before, a declaration placed after 64 KiB of padding was not detected.
+
+**Development**
+- Property tests (proptest) for previously fixed bugs and core invariants: feed clean-up, adaptive scheduling bounds, private-address refusal, URL redaction and HTML sanitising. See `docs/testing.md`.
+- `CONTRIBUTING.md`, `SECURITY.md`, issue and pull-request templates. CI checks pull-request titles (Conventional Commits), changelog entries and regression tests for fixes, and runs `pnpm audit`.
+- Dependabot now updates the Docker base images, which were previously hidden in `ARG` defaults it does not read; all update cooldowns are 14 days.
 
 ### 中文
+
+**性能**
+- 内存占用大幅下降：释放的内存会立即归还系统，不再在密码哈希和批量抓取之后长期驻留。500 个订阅、约 2.8 万条目时，全部刷新后 60 秒的常驻内存从 139 MiB 降到 31 MiB，空实例空闲从 18 MiB 降到 10 MiB。可用 `MIMALLOC_PURGE_DELAY` / `MIMALLOC_ARENA_EAGER_COMMIT` 覆盖。
+- 内容与上次抓取完全相同的订阅（服务器不提供 `ETag` / `Last-Modified` 时）按 `304 Not Modified` 处理：不解析、不清洗、不写数据库。
+- 网页界面以预压缩形式提供（按 `Accept-Encoding` 选择 brotli 或 gzip）：首次加载约 76 KiB，原为 295 KiB，运行时不做压缩。
+
+**变更**
+- `master` 构建的版本号带提交号（`0.1.1+abc1234`），可在“设置 → 系统”中区分 `edge` 镜像与正式版本。
 
 **修复**
 - 无法订阅 GitHub 仓库的 **Tags**：GitHub 的 `tags.atom` 每个条目都带一个空的 `<content>`，解析器会以 “missing text” 拒绝整个文档。现在会忽略空的 Atom 文本元素（包括空 CDATA）；能正常解析的 feed 不做任何改动，清理过程为线性时间。
@@ -27,6 +49,12 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 **安全**
 - 代理自身的主机名会跳过私网地址检查（以便使用 sidecar 代理），现在不能再经该代理作为订阅地址或重定向目标被抓取。
+- 文档序言中任意位置的内部 DTD 子集都会被拒绝；此前放在 64 KiB 填充之后的声明检测不到。
+
+**开发**
+- 为已修复的 bug 和核心不变量加入性质测试（proptest）：feed 清理、自适应调度边界、私网地址拒绝、URL 脱敏、HTML 清洗。见 `docs/testing.md`。
+- 新增 `CONTRIBUTING.md`、`SECURITY.md`、Issue 与 PR 模板。CI 检查 PR 标题（Conventional Commits）、更新日志条目和修复的回归测试，并运行 `pnpm audit`。
+- Dependabot 现在会更新 Docker 基础镜像（此前写在它不读取的 `ARG` 默认值里）；所有更新冷却期为 14 天。
 
 ## [0.1.0] - 2026-12-01
 

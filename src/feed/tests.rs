@@ -220,3 +220,125 @@ fn empty_construct_scrub_is_linear() {
         assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
     }
 }
+
+#[test]
+fn entity_declarations_anywhere_in_the_prolog_are_rejected() {
+    // Regression: only the first 64 KiB used to be scanned.
+    let pad = format!("<!--{}-->", "x".repeat(70_000));
+    let doc = format!(r#"<?xml version="1.0"?>{pad}<!DOCTYPE rss [<!ENTITY a "b">]><rss version="2.0"/>"#);
+    assert!(matches!(parse(doc.as_bytes(), &url()), Err(ParseError::Dtd)));
+    // Markup that merely looks like a declaration inside the content is fine.
+    let ok = RSS.replace(
+        "<description>plain</description>",
+        "<description><![CDATA[<!DOCTYPE x [<!ENTITY a \"b\">]>]]></description>",
+    );
+    assert!(parse(ok.as_bytes(), &url()).is_ok());
+}
+
+/// Property tests: each one generalises a bug fixed before (docs/testing.md).
+mod props {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// One Atom text construct: (inner markup, its real text if any).
+    type Text = (String, Option<String>);
+    type Entry = (Text, Text, Text, bool);
+
+    fn text_value() -> impl Strategy<Value = Text> {
+        ("[a-zA-Z0-9]{1,12}", 0..7u8).prop_map(|(word, kind)| match kind {
+            0 => (String::new(), None),
+            1 => (" \n\t ".to_owned(), None),
+            2 => ("<![CDATA[]]>".to_owned(), None),
+            3 => ("<!-- c -->".to_owned(), None),
+            4 => ("<![CDATA[ \n ]]> <!-- c -->".to_owned(), None),
+            5 => (word.clone(), Some(word)),
+            _ => (format!("<![CDATA[{word}]]>"), Some(word)),
+        })
+    }
+
+    fn element(name: &str, (inner, _): &Text, self_close: bool, ty: &str) -> String {
+        if inner.is_empty() && self_close { format!("<{name}{ty}/>") } else { format!("<{name}{ty}>{inner}</{name}>") }
+    }
+
+    fn atom() -> impl Strategy<Value = (String, Vec<Entry>)> {
+        let entry = (text_value(), text_value(), text_value(), any::<bool>());
+        ((text_value(), text_value(), any::<bool>()), prop::collection::vec(entry, 0..5)).prop_map(
+            |((title, subtitle, sc), entries)| {
+                let mut doc = String::from(r#"<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">"#);
+                doc += "<id>urn:feed</id><updated>2026-01-01T00:00:00Z</updated>";
+                doc += &element("title", &title, sc, "");
+                doc += &element("subtitle", &subtitle, !sc, "");
+                for (i, (t, s, c, sc)) in entries.iter().enumerate() {
+                    doc += &format!("<entry><id>urn:e:{i}</id><updated>2026-01-01T00:00:00Z</updated>");
+                    doc += &element("title", t, *sc, "");
+                    doc += &element("summary", s, !*sc, r#" type="text""#);
+                    doc += &element("content", c, *sc, r#" type="html""#);
+                    doc += "</entry>";
+                }
+                doc += "</feed>";
+                (doc, entries)
+            },
+        )
+    }
+
+    proptest! {
+        /// fa3182a: an empty Atom text construct must not reject the document.
+        #[test]
+        fn blank_text_constructs_never_reject_a_feed((doc, entries) in atom()) {
+            let p = parse(doc.as_bytes(), &url()).map_err(|e| TestCaseError::fail(format!("{e}\n{doc}")))?;
+            prop_assert_eq!(p.entries.len(), entries.len());
+            for (got, (title, _, content, _)) in p.entries.iter().zip(&entries) {
+                if let Some(word) = &title.1 {
+                    prop_assert_eq!(&got.title, word);
+                }
+                if let Some(word) = &content.1 {
+                    prop_assert!(got.content_html.as_deref().is_some_and(|h| h.contains(word.as_str())));
+                }
+            }
+        }
+
+        /// The scrub keeps every real text and is idempotent.
+        #[test]
+        fn scrub_keeps_text_and_is_idempotent((doc, entries) in atom()) {
+            let once = drop_empty_text_constructs(doc.as_bytes()).into_owned();
+            let twice = drop_empty_text_constructs(&once).into_owned();
+            prop_assert_eq!(&once, &twice);
+            let text = String::from_utf8(once).unwrap();
+            for (t, s, c, _) in &entries {
+                for word in [&t.1, &s.1, &c.1].into_iter().flatten() {
+                    prop_assert!(text.contains(word.as_str()));
+                }
+            }
+        }
+
+        /// da440d0: hostile token soup never panics and never grows.
+        #[test]
+        fn scrub_survives_token_soup(tokens in prop::collection::vec(prop::sample::select(vec![
+            "<", ">", "/", "\"", "'", "!", "[", "]", "-", "?", " ", "x", "=", "title", "content", "summary",
+            "atom:", "src", "<![CDATA[", "]]>", "<!--", "-->", "<?", "?>", "{",
+        ]), 0..300)) {
+            let input = tokens.concat();
+            let out = drop_empty_text_constructs(input.as_bytes());
+            prop_assert!(out.len() <= input.len());
+        }
+
+        /// An internal DTD subset anywhere in the prolog is refused, whatever
+        /// precedes it and however it is spelt.
+        #[test]
+        fn internal_subsets_are_refused(
+            prolog in prop::collection::vec(prop::sample::select(vec![
+                "<?xml version=\"1.0\"?>", "<!-- note -->", " ", "\n", "<?pi data?>",
+            ]), 0..6),
+            pad in 0usize..80_000,
+            keyword in prop::sample::select(vec!["DOCTYPE", "doctype", "DocType"]),
+            entity in prop::sample::select(vec!["<!ENTITY a \"b\">", "<!entity % p SYSTEM \"x\">", ""]),
+        ) {
+            let doc = format!(
+                "\u{feff}{}<!--{}--><!{keyword} rss [{entity}]><rss version=\"2.0\"><channel><title>t</title></channel></rss>",
+                prolog.concat(),
+                "p".repeat(pad)
+            );
+            prop_assert!(matches!(parse(doc.as_bytes(), &url()), Err(ParseError::Dtd)));
+        }
+    }
+}

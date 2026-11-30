@@ -4,7 +4,10 @@ use anyhow::Context;
 use rusqlite::Connection;
 
 /// Ordered migrations; index + 1 is the resulting `user_version`.
-const MIGRATIONS: &[(&str, &str)] = &[("0001_init", include_str!("../../migrations/0001_init.sql"))];
+const MIGRATIONS: &[(&str, &str)] = &[
+    ("0001_init", include_str!("../../migrations/0001_init.sql")),
+    ("0002_body_hash", include_str!("../../migrations/0002_body_hash.sql")),
+];
 
 pub fn latest_version() -> i64 {
     MIGRATIONS.len() as i64
@@ -27,4 +30,26 @@ pub fn run(conn: &mut Connection) -> anyhow::Result<()> {
         tracing::info!(migration = name, version, "applied migration");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrations_are_numbered_in_order() {
+        for (idx, (name, sql)) in MIGRATIONS.iter().enumerate() {
+            assert!(name.starts_with(&format!("{:04}_", idx + 1)), "{name} at position {}", idx + 1);
+            assert!(!sql.trim().is_empty(), "{name} is empty");
+        }
+    }
+
+    #[test]
+    fn migrating_twice_is_a_no_op() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        run(&mut conn).unwrap();
+        run(&mut conn).unwrap();
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, latest_version());
+    }
 }

@@ -1,9 +1,13 @@
+# Cooldowns follow the dependency rule in CONTRIBUTING.md (releases at least
+# two weeks old); prefixes keep PR titles in Conventional Commits form.
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    commit-message:
+      prefix: ci
     cooldown:
       default-days: 14
     groups:
@@ -14,8 +18,11 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    commit-message:
+      prefix: chore
+      include: scope
     cooldown:
-      default-days: 7
+      default-days: 14
     groups:
       cargo:
         update-types: [minor, patch]
@@ -24,8 +31,11 @@ updates:
     directory: /web
     schedule:
       interval: weekly
+    commit-message:
+      prefix: chore
+      include: scope
     cooldown:
-      default-days: 7
+      default-days: 14
     groups:
       web:
         update-types: [minor, patch]
@@ -34,6 +44,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    commit-message:
+      prefix: chore
+      include: scope
     cooldown:
       default-days: 14
     groups:

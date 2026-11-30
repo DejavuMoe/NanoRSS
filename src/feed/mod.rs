@@ -235,20 +235,31 @@ pub fn normalize_link(url: &Url) -> String {
 
 /// Refuse documents that declare entities (billion laughs, XXE). A plain
 /// `<!DOCTYPE rss PUBLIC ...>` without an internal subset is accepted.
+///
+/// Declarations can only live in the prolog, so the whole prolog is walked
+/// (XML declaration, comments, processing instructions, whitespace) up to the
+/// root element, however long it is; the body after it is never scanned.
+/// feed-rs does not expand custom entities either; this is defence in depth.
 fn reject_entity_declarations(body: &[u8]) -> Result<(), ParseError> {
-    let head = &body[..body.len().min(64 * 1024)];
-    let lower = head.to_ascii_lowercase();
-    if find(&lower, b"<!entity").is_some() {
-        return Err(ParseError::Dtd);
-    }
-    if let Some(start) = find(&lower, b"<!doctype") {
-        let decl = &lower[start..];
-        let end = decl.iter().position(|&b| b == b'>').unwrap_or(decl.len());
-        if decl[..end].contains(&b'[') {
+    let mut rest = body.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(body);
+    loop {
+        rest = &rest[rest.iter().take_while(|b| b.is_ascii_whitespace()).count()..];
+        if rest.len() >= 9 && rest[..9].eq_ignore_ascii_case(b"<!doctype") {
+            let end = rest.iter().position(|&b| b == b'>').unwrap_or(rest.len());
+            if rest[..end].contains(&b'[') {
+                return Err(ParseError::Dtd);
+            }
+            rest = &rest[(end + 1).min(rest.len())..];
+        } else if rest.len() >= 8 && rest[..8].eq_ignore_ascii_case(b"<!entity") {
             return Err(ParseError::Dtd);
+        } else if let Some(len) =
+            skip_non_element(rest).filter(|_| rest.starts_with(b"<!--") || rest.starts_with(b"<?"))
+        {
+            rest = &rest[len..];
+        } else {
+            return Ok(());
         }
     }
-    Ok(())
 }
 
 /// Atom text constructs that feed-rs rejects when empty ("missing text").

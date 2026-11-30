@@ -241,7 +241,7 @@ flowchart LR
 
 PR 使用链接更快的构建配置；`master` 和版本 tag 使用完整优化的 release 构建。
 
-技术栈：Rust（axum · rusqlite · reqwest · ammonia · feed-rs）+ Svelte 5 SPA（Vite · TypeScript）。参与开发前请阅读 [`AGENTS.md`](AGENTS.md)，变更记录见 [`CHANGELOG.md`](CHANGELOG.md)。
+技术栈：Rust（axum · rusqlite · reqwest · ammonia · feed-rs）+ Svelte 5 SPA（Vite · TypeScript）。参与开发前请阅读 [`CONTRIBUTING.md`](CONTRIBUTING.md)（流程、测试、发版）和 [`AGENTS.md`](AGENTS.md)，测试策略见 [`docs/testing.md`](docs/testing.md)。安全漏洞请按 [`SECURITY.md`](SECURITY.md) 私下报告。变更记录见 [`CHANGELOG.md`](CHANGELOG.md)。
 
 ## 许可证
 

@@ -308,7 +308,8 @@ async fn refresh_is_rate_limited() {
     api.sql("UPDATE feeds SET last_fetched_at = 0").await;
     let r = api.post(&format!("/feeds/{id}/refresh"), json!({})).await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
-    assert_eq!(r.body["outcome"], "updated");
+    // Same body as the subscribe fetch: handled like a 304.
+    assert_eq!(r.body["outcome"], "not_modified");
     assert_eq!(r.body["inserted"], 0);
     assert_eq!(api.post("/feeds/999/refresh", json!({})).await.status, StatusCode::NOT_FOUND);
 
