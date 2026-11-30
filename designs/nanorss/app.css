@@ -22,6 +22,15 @@ table { border-collapse: collapse; }
 ::selection { background: color-mix(in srgb, var(--ink) 16%, transparent); }
 
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+:root {
+  /* one width for every value control in a settings row, so the right-hand column lines up */
+  --control-w: 14rem;
+  /* gentle spring (about 7% overshoot) for things that travel: the switch thumb */
+  --spring: linear(0, 0.552 6%, 0.904 12%, 1.05 19%, 1.07 25%, 1.05 31%, 1.02 38%, 1.01 44%, 0.998 50%, 1);
+  --t-slow: 320ms;
+  /* lets block-size transition to and from auto (folder children) */
+  interpolate-size: allow-keywords;
+}
 html:has(.settings) { scrollbar-gutter: stable; }
 body {
   background: var(--canvas);
@@ -49,19 +58,32 @@ kbd {
 kbd + kbd { margin-left: 0.2rem; }
 :where(p, span, dt, li) > kbd { vertical-align: 0.0625rem; }
 
-/* scrollbars: thin, thumb >= 3:1 against every surface; legacy pseudo-elements only where the standard is missing */
-html { scrollbar-color: var(--line-strong) transparent; }
+/*
+ * Scrollbars: thin, thumb >= 3:1 against every surface. Inside the app's own scroll areas (panes, the settings
+ * nav, dialog bodies, menus) the thumb shows while the pointer is over the area, while a control in it has
+ * keyboard focus, or while it scrolls (.is-scrolling, set by app.js): the way overlay scrollbars behave.
+ * The colour switches instantly (scrollbar-color is never transitioned). More contrast: always shown, darker.
+ */
+:root { --sb-thumb: var(--line-strong); --sb-track: transparent; }
+html { scrollbar-color: var(--sb-thumb) var(--sb-track); }
 * { scrollbar-width: thin; }
+.pane, .settings__nav, .dialog__body, .palette__list, .dd-menu { --sb-thumb: transparent; scrollbar-color: var(--sb-thumb) var(--sb-track); }
+:is(.pane, .settings__nav, .dialog__body, .palette__list, .dd-menu):is(:hover, .is-scrolling, :has(:focus-visible)) { --sb-thumb: var(--line-strong); }
+@media (prefers-contrast: more) {
+  :root, :is(.pane, .settings__nav, .dialog__body, .palette__list, .dd-menu) { --sb-thumb: var(--ink-2); }
+}
 @supports not (scrollbar-color: auto) {
+  /* thin would switch the legacy pseudo-elements off where scrollbar-width exists without scrollbar-color */
+  * { scrollbar-width: auto; }
   ::-webkit-scrollbar { width: 10px; height: 10px; }
   ::-webkit-scrollbar-button { display: none; }
-  ::-webkit-scrollbar-thumb { background: var(--line-strong); border: 3px solid transparent; border-radius: 10px; background-clip: padding-box; }
+  ::-webkit-scrollbar-thumb { background: var(--sb-thumb); border: 3px solid transparent; border-radius: 10px; background-clip: padding-box; }
   ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
 }
 
 /* ---------- buttons ---------- */
 .btn {
-  display: inline-flex; align-items: center; justify-content: center; gap: var(--s2);
+  display: inline-flex; align-items: center; justify-content: center; gap: 0.375rem;
   min-height: var(--control-h); padding: 0 var(--s3); flex: none;
   border: 1px solid var(--line-control); border-radius: var(--r);
   background: var(--surface); color: var(--ink);
@@ -84,7 +106,15 @@ html { scrollbar-color: var(--line-strong) transparent; }
   color: var(--ink-3); background: var(--sunken); border-color: var(--line); cursor: not-allowed;
 }
 .btn--lg { min-height: 2.5rem; padding: 0 var(--s4); }
-.btn .icon { width: 0.9375rem; height: 0.9375rem; }
+/*
+ * Icon + label: the icon is a 16px glyph with its own side bearing, so the icon side gets less padding and the
+ * pair looks centred. The label box is trimmed to cap height and baseline, so it centres on the icon instead of
+ * on a line box with uneven leading.
+ */
+.btn .icon { width: 1rem; height: 1rem; }
+.btn:has(> .icon:first-child) { padding-inline-start: 0.625rem; }
+.btn--sm:has(> .icon:first-child) { padding-inline-start: 0.375rem; }
+.btn__label { text-box: trim-both cap alphabetic; }
 
 /* ghost text button */
 .act {
@@ -113,6 +143,10 @@ html { scrollbar-color: var(--line-strong) transparent; }
 .iconbtn[aria-pressed="true"] { background: var(--selected); color: var(--ink); }
 .iconbtn.is-on { color: var(--ink); }
 .iconbtn.is-done, .iconbtn.is-done:hover { color: var(--ok); }
+/* a row action that owns an open panel or confirm (aria-expanded) reads as selected */
+.iconbtn[aria-expanded="true"] { background: var(--selected); color: var(--ink); }
+/* delete stays quiet like its neighbours until it is aimed at or asking */
+.iconbtn--danger:hover:not(:disabled), .iconbtn--danger[aria-expanded="true"] { background: var(--danger-wash); color: var(--danger); }
 
 .is-busy { pointer-events: none; }
 .iconbtn.is-busy .icon { animation: spin 0.9s linear infinite; }
@@ -137,8 +171,30 @@ html { scrollbar-color: var(--line-strong) transparent; }
   transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
 }
 .seg__item:hover, .tabs__item:hover { color: var(--ink); }
-.seg__item[aria-pressed="true"], .tabs__item:has(.tabs__radio:checked) {
+.seg__item[aria-pressed="true"], .tabs__item[aria-pressed="true"], .tabs__item:has(.tabs__radio:checked) {
   background: var(--surface); color: var(--ink); box-shadow: 0 0 0 1px var(--line-strong), 0 1px 2px color-mix(in srgb, var(--ink) 8%, transparent);
+}
+/*
+ * With anchor positioning the selected "pill" is one indicator owned by the control, tethered to the selected
+ * item, so changing the selection slides it across instead of blinking. Drawn with a border so it survives
+ * forced colours; it is decoration only (state is aria-pressed / :checked). anchor-scope keeps every control's
+ * anchor name private. Without support the per-item style above stays.
+ */
+@supports (anchor-scope: all) and (position-anchor: --a) {
+  .seg, .tabs { position: relative; anchor-scope: --seg-on; }
+  .seg::before, .tabs::before {
+    content: ""; position: absolute; position-anchor: --seg-on; pointer-events: none;
+    top: anchor(top); bottom: anchor(bottom); inset-inline-start: anchor(self-start); inset-inline-end: anchor(self-end);
+    border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--surface);
+    box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 8%, transparent);
+  }
+  :is(.seg, .tabs):not(:has([aria-pressed="true"], .tabs__radio:checked))::before { content: none; }
+  .seg__item[aria-pressed="true"], .tabs__item[aria-pressed="true"], .tabs__item:has(.tabs__radio:checked) {
+    anchor-name: --seg-on; background: none; box-shadow: none;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .seg::before, .tabs::before { transition: inset var(--t-med) var(--ease); }
+  }
 }
 .tabs__item { cursor: pointer; user-select: none; }
 .tabs__radio { position: absolute; inset: 0; margin: 0; opacity: 0; appearance: none; cursor: pointer; }
@@ -214,15 +270,15 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 }
 
 /* number + unit in one box */
-.num { display: inline-flex; align-items: center; width: 8.5rem; cursor: text; }
+.num { display: inline-flex; align-items: center; width: var(--control-w); cursor: text; }
+/* value on the left, unit at the right edge: the same reading order as a select (value, then chevron) */
 .num__input {
   flex: 1; min-width: 0; align-self: stretch; padding: 0 var(--s2) 0 var(--s3); border: 0; border-radius: inherit; background: none;
-  text-align: right; font-variant-numeric: tabular-nums;
+  font-variant-numeric: tabular-nums;
 }
 .num__input:focus-visible { outline: 2px solid transparent; }
 .num__unit { flex: none; padding-right: var(--s3); color: var(--ink-3); font-size: var(--fs-sm); }
 .field .num { width: 100%; }
-.field .num__input { text-align: left; }
 
 /* fixed prefix inside one box (/p/slug) */
 .affix { display: flex; align-items: center; flex: 1 1 14rem; overflow: hidden; }
@@ -244,11 +300,7 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
   position: fixed; inset: auto; margin: 0; border: 0; color: var(--ink);
   z-index: 60; max-width: min(24rem, calc(100% - 1rem)); overflow-y: auto; overscroll-behavior: contain;
   padding: var(--s1); border-radius: var(--r-lg); background: var(--raised); box-shadow: var(--shadow-pop);
-  animation: pop var(--t-fast) var(--ease);
 }
-.dd-menu.is-up { animation-name: pop-up; }
-@keyframes pop { from { opacity: 0; transform: translateY(-3px); } }
-@keyframes pop-up { from { opacity: 0; transform: translateY(3px); } }
 .dd-menu__opt {
   display: flex; align-items: center; gap: var(--s3); min-height: var(--control-h); padding: 0 var(--s2) 0 var(--s3);
   border-radius: var(--r); color: var(--ink-2); cursor: pointer; user-select: none;
@@ -264,7 +316,7 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
   z-index: 70; display: inline-flex; align-items: center; gap: var(--s2); max-width: min(20rem, calc(100% - 0.75rem));
   padding: 0.25rem var(--s2); border-radius: var(--r); background: var(--primary); color: var(--on-primary);
   font-size: var(--fs-xs); font-weight: 500; line-height: 1.6; white-space: nowrap;
-  box-shadow: var(--shadow-pop); animation: fade var(--t-fast) var(--ease);
+  box-shadow: var(--shadow-pop);
 }
 .tip__keys { display: inline-flex; }
 .tip kbd { height: 1.125rem; min-width: 1.125rem; border-color: color-mix(in srgb, var(--on-primary) 28%, transparent); border-bottom-width: 1px; background: transparent; color: color-mix(in srgb, var(--on-primary) 78%, transparent); }
@@ -283,10 +335,13 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .switch::after {
   content: ""; position: absolute; top: 2px; left: 2px; width: 0.875rem; height: 0.875rem; border-radius: 50%;
   background: var(--surface); box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 30%, transparent);
-  transition: transform var(--t-med) var(--ease);
+  transition: transform var(--t-med) var(--ease), width var(--t-fast) var(--ease);
+  transition: transform 400ms var(--spring), width var(--t-fast) var(--ease);
 }
 .switch:checked { background: var(--primary); }
 .switch:checked::after { transform: translateX(0.875rem); background: var(--on-primary); }
+.switch:active::after { width: 1.0625rem; }
+.switch:checked:active::after { transform: translateX(0.6875rem); }
 .switch:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
 /* radio rows and member checkboxes */
@@ -403,12 +458,17 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
   transition: border-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
 }
 .searchbtn:hover { border-color: var(--line-strong); color: var(--ink-2); }
-.searchbtn__text { flex: 1; }
+.searchbtn__text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start; }
 .searchbtn__keys { display: inline-flex; }
 .sidebar__scroll { flex: 1; }
 .navlist { display: grid; gap: 1px; }
 .navlist > li, .folder { min-width: 0; }
-.navlist--children { padding-left: calc(1.25rem + var(--s2)); }
+.navlist--children {
+  padding-left: calc(1.25rem + var(--s2)); overflow: clip; overflow-clip-margin: var(--s1);
+  transition: block-size var(--t-med) var(--ease), visibility var(--t-med);
+}
+/* collapsed children stay in the DOM so the height can animate; visibility removes them from focus and AT */
+.navlist--children[data-collapsed] { block-size: 0; visibility: hidden; }
 .navitem {
   display: flex; align-items: center; gap: var(--s2); min-height: var(--row-h); padding: 0 var(--s2);
   border-radius: var(--r); color: var(--ink-2); min-width: 0; flex: 1;
@@ -626,17 +686,14 @@ dialog.dialog:not([open]), dialog.palette:not([open]) { display: none; }
 dialog:modal { overscroll-behavior: contain; }
 dialog::backdrop {
   /* a scroll container, so overscroll-behavior applies and the page behind never scrolls */
-  background: var(--scrim); overflow: hidden; overscroll-behavior: contain;
-  animation: fade var(--t-med, 200ms) cubic-bezier(0.2, 0, 0, 1);
+  overflow: hidden; overscroll-behavior: contain;
 }
 @keyframes fade { from { opacity: 0; } }
 .dialog {
   display: flex; flex-direction: column; width: min(32rem, 100%); max-height: calc(88dvh - var(--s6));
   border-radius: var(--r-lg); background: var(--raised); box-shadow: var(--shadow-drawer);
-  animation: rise var(--t-med) var(--ease);
 }
 .dialog__form { display: contents; }
-@keyframes rise { from { opacity: 0; transform: translateY(6px) scale(0.99); } }
 .dialog--wide { width: min(44rem, 100%); }
 
 /* confirm popover, anchored to its trigger (placePop) */
@@ -644,9 +701,7 @@ dialog::backdrop {
   position: fixed; inset: auto; margin: 0; border: 0; color: var(--ink); overflow: visible;
   z-index: 45; display: grid; gap: var(--s1); width: max-content; max-width: min(20rem, calc(100% - 1rem));
   padding: var(--s3) var(--s3) var(--s3) var(--s4); border-radius: var(--r-lg); background: var(--raised); box-shadow: var(--shadow-pop);
-  animation: pop var(--t-fast) var(--ease);
 }
-.pop.is-up { animation-name: pop-up; }
 .pop__title { font-weight: 600; overflow-wrap: anywhere; }
 .pop__body { color: var(--ink-2); font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .pop__actions { display: flex; justify-content: flex-end; gap: var(--s2); margin-top: var(--s2); }
@@ -660,7 +715,6 @@ dialog.palette { margin-top: 14dvh; }
 .palette {
   display: flex; flex-direction: column; width: min(36rem, 100%); max-height: min(30rem, 72dvh);
   border-radius: var(--r-lg); background: var(--raised); box-shadow: var(--shadow-drawer); overflow: hidden;
-  animation: rise var(--t-med) var(--ease);
 }
 .palette__search { display: flex; align-items: center; gap: var(--s3); padding: 0 var(--s4); border-bottom: 1px solid var(--line); color: var(--ink-3); }
 .palette__search .icon { width: 1.125rem; height: 1.125rem; }
@@ -701,7 +755,7 @@ dialog.palette { margin-top: 14dvh; }
 .toast {
   display: flex; align-items: center; gap: var(--s3); padding: var(--s2) var(--s2) var(--s2) var(--s4); min-height: 2.5rem;
   border-radius: var(--r); background: var(--primary); color: var(--on-primary); box-shadow: var(--shadow-pop);
-  font-size: var(--fs-sm); animation: rise var(--t-med) var(--ease);
+  font-size: var(--fs-sm);
 }
 .toast__text { overflow-wrap: anywhere; }
 .toast .act { color: var(--on-primary); text-decoration: underline; text-underline-offset: 0.2em; }
@@ -758,8 +812,10 @@ html:has(.savebar) { scroll-padding-bottom: 5.5rem; }
 .srow__label .icon { color: var(--ink-3); }
 .srow__hint { color: var(--ink-3); font-size: var(--fs-sm); }
 .srow__control { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--s2); flex: none; max-width: 100%; }
-.srow__control .dd { width: 15rem; }
-.srow__control .input { width: 15rem; }
+/* every value control in a settings row has the same width, so labels and controls form two clean columns */
+.srow__control > :is(.dd, .input, .num, .pw, .affix, .search) { flex: none; width: var(--control-w); }
+.srow__control > .tabs { display: flex; min-width: var(--control-w); }
+.srow__control > .tabs .tabs__item { flex: 1 1 0; justify-content: center; }
 .srow--switch { cursor: pointer; transition: background-color var(--t-fast) var(--ease); }
 .srow--switch:hover { background: color-mix(in srgb, var(--sunken) 60%, transparent); }
 .srow--value { min-height: 2.75rem; padding-block: var(--s2); }
@@ -900,23 +956,7 @@ a.table__name:hover { text-decoration: underline; text-underline-offset: 0.2em; 
   .pane--list { border-left: 0; }
   .menu-btn { display: inline-grid; margin-left: calc(-1 * var(--s1)); }
   .listbar__row { padding-left: var(--s2); }
-  .settings { grid-template-columns: minmax(0, 1fr); }
-  .settings__nav { z-index: 5; height: auto; display: flex; align-items: center; gap: var(--s1); padding: calc(var(--s2) + env(safe-area-inset-top, 0px)) var(--s3) var(--s2); overflow-x: auto; overflow-y: hidden; border-bottom: 1px solid var(--line); }
-  html:has(.settings) { scroll-padding-top: 3.5rem; }
-  /* a swipeable tab strip: its scrollbar thumb would read as a second "current" underline */
-  .settings__nav { scrollbar-width: none; scroll-padding-inline: var(--s6); }
-  .settings__nav::-webkit-scrollbar { display: none; }
-  .settings__navhead { margin: 0; flex: none; }
-  .settings__navhead .iconbtn { display: none; }
-  .settings__nav .navgroup { margin: 0; display: contents; }
-  .settings__nav .navgroup__label { display: none; }
-  .settings__nav .navlist { display: flex; gap: 2px; }
-  .settings__nav .navitem { white-space: nowrap; flex: none; }
-  .settings__nav .navitem__slot { display: none; }
-  /* stacked: the tab strip keeps its height, the page takes the rest */
-  .settings { grid-template-rows: auto 1fr; }
-  .settings__nav .navitem[aria-current="page"]::before { left: var(--s2); right: var(--s2); top: auto; bottom: 0; width: auto; height: 2px; border-radius: 2px 2px 0 0; }
-  .settings__main { border-left: 0; }
+  .settings__inner { padding-inline: var(--s6); }
 }
 
 /* phone: one pane at a time */
@@ -948,17 +988,42 @@ a.table__name:hover { text-decoration: underline; text-underline-offset: 0.2em; 
   .entry { margin: 0; }
   .entry__link { border-radius: 0; padding-inline: var(--s3) var(--s4); }
 
-  dialog.dialog { margin: auto 0 0; width: 100%; max-width: 100%; max-height: 92dvh; border-radius: var(--r-lg) var(--r-lg) 0 0; animation: sheet var(--t-med) var(--ease); }
+  dialog.dialog { margin: auto 0 0; width: 100%; max-width: 100%; max-height: 92dvh; border-radius: var(--r-lg) var(--r-lg) 0 0; }
   .dialog__foot { padding-bottom: calc(var(--s3) + env(safe-area-inset-bottom, 0px)); }
   dialog.palette { margin: calc(var(--s3) + env(safe-area-inset-top, 0px)) auto auto; max-width: calc(100% - 2 * var(--s3)); max-height: 80dvh; }
   .palette__foot { display: none; }
 
+  /*
+   * Settings as a two-level stack: /settings is a grouped list of sections (the nav, with chevrons);
+   * a section replaces it, under a sticky bar whose back link names where it goes.
+   */
+  .settings { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
+  .settings__nav { position: static; height: auto; overflow: visible; padding: calc(var(--s2) + env(safe-area-inset-top, 0px)) var(--s3) var(--s10); }
+  .settings__title { padding: var(--s4) var(--s1) 0; font-size: var(--fs-2xl); font-weight: 700; letter-spacing: -0.015em; line-height: var(--lh-tight); }
+  .settings--stack .navgroup { margin-top: var(--s6); }
+  .settings--stack .navgroup__label { padding: 0 var(--s3) var(--s2); }
+  .settings--stack .navlist { gap: 0; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface); overflow: clip; }
+  .settings--stack .navlist > li + li { border-top: 1px solid var(--line); }
+  .settings--stack .navitem { min-height: 3rem; padding: 0 var(--s3); border-radius: 0; color: var(--ink); }
+  .settings--stack .navitem:hover { background: var(--sunken); }
+  .settings--stack .navitem:focus-visible { outline-offset: -2px; }
+  .navitem__chev { width: 1rem; height: 1rem; color: var(--ink-3); }
+  .settings__bar {
+    position: sticky; top: 0; z-index: 4; display: flex; align-items: center; min-height: 3rem;
+    padding: env(safe-area-inset-top, 0px) var(--s2) 0; border-bottom: 1px solid var(--line);
+    background: color-mix(in srgb, var(--surface) 92%, transparent); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+  }
+  .settings__up { min-height: var(--control-h); padding-inline: var(--s1) var(--s2); color: var(--ink); font-size: var(--fs-ui); }
+  .settings__main { border-left: 0; }
+  html:has(.settings__bar) { scroll-padding-top: 3.75rem; }
   .settings__inner { padding: var(--s6) var(--s4) var(--s12); }
   .settings__inner { gap: var(--s6); }
   .grid2, .formgrid { grid-template-columns: minmax(0, 1fr); }
   .srow { padding-inline: var(--s3); }
   .srow__control { justify-content: flex-start; }
-  .srow__control .dd, .srow__control .input { width: min(15rem, 100%); }
+  /* the control drops under its label and takes the full row, so the column stays aligned */
+  .srow:not(.srow--switch, .srow--value) > .srow__control { flex: 1 1 100%; }
+  .srow__control > :is(.dd, .input, .num, .pw, .affix, .search, .tabs) { width: 100%; }
   .srow--switch, .srow--value { flex-wrap: nowrap; }
   .srow--link { grid-template-columns: minmax(0, 1fr) auto; row-gap: 0; padding-left: var(--s3); }
   .srow--link .srow__url { grid-column: 1; grid-row: 2; }
@@ -971,7 +1036,6 @@ a.table__name:hover { text-decoration: underline; text-underline-offset: 0.2em; 
   .toasts { bottom: calc(var(--s16) + env(safe-area-inset-bottom, 0px)); }
   .savebar { bottom: calc(var(--s3) + env(safe-area-inset-bottom, 0px)); }
 }
-@keyframes sheet { from { transform: translateY(16px); opacity: 0; } }
 
 /* ---------- touch: 44px targets, 16px text in fields (no zoom on focus) ---------- */
 @media (pointer: coarse) {
@@ -983,13 +1047,122 @@ a.table__name:hover { text-decoration: underline; text-underline-offset: 0.2em; 
   .twisty::after { inset: -0.5rem; }
 }
 
+/* ---------- motion ----------
+ * Motion answers an action and shows what changed: surfaces rise in from where they come from and sink back,
+ * a pressed control gives a little, the settings stack slides by depth. Movement (translate, scale) is only
+ * declared under prefers-reduced-motion: no-preference; with reduced motion, surfaces just fade.
+ */
+
+/* press feedback */
+@media (prefers-reduced-motion: no-preference) {
+  :is(.btn, .iconbtn, .act, .seg__item, .tabs__item, .chip, .mact, .pw__toggle) {
+    transition-property: background-color, border-color, color, box-shadow, scale;
+    transition-duration: var(--t-fast); transition-timing-function: var(--ease);
+  }
+  .pill > span { transition: scale var(--t-fast) var(--ease); }
+  :is(.btn, .iconbtn, .act, .seg__item, .tabs__item, .chip, .mact, .pw__toggle):active:not(:disabled, [aria-disabled="true"], .is-busy),
+  .pill:active > span { scale: 0.97; transition-duration: 60ms; }
+}
+
+/*
+ * Top-layer surfaces (modal dialogs, the command palette, popovers: menus, confirms, tooltips).
+ * Open style = resting; @starting-style = where they enter from; the closed base style = where they leave to.
+ * display and overlay transition discretely, so a closing surface stays in the top layer until it has faded.
+ * Where that cannot work, app.js marks the popover [data-closing] (the open selectors exclude it) and closes
+ * it after the fade; a modal dialog closes at once there.
+ */
+dialog.dialog, dialog.palette, .dd-menu, .pop, .tip {
+  opacity: 0;
+  transition-property: opacity, translate, scale, display, overlay;
+  transition-duration: var(--t-fast);
+  transition-timing-function: var(--ease);
+  transition-behavior: allow-discrete;
+}
+dialog.dialog, dialog.palette { transition-duration: var(--t-med); }
+:is(dialog.dialog, dialog.palette)[open]:where(:not([data-closing])) { opacity: 1; }
+@starting-style {
+  :is(dialog.dialog, dialog.palette)[open]:where(:not([data-closing])) { opacity: 0; }
+}
+dialog::backdrop {
+  background-color: transparent;
+  transition-property: background-color, display, overlay;
+  transition-duration: var(--t-med);
+  transition-timing-function: var(--ease);
+  transition-behavior: allow-discrete;
+}
+dialog[open]:where(:not([data-closing]))::backdrop { background-color: var(--scrim); }
+@starting-style {
+  dialog[open]:where(:not([data-closing]))::backdrop { background-color: transparent; }
+}
+/* popovers: separate rules, so a browser without :popover-open drops only these */
+.dd-menu:not(:popover-open), .pop:not(:popover-open), .tip:not(:popover-open) { display: none; }
+:is(.dd-menu, .pop, .tip):popover-open:where(:not([data-closing])) { opacity: 1; }
+@starting-style {
+  :is(.dd-menu, .pop, .tip):popover-open:where(:not([data-closing])) { opacity: 0; }
+}
+/* no Popover API: these are plain fixed boxes, present only while open */
+@supports not selector(:popover-open) {
+  .dd-menu, .pop, .tip { opacity: 1; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  dialog.dialog, dialog.palette { translate: 0 0.375rem; scale: 0.985; }
+  :is(dialog.dialog, dialog.palette)[open]:where(:not([data-closing])) { translate: 0; scale: 1; }
+  @starting-style {
+    :is(dialog.dialog, dialog.palette)[open]:where(:not([data-closing])) { translate: 0 0.375rem; scale: 0.985; }
+  }
+  /* menus and confirms come from their trigger: down when below it, up when flipped above it */
+  .dd-menu, .pop { translate: 0 -0.25rem; }
+  .dd-menu.is-up, .pop.is-up { translate: 0 0.25rem; }
+  :is(.dd-menu, .pop):popover-open:where(:not([data-closing])) { translate: 0; }
+  @starting-style {
+    :is(.dd-menu, .pop):popover-open:where(:not([data-closing])) { translate: 0 -0.25rem; }
+    :is(.dd-menu, .pop).is-up:popover-open:where(:not([data-closing])) { translate: 0 0.25rem; }
+  }
+}
+@media (prefers-reduced-motion: no-preference) and (width < 48em) {
+  /* phone: the dialog is a bottom sheet, so it rises from the bottom edge */
+  dialog.dialog { translate: 0 2rem; scale: 1; }
+  dialog.dialog[open]:where(:not([data-closing])) { translate: 0; }
+  @starting-style {
+    dialog.dialog[open]:where(:not([data-closing])) { translate: 0 2rem; scale: 1; }
+  }
+}
+
+/* toasts: rise in, sink out (app.js removes the toast once .is-leaving has settled) */
+.toast { transition: opacity var(--t-med) var(--ease), translate var(--t-med) var(--ease), scale var(--t-med) var(--ease); }
+@starting-style { .toast { opacity: 0; } }
+.toast.is-leaving { opacity: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  @starting-style { .toast { translate: 0 0.5rem; scale: 0.98; } }
+  .toast.is-leaving { scale: 0.98; }
+}
+
+/*
+ * Phone settings stack: directional view transitions. Going deeper, the new view slides in from the right over
+ * the old one, which drifts left; going back, the old view slides away to the right. Opaque snapshots, so no
+ * plus-lighter blending. Reduced motion keeps the browser's plain cross-fade.
+ */
+@keyframes vt-drift-left { to { transform: translateX(-25%); } }
+@keyframes vt-from-right { from { transform: translateX(100%); } }
+@keyframes vt-to-right { to { transform: translateX(100%); } }
+@keyframes vt-from-drift { from { transform: translateX(-25%); } }
+@media (prefers-reduced-motion: no-preference) {
+  html:active-view-transition-type(forward, backward)::view-transition-group(root) { animation-duration: var(--t-slow); animation-timing-function: var(--ease); }
+  html:active-view-transition-type(forward, backward)::view-transition-old(root),
+  html:active-view-transition-type(forward, backward)::view-transition-new(root) { mix-blend-mode: normal; animation-duration: var(--t-slow); animation-timing-function: var(--ease); animation-fill-mode: both; }
+  html:active-view-transition-type(forward)::view-transition-old(root) { animation-name: vt-drift-left; }
+  html:active-view-transition-type(forward)::view-transition-new(root) { animation-name: vt-from-right; }
+  html:active-view-transition-type(backward)::view-transition-old(root) { animation-name: vt-to-right; z-index: 1; }
+  html:active-view-transition-type(backward)::view-transition-new(root) { animation-name: vt-from-drift; }
+}
+
 /* ---------- preferences ----------
  * Reduced motion: nothing slides or scales; things that appear still fade (opacity only),
  * spinners keep turning but slowly, so "busy" is still visible.
  */
 @media (prefers-reduced-motion: reduce) {
-  .dialog, .palette, .toast, .dd-menu, .pop, .dd-menu.is-up, .pop.is-up { animation-name: fade; }
-  .switch::after, .twisty .icon, .disclose__toggle .icon, .dd__chev { transition: none; }
+  .switch::after, .twisty .icon, .disclose__toggle .icon, .dd__chev, .navlist--children { transition: none; }
+  dialog.dialog, dialog.palette, .dd-menu, .pop, .tip, .toast { transition-duration: 100ms; }
   .iconbtn.is-busy .icon, .spinner, .btn.is-busy::after { animation-duration: 2.4s; }
   .skeleton { animation-duration: 2.8s; }
 }
@@ -997,14 +1170,12 @@ a.table__name:hover { text-decoration: underline; text-underline-offset: 0.2em; 
   .pane--nav { transform: none; opacity: 0; transition: opacity var(--t-med) var(--ease), visibility 0s linear var(--t-med); }
   .reader.nav-open .pane--nav { opacity: 1; transition: opacity var(--t-med) var(--ease); }
 }
-@media (prefers-reduced-motion: reduce) and (width < 48em) {
-  dialog.dialog { animation-name: fade; }
-}
 @media (forced-colors: active) {
   .entry__dot { forced-color-adjust: none; background: CanvasText; }
   .entry.is-read .entry__dot { background: Canvas; box-shadow: inset 0 0 0 1px CanvasText; }
   .navitem[aria-current="page"], .entry.is-selected .entry__link, .palette__item[aria-selected="true"],
-  .seg__item[aria-pressed="true"], .tabs__item:has(.tabs__radio:checked) { outline: 2px solid Highlight; outline-offset: -2px; }
+  .seg__item[aria-pressed="true"], .tabs__item[aria-pressed="true"], .tabs__item:has(.tabs__radio:checked) { outline: 2px solid Highlight; outline-offset: -2px; }
+  :is(.seg, .tabs)::before { content: none; }
   .navitem[aria-current="page"]::before, .entry.is-selected .entry__link::before { forced-color-adjust: none; background: Highlight; }
   .switch { forced-color-adjust: none; border: 1px solid CanvasText; background: Canvas; }
   .switch::after { background: CanvasText; box-shadow: none; }

@@ -143,6 +143,85 @@
     </div>
   </section>
 
+  <!--
+    public-en: the same page for a visitor whose Accept-Language prefers English.
+    Only the page chrome (dates, labels, pagination) follows the visitor; the owner's
+    title and description and every feed's own text stay as written.
+  -->
+  <section data-state-view="public-en" data-screen-id="public-page" lang="en" hidden>
+    <div class="pub">
+      <header class="pub__head">
+        <div class="pub__brand">
+          <h1 lang="zh-CN"><a href="/p/k7q2m4x5t3b6w6r5n2cdvzpyha">公开阅读</a></h1>
+          <p lang="zh-CN">从我的订阅里挑出来的文章。</p>
+        </div>
+        <nav class="pub__formats" aria-label="Subscribe to this page">
+          <svg class="icon" aria-hidden="true"><use href="#i-rss"/></svg>
+          <a href="/p/k7q2m4x5t3b6w6r5n2cdvzpyha/feed.xml">RSS</a>
+          <a href="/p/k7q2m4x5t3b6w6r5n2cdvzpyha/feed.atom">Atom</a>
+          <a href="/p/k7q2m4x5t3b6w6r5n2cdvzpyha/feed.json">JSON Feed</a>
+        </nav>
+      </header>
+
+      <main class="pub__main">
+        <section class="day" aria-labelledby="e1">
+          <h2 class="day__label" id="e1">November 30<span>Monday</span></h2>
+          <ol class="rows">
+            <li class="row">
+              <time class="row__time" datetime="2026-11-30T06:22:00Z">14:22</time>
+              <div class="row__body">
+                <p class="row__src"><span class="mark" aria-hidden="true">R</span><span lang="zh-CN">Rust 周报</span><span class="row__by" lang="zh-CN">林知远</span></p>
+                <h3 class="row__title" lang="zh-CN"><a href="https://rust-weekly.example/posts/1041" rel="noopener noreferrer nofollow">Rust 1.100 发布：async 闭包稳定、更快的增量编译</a></h3>
+                <p class="row__sum" lang="zh-CN">本周最大的消息是 1.100 的发布。async 闭包终于稳定，增量编译在大型工作区里平均快了 18%，同时 Cargo 新增了依赖冷却期配置。</p>
+              </div>
+            </li>
+            <li class="row">
+              <time class="row__time" datetime="2026-11-30T04:35:00Z">12:35</time>
+              <div class="row__body">
+                <p class="row__src"><span class="mark" aria-hidden="true">S</span>Systems Notes<span class="row__by">M. Okafor</span></p>
+                <h3 class="row__title"><a href="https://systems-notes.example/posts/1039" rel="noopener noreferrer nofollow" dir="auto">Why your WAL file keeps growing (and what checkpoints actually do)</a></h3>
+                <p class="row__sum" dir="auto">A long-running reader transaction can pin the WAL indefinitely. We walk through passive, full and truncate checkpoints and how to spot the reader that is holding things up.</p>
+              </div>
+            </li>
+          </ol>
+        </section>
+
+        <section class="day" aria-labelledby="e2">
+          <h2 class="day__label" id="e2">November 29<span>Sunday</span></h2>
+          <ol class="rows">
+            <li class="row">
+              <time class="row__time" datetime="2026-11-29T00:40:00Z">08:40</time>
+              <div class="row__body">
+                <p class="row__src"><span class="mark" aria-hidden="true">T</span>Type &amp; Grid</p>
+                <h3 class="row__title" lang="zh-CN"><a href="https://typegrid.example/posts/1031" rel="noopener noreferrer nofollow">Podcast 37：可变字体的一年</a></h3>
+                <p class="row__sum" lang="zh-CN">我们聊了可变字体在中文环境下的现状、文件体积，以及什么时候不值得用。</p>
+                <p class="row__att"><svg class="icon" aria-hidden="true"><use href="#i-paperclip"/></svg><a href="https://typegrid.example/audio/ep37.mp3" rel="noopener noreferrer nofollow">Audio, 46.0 MiB</a></p>
+              </div>
+            </li>
+          </ol>
+        </section>
+
+        <section class="day" aria-labelledby="e3">
+          <h2 class="day__label" id="e3">November 28<span>Saturday</span></h2>
+          <ol class="rows">
+            <li class="row">
+              <time class="row__time" datetime="2026-11-28T03:40:00Z">11:40</time>
+              <div class="row__body">
+                <p class="row__src"><span class="mark" aria-hidden="true">S</span>Systems Notes</p>
+                <h3 class="row__title row__title--none"><a href="https://systems-notes.example/posts/1030" rel="noopener noreferrer nofollow">(untitled)</a></h3>
+                <p class="row__sum" dir="auto">Short note: the benchmark numbers in last week's post were taken with the page cache warm. Cold numbers are about 3x slower.</p>
+              </div>
+            </li>
+          </ol>
+        </section>
+
+        <nav class="pub__more" aria-label="Pagination">
+          <a href="/p/k7q2m4x5t3b6w6r5n2cdvzpyha?before=1764225600.00112233445566778899aabbccddeeff"><svg class="icon" aria-hidden="true"><use href="#i-arrow-down"/></svg>Older articles</a>
+        </nav>
+      </main>
+    </div>
+  </section>
+
   <section data-state-view="public-empty" data-screen-id="public-page" hidden>
     <div class="pub">
       <header class="pub__head">

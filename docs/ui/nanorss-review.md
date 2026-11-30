@@ -1,7 +1,7 @@
 # NanoRSS UI 原型评审说明
 
 状态：**needs-review**（等待用户评审；未获批准前不改动 `web/` 生产代码）。
-原型：`designs/nanorss/index.html`（应用，32 个状态）、`designs/nanorss/public.html`（公开页面，2 个状态）。
+原型：`designs/nanorss/index.html`（应用，33 个状态）、`designs/nanorss/public.html`（公开页面，3 个状态）。
 现状审计：[capabilities.md](capabilities.md)。
 
 ## 预览
@@ -11,7 +11,7 @@ python .agents/skills/prototype-first-ui/scripts/pfui.py serve designs/nanorss -
 ```
 
 - 评审台（Sheet 视图同时展示所有状态的手机与桌面宽度）：`http://127.0.0.1:8765/__pfui/review.html`
-- 单个状态：`http://127.0.0.1:8765/index.html?state=<id>`，暗色加 `&theme=dark`。
+- 单个状态：`http://127.0.0.1:8765/index.html?state=<id>`，暗色加 `&theme=dark`，英文界面加 `&lang=en`（`zh-CN` 为中文，不带时跟随浏览器语言）。
 - 评审台（技能 v3.1.0）：按 `/` 或 Ctrl+K 打开状态选择器，状态按 id 第一个连字符前的前缀分组；`[` `]` 切换上一个/下一个状态，`t` 切换主题，`s` 切换 Sheet 视图。
 - 所有数据均为合成数据（`fixtures.js`，域名都是 `*.example`，时钟固定在 2026-11-30 14:40 UTC+8）。
 
@@ -19,9 +19,9 @@ python .agents/skills/prototype-first-ui/scripts/pfui.py serve designs/nanorss -
 |---|---|
 | 阅读 | `reader` `reader-list` `reader-feed-error` `reader-feed-paused` `reader-mark-all` `reader-caught-up` `reader-first-run` `reader-loading` `reader-error` `reader-nav-open` `reader-focus` `reader-help` `reader-command` |
 | 添加订阅 | `add` `add-found` `add-github` `add-failed` |
-| 设置 | `settings-feeds` `settings-feeds-errors` `settings-feed-edit` `settings-folders` `settings-github` `settings-public` `settings-public-off` `settings-proxies` `settings-opml` `settings-general` `settings-general-menu` `settings-account` `settings-account-invalid` |
+| 设置 | `settings`（手机端设置索引） `settings-feeds` `settings-feeds-errors` `settings-feed-edit` `settings-folders` `settings-github` `settings-public` `settings-public-off` `settings-proxies` `settings-opml` `settings-general` `settings-general-menu` `settings-account` `settings-account-invalid` |
 | 认证 | `login` `login-limited` `setup` |
-| 公开页 | `public.html?state=public` `public.html?state=public-empty` |
+| 公开页 | `public.html?state=public` `public.html?state=public-en` `public.html?state=public-empty` |
 
 ## 方向：安静工具，石墨单色
 
@@ -158,8 +158,8 @@ python .agents/skills/prototype-first-ui/scripts/pfui.py serve designs/nanorss -
 - **控件高度统一**：按钮、输入框、分段控件、下拉框共用 `--control-h`，用 `min-height` 而不是 `height`，系统放大字号时不会裁字；表单里的分段控件与输入框等高。
 - **表单网格对齐**：标签和说明同一行（说明换行时整体下移），同一行的控件顶边对齐；代理表单「协议」用 `fieldset` + `legend`，与旁边输入框齐平。
 - **表单底部按钮**：放进同一组，窄屏时一起换行而不是各自掉行。
-- **当前位置**：导航当前项左侧 2px 墨色条（窄屏设置标签为底部条），与选中行、分段控件的选中边一致。
-- **滚动条**：全站 `scrollbar-color` + 细滚动条，颜色取 `--line-strong`；窄屏设置标签条隐藏滚动条，当前标签自动滚入视野。
+- **当前位置**：导航当前项左侧 2px 墨色条，与选中行、分段控件的选中边一致。
+- **滚动条**：全站 `scrollbar-color` + 细滚动条，颜色取 `--line-strong`（第七版改为在面板内悬停、键盘聚焦或滚动时才显示，见下）。
 - **截断文字**：单行截断的标题和名称在悬停/聚焦时自动给出完整文字提示，未截断的不显示。
 - **排版**：标题 `text-wrap: balance`，说明文字 `text-wrap: pretty`；列表标题不再截断而是换行。
 - **外文订阅**：英文、阿拉伯文订阅的标题、摘要和正文带 `lang` 属性，断词、读屏发音、字体回退正确。
@@ -171,8 +171,43 @@ python .agents/skills/prototype-first-ui/scripts/pfui.py serve designs/nanorss -
 
 - 列表行快捷操作在无悬停的设备（`hover: none`）上隐藏，触屏用文章页的底部操作栏完成同样操作。
 - 「网络」「默认代理」仍是自绘下拉框：选项随代理列表变化，数量不定，不适合单选组。
-- 浮层、对话框只有入场动画，没有退场动画。
 - 多行文本框在支持 `field-sizing: content` 的浏览器里随内容增高；不支持时显示拖拽角（`resize: vertical`）作为回退。
+
+## 第七版：滚动条、控件对齐、设置层级、中英文界面、交互动效
+
+用户反馈（附截图）：侧栏和列表的滚动条影响观感；「通用」设置里的输入框长短不一；代理行的操作按钮样式混杂；「+ 创建」按钮里图标和文字的排布别扭；手机端设置菜单不适配，要分清设置与菜单的层级；增加中英文界面；按钮和点击缺少顺滑的交互动效。
+
+### 逐条处理
+
+- **滚动条**：阅读器三栏、设置导航、对话框正文、命令面板列表、下拉列表里的滚动条平时透明，指针移入该区域、其中控件获得键盘焦点（`:has(:focus-visible)`）或正在滚动时（脚本加 `.is-scrolling`，停止 0.9 秒后移除）才显示，行为与系统的覆盖式滚动条一致。颜色是瞬时切换，不对 `scrollbar-color` 做过渡（WebKit 会闪烁）。系统开启「增加对比度」（`prefers-contrast: more`）时始终显示且更深。旧版 WebKit 回退分支补上 `scrollbar-width: auto`，否则 `thin` 会让伪元素样式失效。
+- **控件等宽**：设置行右侧的所有取值控件（下拉框、数字框、输入框、分段控件）统一为 `--control-w`（14rem），右边缘对齐成一列。数字框改为数值靠左、单位靠右，与下拉框「值在左、箭头在右」的读法一致。手机上控件落到标签下方并占满整行。
+- **行内操作统一**：订阅、文件夹、代理三张表的行内操作全部改为同尺寸的图标按钮（28px，触屏 44px），名称用读屏标签和提示气泡给出：刷新 / 恢复抓取（新增播放图标）、编辑、测试连接（新增波形图标）、上移 / 下移、删除。删除按钮平时和旁边的按钮一样安静，悬停或确认浮层打开时才显示危险色；展开编辑或打开确认时按钮呈选中态（`aria-expanded`）。
+- **按钮里的图标和文字**：图标 16px，间距 6px；图标一侧的内边距减小 2px（图标自带留白），文字放在 `.btn__label` 里并用 `text-box: trim-both cap alphabetic` 裁掉行高的上下余量，文字按大写字母高度与图标居中。实测「+ 创建」的图标中心与文字中心都在按钮高度的正中（16px / 32px）。
+- **手机端设置层级**（<768px）：改成两级结构。
+  - 第一级 `settings`（`/settings`）：大标题「设置」，下面是按「内容 / 分享 / 系统」分组的圆角列表，每行图标、名称和右箭头；顶部保留「返回阅读」和搜索。
+  - 第二级是各分区页面，顶部吸顶栏只有一个返回链接「‹ 设置」，名称写的是去处。
+  - 每次进入都写入浏览器历史，系统返回键 / 手势与页面上的返回链接效果相同；进入时焦点移到分区标题，返回时焦点回到刚才那一行；页面标题随层级变化（「通用 · 设置 · NanoRSS」）。
+  - 层级之间用方向性视图过渡：进入时新页面从右侧滑入、旧页面向左轻移；返回时反向。减少动态效果时只保留浏览器默认的淡入淡出。
+  - 768–1023px 不再把设置导航压成顶部横向标签，保留左侧导航（224px）。
+- **中英文界面**：
+  - 新增 `designs/nanorss/i18n.js`（英文词条，以中文原文为键，gettext 风格），界面文字全部经 `tr()` 输出。同一中文有两种含义时用上下文键（`verb|订阅` = Subscribe，`field|文件夹` = Folder）。英文复数用 `Intl.PluralRules` 选择 `{ one, other }`；数字、日期、相对时间用 `Intl` 按当前语言格式化。
+  - 「通用 → 界面」新增「语言」：跟随浏览器 / 简体中文 / English，选项用各自语言书写并带 `lang` 属性；与主题一样立即生效、只影响当前浏览器。切换后 `<html lang>`、页面标题、通知区名称同步更新，并播报「界面语言已切换」。
+  - 订阅标题、文章内容、文件夹名等用户数据不翻译；英文界面下仍带原有的 `lang` 标记。
+  - 公开页新增 `public-en` 状态：访客浏览器偏好英文时，只有页面框架（日期、分页、附件说明、无标题占位）用英文，页面标题、简介和文章内容保持作者原文并标 `lang="zh-CN"`。
+- **交互动效**（只在用户没有开启「减少动态效果」时有位移和缩放）：
+  - 按下反馈：按钮、图标按钮、文字按钮、分段项、标签按钮按下时缩到 0.97，松开回弹（120ms）。
+  - 分段控件（未读/全部、主题、订阅页的全部/异常等）：选中底块是控件自己的一个指示块，用锚点定位跟随选中项，切换时滑过去而不是闪一下。指示块用边框绘制，高对比模式下改用每项的系统色描边。浏览器不支持时保留每项自己的选中样式。修正了订阅页「全部 / 异常」按钮缺少选中样式的旧问题。
+  - 开关：滑块用 `linear()` 近似的弹簧曲线（约 7% 回弹，400ms），按住时略微拉长。
+  - 文件夹展开 / 折叠：子列表始终在 DOM 中，高度在 0 与 `auto` 之间过渡（`interpolate-size: allow-keywords`）；折叠后 `visibility: hidden`，不可聚焦、读屏不读。
+  - 对话框、命令面板、确认浮层、下拉列表、提示气泡：进出场都用过渡（`@starting-style` 定义入场起点，关闭状态即退场终点，`display` 和 `overlay` 离散过渡，退场期间留在顶层）。对话框上浮 6px 并从 98.5% 放大，手机底部弹出层从下方升起；浮层从触发按钮方向（上或下）移入 4px；遮罩同步淡入淡出。被移除的浮层先去掉 `id` 并设为 `inert`，等过渡结束（最长 600ms）再删除，新浮层不会与正在退出的冲突。
+  - 通知：上浮淡入，关闭或到时后下沉淡出，结束后才移除。
+
+### 有意保留的偏差（第七版）
+
+- 手机端设置没有做「从左边缘右滑返回」的手势：滑动返回由系统浏览器自己的手势负责，页面内用返回链接。
+- 指示块的滑动依赖锚点位置过渡：Chrome / Edge 和 Safari 26 有动画，Firefox 能定位但直接跳到新位置。
+- Firefox 和 Safari 不能让 `display` / `overlay` 离散过渡：浮层改由脚本先加 `data-closing` 淡出、再关闭；模态对话框在这些浏览器里立即关闭（保证焦点马上回到打开它的按钮），只有遮罩和入场有动画。
+- 滚动条平时隐藏会降低「可以滚动」的提示，但三栏内容一眼可见是列表；增加对比度模式下始终显示。
 
 ## 主要交互
 
@@ -204,10 +239,11 @@ python .agents/skills/prototype-first-ui/scripts/pfui.py serve designs/nanorss -
 - **1024–1199px**：三栏收窄，文章工具栏只留图标。
 - **768–1023px**：
   - 侧栏折叠为抽屉，由列表左上角的菜单按钮打开。
-  - 设置导航变为顶部横向标签。
+  - 设置保留左侧导航（第七版起不再变为顶部横向标签）。
 - **≤767px**：一次只显示一栏。
   - 文章页：顶部为「返回列表」和专注按钮，底部固定操作栏（图标加文字：上一篇、标为已读、加星标、原文、下一篇）。
   - 对话框变为底部弹出层，命令面板贴顶。
+  - 设置为两级：设置索引列表 → 分区页面（顶部返回栏），层级之间方向性滑动（见第七版）。
 
 ## 相对现状的改动
 
@@ -291,6 +327,28 @@ python .agents/skills/prototype-first-ui/scripts/pfui.py serve designs/nanorss -
 
 ## 已运行的检查
 
+### 第七版实际运行的检查
+
+- `node --check designs/nanorss/app.js`：通过。
+- `pfui.py check designs/nanorss`：0 错误；lint 警告仍是 `.btn .icon` 触控目标误报和 z-index 档位，其余为内容清单的软提示。
+- 词条覆盖：脚本从 `app.js` 提取全部 `tr()` / `trc()` 原文和译文表（353 条），与 `i18n.js` 对照：缺失 0、多余 0。
+- `content_audit.py check`：通过，805 条已分类字符串（37 个状态在 1440×900、中文界面下从渲染后的 DOM 采集）。
+- **溢出与原生控件审计**：1440 / 900 / 390 下 37 个状态，无横向溢出、无可见原生控件、无 `title` 属性、表单都是 POST。
+- **功能脚本**（ego-browser，真实点击和键盘）：
+  - 「通用」页中英文、1440 与 390 宽度：所有取值控件宽度唯一（1440 下 224px、右边缘同为 1159px；390 下 332px）。
+  - 英文界面逐一打开 12 个主要状态，界面文字里没有残留中文（剩下的只有合成数据里的作者名和公开页简介）。
+  - 手机设置：索引页显示列表和 8 个箭头、没有当前项；点「通用」进入分区，返回栏吸顶、焦点在标题「通用」、页面标题「通用 · 设置 · NanoRSS」；点「‹ 设置」回到索引，焦点回到「通用」那一行；进入「代理」后调用 `history.back()` 回到索引，焦点回到「代理」。
+  - 900px 设置保留 224px 左侧导航。
+  - 列表面板滚动条：静止时 `transparent`，指针移入后为 `--line-strong`。
+  - 分段控件指示块存在，宽度等于选中项（50px），过渡为 `inset 0.2s`。
+  - 文件夹折叠：同一个节点高度 98px → 60ms 时 39px → 0，之后 `visibility: hidden`。
+  - 「+ 创建」：按钮 32px 高，图标中心和文字中心都在 16px。
+  - 三张表的行内操作只有 `iconbtn` 一种，尺寸统一 28×28。
+  - 删除代理：确认打开时触发按钮为危险色；按 Esc 后 40ms 时浮层透明度约 0.09、已退出 `:popover-open`，500ms 后已从 DOM 移除。
+  - 添加订阅对话框：打开时遮罩为 `--scrim`；Esc 后 60ms 透明度约 0.27，600ms 后已移除。
+  - 以上过程页面没有脚本错误。
+- **截图目视复查**：1440 的通用（中 / 英）、文件夹、代理（英）、阅读器（英）、订阅；900 的通用；390 的设置索引（中 / 英）、通用分区。英文阅读器侧栏的「Search or jump to」会折成两行，已改为「Search」并给按钮文字加单行省略。
+
 ### 第六版实际运行的检查
 
 - `node --check`（`app.js`、`fixtures.js`）：通过。
@@ -329,6 +387,7 @@ python .agents/skills/prototype-first-ui/scripts/pfui.py serve designs/nanorss -
 
 ## 未验证
 
+- 第七版：视图过渡的滑动、按下缩放、弹簧开关只在 Chrome 系（ego-browser）里看过；Firefox、Safari 的退场回退路径没有实机验证。暗色主题和英文公开页没有截图。
 - 第六版只截了上面列出的状态；其余状态（尤其暗色主题、公开页面去掉来源栏后的窄屏）没有逐一目视复查。
 - 读屏软件（NVDA/VoiceOver）的实际朗读。
 - 暗色主题：本版没有截图，按 token 推算。
@@ -347,6 +406,8 @@ python .agents/skills/prototype-first-ui/scripts/pfui.py serve designs/nanorss -
 - 列表行快捷操作；
 - 添加订阅改为对话框；
 - 暂停原因的本地化映射；
-- 文章页结尾显示相邻文章标题。
+- 文章页结尾显示相邻文章标题；
+- 中英文界面：生产端用同样的小型 `tr()`，词条放在 `web/src/i18n/{zh-CN,en}.json`（以中文原文或稳定 key 为键，实施时再定），按需加载英文词条，不引入 i18n 库；服务端公开页按 `Accept-Language` 选择框架语言。
+- 手机端设置的两级结构与方向性过渡、交互动效（同样只用 CSS 与少量脚本，不引入动画库）。
 
 公开页面需要同步修改服务端模板（`src/public/`）的样式；设置里的「公开集合」列表和编辑页改为单个「公开页面」（接口沿用 `/api/collections`，见第五版）。
