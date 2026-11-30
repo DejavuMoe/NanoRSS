@@ -6,6 +6,8 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-01
+
 ### English
 
 **Performance**
@@ -116,5 +118,6 @@ First public release. / 首个正式版本。
 - amd64 / arm64 静态 musl 二进制，GHCR 上的 distroless 镜像附带 SBOM 和 provenance；Release 附带二进制和 SHA-256 校验和。
 - CI 预算：镜像 ≤ 12 MiB（gzip）、空闲内存 ≤ 25 MiB、冷启动 ≤ 300 ms、前端 ≤ 85 KiB（gzip）、500 订阅 / 50 万条目下时间线 p95 < 50 ms。
 
-[Unreleased]: https://github.com/DejavuMoe/NanoRSS/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/DejavuMoe/NanoRSS/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/DejavuMoe/NanoRSS/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/DejavuMoe/NanoRSS/releases/tag/v0.1.0
