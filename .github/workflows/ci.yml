@@ -75,11 +75,12 @@ jobs:
           install_args: rust
           cache_key_prefix: mise-rust
       - run: cargo fmt --check
-      - name: Release tag matches Cargo.toml and CHANGELOG
+      - name: Release tag matches Cargo.toml, web/package.json and CHANGELOG
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           v="${GITHUB_REF_NAME#v}"
           grep -qx "version = \"$v\"" Cargo.toml
+          grep -q "^  \"version\": \"$v\"," web/package.json
           grep -q "^## \[$v\]" CHANGELOG.md
 
   clippy:
@@ -127,12 +128,14 @@ jobs:
           cache_key_prefix: mise-rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: release-tests
+          key: ci-tests
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Scale budget - 500 feeds / 500k entries, timeline p95 < 50 ms
         run: |
           set -o pipefail
-          cargo test --release --locked -- --ignored --nocapture scale_ | tee scale.log
+          # The `ci` profile (thin LTO): the timings are SQLite-bound, and fat
+          # LTO of the test binary would double the job's wall clock.
+          cargo test --profile ci --locked -- --ignored --nocapture scale_ | tee scale.log
           { echo '```'; grep -A20 '^seeded' scale.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   deny:

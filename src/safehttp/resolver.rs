@@ -49,7 +49,8 @@ pub(super) struct GuardedResolver {
     lookup: Lookup,
     /// The configured proxy's own host name. reqwest resolves it through
     /// this same resolver; it is exempt so a proxy on localhost or a private
-    /// sidecar keeps working.
+    /// sidecar keeps working. `SafeHttp::get` refuses target URLs on this
+    /// host, so the exemption only ever covers the connection to the proxy.
     exempt_host: Option<Arc<str>>,
 }
 
@@ -88,6 +89,6 @@ impl Resolve for GuardedResolver {
     }
 }
 
-fn normalize(host: &str) -> String {
+pub(super) fn normalize(host: &str) -> String {
     host.trim_start_matches('[').trim_end_matches(']').trim_end_matches('.').to_ascii_lowercase()
 }

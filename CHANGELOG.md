@@ -9,12 +9,24 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 ### English
 
 **Fixed**
-- GitHub repository **Tags** sources could not be subscribed: GitHub's `tags.atom` has an empty `<content>` in every entry, which the parser rejected as "missing text". Empty Atom text elements are now ignored instead.
+- GitHub repository **Tags** sources could not be subscribed: GitHub's `tags.atom` has an empty `<content>` in every entry, which the parser rejected as "missing text". Empty Atom text elements (including empty CDATA) are now ignored instead. Feeds that parse cleanly are left untouched, and the clean-up runs in linear time.
+- Many feeds on one host (for example GitHub) no longer stall fetching for every other host.
+- Feeds whose entries carry no dates are no longer polled every 5 minutes; adaptive polling never drops below 5 minutes.
+- A feed whose fetch crashed is no longer stuck until the next restart.
+
+**Security**
+- A proxy's own host name, which skips the private-address check so a sidecar proxy works, can no longer be used as a feed URL or redirect target through that proxy.
 
 ### 中文
 
 **修复**
-- 无法订阅 GitHub 仓库的 **Tags**：GitHub 的 `tags.atom` 每个条目都带一个空的 `<content>`，解析器会以 “missing text” 拒绝整个文档。现在会忽略空的 Atom 文本元素。
+- 无法订阅 GitHub 仓库的 **Tags**：GitHub 的 `tags.atom` 每个条目都带一个空的 `<content>`，解析器会以 “missing text” 拒绝整个文档。现在会忽略空的 Atom 文本元素（包括空 CDATA）；能正常解析的 feed 不做任何改动，清理过程为线性时间。
+- 同一主机（例如 GitHub）的大量订阅不再拖慢其他主机的抓取。
+- 条目没有日期的订阅不再每 5 分钟抓取一次；自适应间隔不会低于 5 分钟。
+- 抓取过程崩溃的订阅不再卡住直到重启。
+
+**安全**
+- 代理自身的主机名会跳过私网地址检查（以便使用 sidecar 代理），现在不能再经该代理作为订阅地址或重定向目标被抓取。
 
 ## [0.1.0] - 2026-12-01
 

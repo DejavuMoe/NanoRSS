@@ -273,10 +273,12 @@ pub fn fetch_state(conn: &Connection, id: i64) -> anyhow::Result<Option<FetchSta
     Ok(row)
 }
 
-/// Median gap between entries of the last 14 days, if there are at least 3.
+/// Median gap between dated entries of the last 14 days, if there are at
+/// least 3. Undated entries all get the fetch time, which would read as a
+/// zero gap and pin the feed to the fastest interval.
 pub fn observed_gap(conn: &Connection, feed_id: i64, now: i64) -> anyhow::Result<Option<i64>> {
     let mut st =
-        conn.prepare_cached("SELECT sort_at FROM entries WHERE feed_id = ?1 AND sort_at >= ?2 ORDER BY sort_at")?;
+        conn.prepare_cached("SELECT sort_at FROM entries WHERE feed_id = ?1 AND sort_at >= ?2 AND published_at IS NOT NULL ORDER BY sort_at")?;
     let times: Vec<i64> = st.query_map(params![feed_id, now - 14 * 86_400], |r| r.get(0))?.collect::<Result<_, _>>()?;
     if times.len() < 3 {
         return Ok(None);

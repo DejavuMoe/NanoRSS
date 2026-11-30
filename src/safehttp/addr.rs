@@ -131,6 +131,7 @@ pub enum Denied {
     LocalName,
     Address { ip: IpAddr, reason: &'static str },
     NoAddress,
+    ProxyHost,
 }
 
 impl fmt::Display for Denied {
@@ -146,6 +147,7 @@ impl fmt::Display for Denied {
                 write!(f, "address {ip} is not allowed ({reason}; see NANORSS_FETCH_ALLOW_CIDRS)")
             }
             Self::NoAddress => f.write_str("host name resolved to no addresses"),
+            Self::ProxyHost => f.write_str("the proxy's own host cannot be fetched through it"),
         }
     }
 }
