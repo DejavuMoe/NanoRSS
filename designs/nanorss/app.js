@@ -169,12 +169,12 @@
     if (!f.enabled) return { kind: 'paused', text: pausedText(f.paused_reason) };
     if (f.error_count > 0) return { kind: 'error', text: '出错 ' + f.error_count + ' 次：' + (f.last_error || '') };
     if (f.last_success_at == null) return { kind: 'pending', text: '等待首次抓取' };
-    return { kind: 'ok', text: '正常 · ' + relative(f.last_success_at) + '更新' };
+    return { kind: 'ok', text: '正常，' + relative(f.last_success_at) + '更新' };
   }
   function statusHtml(f) {
     var s = feedStatus(f);
-    var map = { paused: ['pause', 'warn'], error: ['alert', 'danger'], pending: ['refresh', ''], ok: ['check-circle', 'ok'] };
-    return '<span class="status status--' + map[s.kind][1] + '">' + icon(map[s.kind][0], 'icon--sm') + '<span>' + esc(s.text) + '</span></span>';
+    var cls = { paused: ' status--warn', error: ' status--danger', pending: '', ok: ' status--ok' }[s.kind];
+    return '<span class="status' + cls + '">' + esc(s.text) + '</span>';
   }
   function proxyLabel(f) {
     if (f.proxy_mode === 'direct') return '直连';
@@ -184,15 +184,27 @@
 
   /* ---------------- shared pieces ---------------- */
 
-  function themeButton() {
-    var t = (win.pfuiParams && win.pfuiParams.get().theme) || 'system';
-    var label = { system: '跟随系统', light: '浅色', dark: '深色' }[t];
-    var ic = { system: 'monitor', light: 'sun', dark: 'moon' }[t];
-    return '<button type="button" class="btn btn--ghost btn--icon btn--sm" data-act="cycle-theme" aria-label="主题：' + label + '" title="主题：' + label + '">' + icon(ic) + '</button>';
-  }
+  function currentTheme() { return (win.pfuiParams && win.pfuiParams.get().theme) || 'system'; }
+  var THEMES = [['light', '浅色'], ['dark', '深色'], ['system', '跟随系统']];
 
+  // The acronym is set in small capitals, as a book sets "RSS" in running text.
   function wordmark(href) {
-    return '<a class="wordmark" href="' + (href || '/unread') + '" data-act="go-view" data-view="unread">' + icon('logo', 'wordmark__mark') + '<span>NanoRSS</span></a>';
+    return '<a class="wordmark" href="' + (href || '/unread') + '" data-act="go-view" data-view="unread" aria-label="NanoRSS">' +
+      '<span aria-hidden="true">Nano</span><span class="wordmark__rss" aria-hidden="true">rss</span></a>';
+  }
+  function act(a, label, extra, cls) {
+    return '<button type="button" class="act' + (cls ? ' ' + cls : '') + '" data-act="' + a + '"' + (extra || '') + '>' + label + '</button>';
+  }
+  function tag(text, kind) { return '<span class="tag' + (kind ? ' tag--' + kind : '') + '">' + esc(text) + '</span>'; }
+  function notice(kind, title, body, role) {
+    return '<div class="notice notice--' + kind + '"' + (role ? ' role="' + role + '"' : '') + '>' +
+      (title ? '<span class="notice__title">' + title + '</span>' : '') + (body ? '<span>' + body + '</span>' : '') + '</div>';
+  }
+  function closeBtn() { return '<button type="button" class="close-btn" data-act="close-dialog" aria-label="关闭">' + icon('x') + '</button>'; }
+  function check(label, checked, opts) {
+    opts = opts || {};
+    return '<label class="check"><input type="checkbox"' + (checked ? ' checked' : '') + (opts.attrs || '') + '>' +
+      '<span class="check__text"><span>' + label + '</span>' + (opts.hint ? '<small>' + opts.hint + '</small>' : '') + '</span></label>';
   }
 
   /* ---------------- reader ---------------- */
@@ -200,16 +212,16 @@
   function sidebar() {
     var s = ui.scope;
     function cur(match) { return match ? ' aria-current="page"' : ''; }
-    function view(v, label, ic, count) {
+    function view(v, label, count) {
       var on = s.feed == null && s.folder == null && s.view === v;
-      return '<li><a class="navitem" href="/' + v + '" data-act="go-view" data-view="' + v + '"' + cur(on) + '>' + icon(ic) +
+      return '<li><a class="navitem" href="/' + v + '" data-act="go-view" data-view="' + v + '"' + cur(on) + '>' +
         '<span class="navitem__name">' + label + '</span><span class="navitem__count">' + badge(count) + '</span></a></li>';
     }
     function feedItem(f) {
       var st = feedStatus(f);
-      var flag = st.kind === 'error' ? '<span class="navitem__flag" title="抓取出错">' + icon('alert', 'icon--sm') + '<span class="sr">抓取出错</span></span>'
-        : st.kind === 'paused' ? '<span class="navitem__flag navitem__flag--paused" title="已暂停">' + icon('pause', 'icon--sm') + '<span class="sr">已暂停</span></span>' : '';
-      return '<li><a class="navitem' + (f.enabled ? '' : ' navitem--muted') + '" href="/feed/' + f.id + '" data-act="go-feed" data-id="' + f.id + '"' + cur(s.feed === f.id) + '>' +
+      var flag = st.kind === 'error' ? '<span class="navitem__flag navitem__flag--error">出错</span>'
+        : st.kind === 'paused' ? '<span class="navitem__flag navitem__flag--paused">已暂停</span>' : '';
+      return '<li><a class="navitem" href="/feed/' + f.id + '" data-act="go-feed" data-id="' + f.id + '"' + cur(s.feed === f.id) + '>' +
         '<span class="navitem__name" dir="auto">' + esc(f.title) + '</span>' + flag + '<span class="navitem__count">' + badge(db.unread[f.id]) + '</span></a></li>';
     }
     var tree = db.folders.map(function (fo) {
@@ -219,15 +231,18 @@
         (open ? '<ul class="navlist navlist--children">' + feedsIn(fo.id).map(feedItem).join('') + '</ul>' : '') + '</li>';
     }).join('') + unfiled().map(feedItem).join('');
     var problems = problemFeeds().length;
+    var t = currentTheme();
     return '<nav class="sidebar" aria-label="订阅">' +
       '<div class="sidebar__top">' + wordmark() +
-      '<button type="button" class="btn btn--block" data-act="open-add">' + icon('plus') + '添加订阅</button></div>' +
-      '<ul class="navlist">' + view('unread', '未读', 'inbox', totalUnread()) + view('all', '全部', 'list', 0) + view('starred', '星标', 'star', db.starred) + '</ul>' +
-      (db.feeds.length ? '<div><div class="navlist__label"><span>订阅</span></div><ul class="navlist">' + tree + '</ul></div>' : '') +
-      '<div class="sidebar__footer"><ul class="navlist">' +
-      (problems ? '<li><a class="navitem navitem--warn" href="/settings/feeds?status=problems" data-act="goto" data-state="settings-feeds-errors">' + icon('alert') + '<span class="navitem__name">' + problems + ' 个订阅异常</span></a></li>' : '') +
-      '<li><div class="sidebar__row"><a class="navitem" href="/settings" data-act="goto" data-state="settings-feeds">' + icon('settings') + '<span class="navitem__name">设置</span></a>' + themeButton() + '</div></li>' +
-      '</ul></div></nav>';
+      '<button type="button" class="btn btn--sm" data-act="open-add">添加订阅</button></div>' +
+      '<div class="navgroup"><ul class="navlist">' + view('unread', '未读', totalUnread()) + view('all', '全部', 0) + view('starred', '星标', db.starred) + '</ul></div>' +
+      (db.feeds.length ? '<div class="navgroup"><div class="navgroup__label">订阅</div><ul class="navlist">' + tree + '</ul></div>' : '') +
+      '<div class="sidebar__footer">' +
+      (problems ? '<a class="sidebar__problems" href="/settings/feeds?status=problems" data-act="goto" data-state="settings-feeds-errors">' + problems + ' 个订阅异常</a>' : '') +
+      '<a href="/settings" data-act="goto" data-state="settings-feeds">设置</a>' +
+      '<div class="themes" role="radiogroup" aria-label="主题">' + THEMES.map(function (o) {
+        return '<button type="button" class="tabs__item" role="radio" aria-checked="' + (t === o[0]) + '" data-act="set-theme" data-v="' + o[0] + '">' + o[1] + '</button>';
+      }).join('') + '</div></div></nav>';
   }
 
   function listHeader() {
@@ -235,27 +250,24 @@
     var title = scopeTitle(s);
     var count = scopeUnread(s);
     var html = '<header class="listbar"><div class="listbar__row">' +
-      '<button type="button" class="btn btn--ghost btn--icon menu-btn" data-act="open-nav" aria-label="打开导航">' + icon('menu') + '</button>' +
+      '<button type="button" class="btn btn--icon menu-btn" data-act="open-nav" aria-label="打开导航">' + icon('menu') + '</button>' +
       '<div class="listbar__title"><h1 dir="auto">' + esc(title) + '</h1>' + (s.view !== 'starred' && count ? '<span class="listbar__count">' + num(count) + ' 篇未读</span>' : '') + '</div>' +
-      '<button type="button" class="btn btn--ghost btn--icon' + (ui.busy.reload ? ' is-busy' : '') + '" data-act="reload" aria-label="刷新列表" title="刷新列表 (r)">' + icon('refresh') + '</button>' +
-      (s.view !== 'starred' ? '<button type="button" class="btn btn--sm" data-act="mark-all" aria-label="全部已读" title="全部标为已读 (Shift+A)"' + (count ? '' : ' disabled') + '>' + icon('check-all', 'icon--sm') + '<span class="desk-label" aria-hidden="true">全部已读</span></button>' : '') +
-      '</div>';
-    if (s.view !== 'starred') {
-      html += '<div class="listbar__row"><div class="segmented" role="group" aria-label="显示">' +
-        ['unread', 'all'].map(function (v) {
-          return '<button type="button" class="segmented__item" data-act="set-view" data-view="' + v + '" aria-pressed="' + (s.view === v) + '">' + (v === 'unread' ? '未读' : '全部') + '</button>';
-        }).join('') + '</div></div>';
-    }
+      '<div class="listbar__tools">' + act('reload', '刷新', ' title="刷新列表 (r)"', ui.busy.reload ? 'is-busy' : '') +
+      (s.view !== 'starred' ? act('mark-all', '全部已读', ' title="全部标为已读 (Shift+A)"' + (count ? '' : ' disabled')) : '') + '</div></div>';
+    html += '<div class="listbar__tabs"' + (s.view !== 'starred' ? ' role="group" aria-label="显示"' : '') + '>' + (s.view !== 'starred' ? ['unread', 'all'].map(function (v) {
+      return '<button type="button" class="tabs__item" data-act="set-view" data-view="' + v + '" aria-pressed="' + (s.view === v) + '">' + (v === 'unread' ? '未读' : '全部') + '</button>';
+    }).join('') : '') + '</div>';
     if (s.feed != null) {
       var f = feedById(s.feed);
-      html += '<div class="feedstatus">' + statusHtml(f) + (f.enabled ? '<span>下次 ' + esc(relative(f.next_fetch_at)) + '</span>' : '') + '<span class="feedstatus__actions">' +
-        (f.enabled ? '<button type="button" class="btn btn--sm' + (ui.busy.feed ? ' is-busy' : '') + '" data-act="refresh-feed" data-id="' + f.id + '">' + icon('refresh', 'icon--sm') + '立即刷新</button>'
-          : '<button type="button" class="btn btn--sm btn--primary" data-act="resume-feed" data-id="' + f.id + '">恢复抓取</button>') +
-        '<button type="button" class="btn btn--sm" data-act="goto" data-state="settings-feed-edit">编辑订阅</button></span></div>';
+      html += '<div class="feedstatus"><div class="feedstatus__line">' + statusHtml(f) + (f.enabled ? '<span>下次 ' + esc(relative(f.next_fetch_at)) + '</span>' : '') + '</div>' +
+        '<div class="feedstatus__actions">' +
+        (f.enabled ? act('refresh-feed', ui.busy.feed ? '刷新中' : '立即刷新', ' data-id="' + f.id + '"', 'act--strong' + (ui.busy.feed ? ' is-busy' : ''))
+          : act('resume-feed', '恢复抓取', ' data-id="' + f.id + '"', 'act--strong')) +
+        act('goto', '编辑订阅', ' data-state="settings-feed-edit"') + '</div></div>';
     }
     if (ui.confirm) {
-      html += '<div class="confirmbar" role="alertdialog" aria-labelledby="confirm-text"><span class="confirmbar__text" id="confirm-text">将「' + esc(title) + '」中的 ' + num(count) + ' 篇未读文章标为已读？</span>' +
-        '<button type="button" class="btn btn--sm btn--primary" data-act="mark-all-confirm">全部标为已读</button><button type="button" class="btn btn--sm" data-act="mark-all-cancel">取消</button></div>';
+      html += '<div class="confirmbar" role="alertdialog" aria-labelledby="confirm-text"><span id="confirm-text">将「' + esc(title) + '」中的 ' + num(count) + ' 篇未读文章标为已读？</span>' +
+        '<div class="confirmbar__actions"><button type="button" class="btn btn--sm btn--primary" data-act="mark-all-confirm">全部标为已读</button><button type="button" class="btn btn--sm" data-act="mark-all-cancel">取消</button></div></div>';
     }
     return html + '</header>';
   }
@@ -265,39 +277,36 @@
     var sel = ui.entry === e.id || ui.selected === e.id;
     return '<li class="entry' + (e.read ? ' is-read' : '') + (sel ? ' is-selected' : '') + '" id="entry-' + e.id + '">' +
       '<a class="entry__link" href="?entry=' + e.id + '" data-act="open-entry" data-id="' + e.id + '"' + (ui.entry === e.id ? ' aria-current="true"' : '') + '>' +
-      '<span class="entry__dot">' + (e.read ? '' : '<span class="sr">未读</span>') + '</span>' +
-      '<span class="entry__meta"><span class="entry__feed" dir="auto">' + esc(f.title) + '</span>' +
-      (e.starred ? '<span class="entry__star">' + icon('star', 'icon--sm icon--fill') + '<span class="sr">已加星标</span></span>' : '') +
-      '<time class="entry__time" datetime="' + new Date(e.sort_at * 1000).toISOString() + '">' + esc(listTime(e.sort_at)) + '</time></span>' +
-      '<span class="entry__title" dir="auto">' + (e.title ? esc(e.title) : '<span class="entry__untitled">（无标题）</span>') + '</span>' +
+      '<span class="entry__title" dir="auto">' + (e.read ? '' : '<span class="sr">未读：</span>') + (e.title ? esc(e.title) : '<span class="entry__untitled">（无标题）</span>') + '</span>' +
       (e.summary_text ? '<span class="entry__summary" dir="auto">' + esc(e.summary_text) + '</span>' : '') +
+      '<span class="entry__meta"><span class="entry__feed" dir="auto">' + esc(f.title) + '</span><span class="entry__leader" aria-hidden="true"></span>' +
+      '<time class="entry__time" datetime="' + new Date(e.sort_at * 1000).toISOString() + '">' + esc(listTime(e.sort_at)) + '</time></span>' +
+      (e.starred ? '<span class="entry__ribbon"><span class="sr">已加星标</span></span>' : '') +
       '</a></li>';
   }
 
   function listBody() {
     if (ui.data === 'loading') {
       var sk = '';
-      for (var i = 0; i < 7; i++) {
-        sk += '<li class="entry"><div class="entry__link" aria-hidden="true"><span></span><span class="skeleton" style="width:40%;height:0.75rem"></span><span class="skeleton" style="width:' + (92 - i * 5) + '%;height:1rem;margin-top:4px"></span><span class="skeleton" style="width:70%;height:0.8rem;margin-top:4px"></span></div></li>';
+      for (var i = 0; i < 6; i++) {
+        sk += '<div><span class="skeleton" style="width:' + (88 - i * 6) + '%;height:1rem"></span><span class="skeleton" style="width:96%"></span><span class="skeleton" style="width:62%"></span></div>';
       }
-      return '<p class="sr" role="status">加载中…</p><ul class="entries" aria-busy="true">' + sk + '</ul>';
+      return '<p class="sr" role="status">加载中…</p><div class="skeletons" aria-hidden="true">' + sk + '</div>';
     }
     if (ui.data === 'error') {
-      return '<div style="padding:var(--s4)"><div class="notice notice--danger" role="alert">' + icon('wifi-off') +
-        '<div class="notice__body"><span class="notice__title">无法加载文章列表</span><span>网络连接失败，请检查网络后重试。</span>' +
-        '<div class="notice__actions"><button type="button" class="btn btn--sm" data-act="retry">重试</button></div></div></div></div>';
+      return '<div class="listerror">' + notice('danger', '无法加载文章列表', '网络连接失败，请检查网络后重试。<span class="notice__actions">' + act('retry', '重试', '', 'act--strong') + '</span>', 'alert') + '</div>';
     }
     if (ui.data === 'first-run') {
-      return '<div class="empty"><div class="empty__icon">' + icon('rss') + '</div><h2 class="empty__title">还没有订阅</h2>' +
+      return '<div class="empty"><h2 class="empty__title">还没有订阅</h2>' +
         '<p class="empty__body">添加 Feed 地址、网站首页或 GitHub 仓库，也可以从其他阅读器导入 OPML。</p>' +
-        '<div class="empty__actions"><button type="button" class="btn btn--primary" data-act="open-add">' + icon('plus') + '添加订阅</button>' +
-        '<button type="button" class="btn" data-act="goto" data-state="settings-opml">' + icon('upload') + '导入 OPML</button></div></div>';
+        '<div class="empty__actions"><button type="button" class="btn btn--primary" data-act="open-add">添加订阅</button>' +
+        '<button type="button" class="btn" data-act="goto" data-state="settings-opml">导入 OPML</button></div></div>';
     }
     var ids = ui.list;
     if (!ids.length) {
       var unreadView = ui.scope.view === 'unread';
-      return '<div class="empty"><div class="empty__icon">' + icon(unreadView ? 'check-all' : 'inbox') + '</div><h2 class="empty__title">' + (unreadView ? '没有未读文章' : '没有文章') + '</h2>' +
-        (unreadView ? '<div class="empty__actions"><button type="button" class="btn" data-act="set-view" data-view="all">查看全部文章</button></div>' : '') + '</div>';
+      return '<div class="empty"><h2 class="empty__title">' + (unreadView ? '没有未读文章' : '没有文章') + '</h2>' +
+        (unreadView ? '<div class="empty__actions">' + act('set-view', '查看全部文章', ' data-view="all"', 'act--strong') + '</div>' : '') + '</div>';
     }
     var html = '<ol class="entries" aria-label="文章">', last = '';
     ids.forEach(function (id) {
@@ -306,51 +315,63 @@
       if (d !== last) { html += '<li class="daygroup" aria-hidden="true">' + esc(d) + '</li>'; last = d; }
       html += entryRow(e);
     });
-    html += '</ol><div class="listend">' + (ui.scope.feed == null ? '<button type="button" class="btn btn--sm" data-act="more">加载更多</button>' : '<p>没有更早的文章</p>') + '</div>';
+    html += '</ol><div class="listend">' + (ui.scope.feed == null ? act('more', '加载更多') : '<p>没有更早的文章</p>') + '</div>';
     return html;
   }
 
+  // Nothing open: the pane is a title page for the current scope.
+  function titlePage() {
+    if (ui.data === 'first-run') return '<div class="titlepage" aria-hidden="true"><p class="titlepage__title">Nano<span class="wordmark__rss">rss</span></p><span class="titlepage__rule"></span></div>';
+    if (ui.data === 'loading' || ui.data === 'error') return '<div class="titlepage" aria-hidden="true"></div>';
+    var count = scopeUnread(ui.scope);
+    return '<div class="titlepage"><p class="titlepage__title" dir="auto" aria-hidden="true">' + esc(scopeTitle(ui.scope)) + '</p>' +
+      (ui.scope.view !== 'starred' && count ? '<p class="titlepage__sub" aria-hidden="true">' + num(count) + ' 篇未读</p>' : '') +
+      '<span class="titlepage__rule"></span>' +
+      '<p class="titlepage__hint">' + (db.settings.keyboard_shortcuts ? '按 <kbd>j</kbd> 打开下一篇，按 <kbd>?</kbd> 查看全部快捷键' : '选择一篇文章开始阅读') + '</p></div>';
+  }
+
   function articlePane() {
-    if (ui.data === 'first-run' || ui.data === 'loading' || ui.data === 'error') return '<div class="article-placeholder"></div>';
     var e = ui.entry && entryById(ui.entry);
-    if (!e) {
-      return '<div class="article-placeholder"><div class="empty"><div class="empty__icon">' + icon('list') + '</div><p class="empty__body">选择一篇文章开始阅读</p>' +
-        (db.settings.keyboard_shortcuts ? '<p class="empty__body">按 <kbd>j</kbd> 打开下一篇，按 <kbd>?</kbd> 查看全部快捷键</p>' : '') + '</div></div>';
-    }
+    if (!e || ui.data) return titlePage();
     var f = feedById(e.feed_id) || {};
     var d = db.detail[e.id] || {};
     var idx = ui.list.indexOf(e.id);
-    var prev = idx > 0, next = idx >= 0 && idx < ui.list.length - 1;
+    var prevE = idx > 0 ? entryById(ui.list[idx - 1]) : null;
+    var nextE = idx >= 0 && idx < ui.list.length - 1 ? entryById(ui.list[idx + 1]) : null;
     var content = d.content_html ? d.content_html : e.summary_text ? '<p>' + esc(e.summary_text) + '</p>' : '<p class="muted">（没有正文）</p>';
-    var folder = f.folder_id != null ? folderById(f.folder_id) : null;
-    var readBtn = '<button type="button" class="btn btn--sm" data-act="toggle-read" title="切换已读 (m)">' + icon(e.read ? 'dot' : 'check', 'icon--sm') + (e.read ? '标为未读' : '标为已读') + '</button>';
-    var starBtn = '<button type="button" class="btn btn--sm" data-act="toggle-star" aria-pressed="' + e.starred + '" title="切换星标 (s)">' + icon('star', 'icon--sm' + (e.starred ? ' icon--fill' : '')) + (e.starred ? '已加星标' : '星标') + '</button>';
-    return '<header class="articlebar">' +
-      '<button type="button" class="btn btn--ghost btn--sm back-btn" data-act="close-entry">' + icon('chevron-left') + '返回列表</button>' +
-      '<span class="desk-only"><button type="button" class="btn btn--ghost btn--icon btn--sm" data-act="prev" aria-label="上一篇" title="上一篇 (k)"' + (prev ? '' : ' disabled') + '>' + icon('chevron-up') + '</button>' +
-      '<button type="button" class="btn btn--ghost btn--icon btn--sm" data-act="next" aria-label="下一篇" title="下一篇 (j)"' + (next ? '' : ' disabled') + '>' + icon('chevron-down') + '</button></span>' +
-      '<span class="articlebar__spacer"></span>' +
-      '<span class="desk-only">' + readBtn + ' ' + starBtn + '</span>' +
-      (e.url ? '<a class="btn btn--sm" href="' + esc(e.url) + '" target="_blank" rel="noopener noreferrer" title="打开原文 (v)">原文' + icon('external', 'icon--sm') + '</a>' : '') +
-      '</header>' +
-      '<div class="article"><p class="article__eyebrow"><a href="/feed/' + f.id + '" data-act="go-feed" data-id="' + f.id + '" dir="auto">' + esc(f.title) + '</a>' + (folder ? '<span>' + esc(folder.name) + '</span>' : '') + '</p>' +
-      '<h1 class="article__title" dir="auto">' + (e.url ? '<a href="' + esc(e.url) + '" target="_blank" rel="noopener noreferrer">' : '') + (e.title ? esc(e.title) : '（无标题）') + (e.url ? '</a>' : '') + '</h1>' +
-      '<p class="article__byline">' + (e.author ? '<span>' + esc(e.author) + '</span>' : '') + '<time datetime="' + new Date((e.published_at || e.sort_at) * 1000).toISOString() + '">' + esc(dateTime(e.published_at || e.sort_at)) + '</time>' + (e.url ? '<span>' + esc(hostname(e.url)) + '</span>' : '') + '</p>' +
+    var readLabel = e.read ? '标为未读' : '标为已读';
+    var starLabel = e.starred ? '已加星标' : '加星标';
+    var original = e.url ? '<a class="act" href="' + esc(e.url) + '" target="_blank" rel="noopener noreferrer" title="打开原文 (v)">原文' + icon('external', 'icon--sm') + '</a>' : '';
+    function foot(dir, label, n) {
+      return '<button type="button" class="pagefoot__link' + (dir === 'next' ? ' pagefoot__link--next' : '') + '" data-act="' + dir + '"' + (n ? '' : ' disabled') + '>' +
+        '<span>' + label + '</span><span dir="auto">' + (n ? esc(n.title || '（无标题）') : '') + '</span></button>';
+    }
+    return '<header class="runhead">' +
+      '<button type="button" class="act back-btn" data-act="close-entry">' + icon('chevron-left', 'icon--sm') + '返回列表</button>' +
+      '<a class="runhead__title" href="/feed/' + f.id + '" data-act="go-feed" data-id="' + f.id + '" dir="auto">' + esc(f.title) + '</a>' +
+      '<div class="runhead__acts">' + act('toggle-read', readLabel, ' title="切换已读 (m)"', 'desk-only') +
+      act('toggle-star', starLabel, ' aria-pressed="' + e.starred + '" title="切换星标 (s)"', 'desk-only') + original + '</div></header>' +
+      '<div class="page">' +
+      (e.starred ? '<button type="button" class="ribbon" data-act="toggle-star" aria-label="取消星标" title="取消星标 (s)"></button>' : '') +
+      '<header class="chapter">' +
+      '<h1 class="chapter__title" dir="auto">' + (e.url ? '<a href="' + esc(e.url) + '" target="_blank" rel="noopener noreferrer">' : '') + (e.title ? esc(e.title) : '（无标题）') + (e.url ? '</a>' : '') + '</h1>' +
+      '<p class="chapter__byline">' + (e.author ? '<span dir="auto">' + esc(e.author) + '</span>' : '') + '<time datetime="' + new Date((e.published_at || e.sort_at) * 1000).toISOString() + '">' + esc(dateTime(e.published_at || e.sort_at)) + '</time>' + (e.url ? '<span>' + esc(hostname(e.url)) + '</span>' : '') + '</p>' +
+      '<div class="chapter__rule"></div></header>' +
       '<div class="prose" dir="auto">' + content + '</div>' +
       (e.enclosures && e.enclosures.length ? '<section class="enclosures"><h2>附件</h2>' + e.enclosures.map(function (x) {
-        return '<a class="enclosure" href="' + esc(x.url) + '" target="_blank" rel="noopener noreferrer">' + icon('paperclip') + '<span class="enclosure__name">' + esc((x.type || '附件') + ' · ' + hostname(x.url)) + '</span>' + (x.length ? '<span class="muted">' + bytes(x.length) + '</span>' : '') + '</a>';
+        return '<a class="enclosure" href="' + esc(x.url) + '" target="_blank" rel="noopener noreferrer"><span class="enclosure__name">' + esc(x.type || '附件') + '</span><span class="muted">' + esc(hostname(x.url)) + '</span>' + (x.length ? '<span class="muted">' + bytes(x.length) + '</span>' : '') + '</a>';
       }).join('') + '</section>' : '') +
-      '<nav class="article-end" aria-label="文章导航"><button type="button" class="btn" data-act="prev"' + (prev ? '' : ' disabled') + '>' + icon('chevron-up', 'icon--sm') + '上一篇</button>' +
-      '<button type="button" class="btn" data-act="next"' + (next ? '' : ' disabled') + '>下一篇' + icon('chevron-down', 'icon--sm') + '</button></nav></div>' +
+      '<nav class="pagefoot" aria-label="文章导航">' + foot('prev', '上一篇', prevE) +
+      '<span class="folio">' + (idx + 1) + ' / ' + ui.list.length + '</span>' + foot('next', '下一篇', nextE) + '</nav></div>' +
       '<nav class="mobile-actions" aria-label="文章操作">' +
-      '<button type="button" class="btn" data-act="prev"' + (prev ? '' : ' disabled') + '>' + icon('chevron-up') + '上一篇</button>' +
-      '<button type="button" class="btn" data-act="next"' + (next ? '' : ' disabled') + '>' + icon('chevron-down') + '下一篇</button>' +
-      '<button type="button" class="btn" data-act="toggle-read">' + icon(e.read ? 'dot' : 'check') + (e.read ? '标为未读' : '标为已读') + '</button>' +
-      '<button type="button" class="btn" data-act="toggle-star" aria-pressed="' + e.starred + '">' + icon('star', e.starred ? 'icon--fill' : '') + (e.starred ? '已加星标' : '星标') + '</button></nav>';
+      act('prev', '上一篇', prevE ? '' : ' disabled') + act('toggle-read', readLabel) +
+      act('toggle-star', starLabel, ' aria-pressed="' + e.starred + '"') +
+      (e.url ? '<a class="act" href="' + esc(e.url) + '" target="_blank" rel="noopener noreferrer">原文</a>' : '<span></span>') +
+      act('next', '下一篇', nextE ? '' : ' disabled') + '</nav>';
   }
 
   function reader() {
-    return '<div class="reader' + (ui.entry ? ' has-entry' : '') + (ui.navOpen ? ' nav-open' : '') + '">' +
+    return '<div class="reader' + (ui.entry && !ui.data ? ' has-entry' : '') + (ui.navOpen ? ' nav-open' : '') + '">' +
       '<div class="pane pane--nav">' + sidebar() + '</div>' +
       '<button type="button" class="scrim" data-act="close-nav" aria-label="关闭导航" tabindex="-1"></button>' +
       '<section class="pane pane--list" aria-label="文章列表">' + listHeader() + listBody() + '</section>' +
@@ -371,6 +392,14 @@
       '<option value="direct"' + (mode === 'direct' ? ' selected' : '') + '>直连</option>' +
       db.proxies.map(function (p) { return '<option value="p' + p.id + '"' + (mode === 'proxy' && proxyId === p.id ? ' selected' : '') + '>代理 ' + esc(p.name) + '</option>'; }).join('') + '</select></label>';
   }
+  function sheet(id, title, body, foot) {
+    return '<div class="overlay" data-act="overlay"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="' + id + '">' +
+      '<div class="dialog__head"><h2 id="' + id + '">' + title + '</h2>' + closeBtn() + '</div>' +
+      '<div class="dialog__body">' + body + '</div><div class="dialog__foot">' + foot + '</div></div></div>';
+  }
+  function primary(a, label, busyLabel, disabled) {
+    return '<button type="button" class="btn btn--primary' + (ui.busy.add ? ' is-busy' : '') + '" data-act="' + a + '"' + (ui.busy.add || disabled ? ' disabled' : '') + '>' + (ui.busy.add ? busyLabel : label) + '</button>';
+  }
 
   function addDialog() {
     var a = ui.add;
@@ -380,39 +409,37 @@
       '<span class="field__hint">Feed 地址、网站首页，或 <code>owner/repo</code></span></label>';
     var foot;
     if (gh && a.step !== 'found') {
-      body += '<p class="detected">' + icon('branch', 'icon--sm') + '<span>GitHub 仓库 <strong>' + esc(gh[1] + '/' + gh[2]) + '</strong></span></p>' +
-        '<fieldset><legend>子源</legend><div class="checks-inline">' +
-        '<label class="check"><input type="checkbox" checked> Releases</label><label class="check"><input type="checkbox"> Commits</label><label class="check"><input type="checkbox"> Tags</label></div></fieldset>' +
+      body += '<p class="detected">GitHub 仓库 <strong>' + esc(gh[1] + '/' + gh[2]) + '</strong></p>' +
+        '<fieldset><legend class="legend">子源</legend><div class="checks-inline">' + check('Releases', true) + check('Commits', false) + check('Tags', false) + '</div></fieldset>' +
         '<div class="grid2">' + folderSelect('add-folder') + networkSelect('add-net', 'inherit') + '</div>';
-      foot = '<button type="button" class="btn" data-act="close-dialog">取消</button><button type="button" class="btn btn--primary' + (ui.busy.add ? ' is-busy' : '') + '" data-act="add-subscribe-github"' + (ui.busy.add ? ' disabled' : '') + '>' + (ui.busy.add ? '订阅中…' : '订阅') + '</button>';
+      foot = '<button type="button" class="btn" data-act="close-dialog">取消</button>' + primary('add-subscribe-github', '订阅', '订阅中…');
     } else if (a.step === 'found') {
-      body += '<fieldset><legend>找到 ' + db.candidates.length + ' 个订阅源</legend><div class="choices">' + db.candidates.map(function (c) {
+      body += '<fieldset><legend class="legend">找到 ' + db.candidates.length + ' 个订阅源</legend><div class="choices">' + db.candidates.map(function (c) {
         return '<label class="choice"><input type="radio" name="candidate" value="' + esc(c.url) + '"' + (a.chosen === c.url ? ' checked' : '') + '><span class="choice__text"><span>' + esc(c.title || c.url) + '</span><small>' + esc(c.url) + '</small></span></label>';
       }).join('') + '</div></fieldset><div class="grid2">' + folderSelect('add-folder') + networkSelect('add-net', 'inherit') + '</div>';
-      foot = '<button type="button" class="btn" data-act="add-back">返回</button><button type="button" class="btn btn--primary' + (ui.busy.add ? ' is-busy' : '') + '" data-act="add-subscribe"' + (ui.busy.add ? ' disabled' : '') + '>' + (ui.busy.add ? '订阅中…' : '订阅') + '</button>';
+      foot = '<button type="button" class="btn" data-act="add-back">返回</button>' + primary('add-subscribe', '订阅', '订阅中…');
     } else {
       if (a.step === 'failed') {
-        body += '<div class="notice notice--danger" role="alert" id="add-err">' + icon('x-circle') + '<div class="notice__body"><span class="notice__title">无法订阅这个地址</span><span class="mono">HTTP 404 Not Found</span></div></div>';
+        body += '<div class="notice notice--danger" role="alert" id="add-err"><span class="notice__title">无法订阅这个地址</span><span class="mono">HTTP 404 Not Found</span></div>';
       }
-      body += '<details><summary class="field__label" style="cursor:pointer">网络</summary><div style="margin-top:var(--s2)">' + networkSelect('add-net', 'inherit') + '</div></details>';
-      foot = '<button type="button" class="btn" data-act="close-dialog">取消</button><button type="button" class="btn btn--primary' + (ui.busy.add ? ' is-busy' : '') + '" data-act="add-find"' + (ui.busy.add || !a.value.trim() ? ' disabled' : '') + '>' + (ui.busy.add ? '查找中…' : '查找订阅源') + '</button>';
+      body += '<details class="disclose"><summary>网络</summary><div>' + networkSelect('add-net', 'inherit') + '</div></details>';
+      foot = '<button type="button" class="btn" data-act="close-dialog">取消</button>' + primary('add-find', '查找订阅源', '查找中…', !a.value.trim());
     }
-    return '<div class="overlay" data-act="overlay"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="add-title">' +
-      '<div class="dialog__head"><h2 id="add-title">添加订阅</h2><button type="button" class="btn btn--ghost btn--icon btn--sm" data-act="close-dialog" aria-label="关闭">' + icon('x') + '</button></div>' +
-      '<div class="dialog__body">' + body + '</div><div class="dialog__foot">' + foot + '</div></div></div>';
+    return sheet('add-title', '添加订阅', body, foot);
   }
 
   var HELP = [
-    [['j', 'k'], '下一篇 / 上一篇并打开'], [['n', 'p'], '下一篇 / 上一篇（不打开）'], [['o', 'Enter'], '打开选中文章'],
-    [['v'], '在新标签页打开原文'], [['m'], '切换已读'], [['s'], '切换星标'], [['Shift', 'A'], '当前范围全部标为已读'],
-    [['r'], '刷新列表'], [['g', 'u'], '转到 未读'], [['g', 'a'], '转到 全部'], [['g', 's'], '转到 星标'], [['?'], '显示快捷键'], [['Esc'], '关闭文章 / 对话框']
+    ['阅读', [[['j', 'k'], '下一篇 / 上一篇并打开'], [['n', 'p'], '下一篇 / 上一篇（不打开）'], [['o', 'Enter'], '打开选中文章'], [['v'], '在新标签页打开原文'], [['Esc'], '关闭文章 / 对话框']]],
+    ['标记', [[['m'], '切换已读'], [['s'], '切换星标'], [['Shift', 'A'], '当前范围全部标为已读'], [['r'], '刷新列表']]],
+    ['转到', [[['g', 'u'], '转到 未读'], [['g', 'a'], '转到 全部'], [['g', 's'], '转到 星标'], [['?'], '显示快捷键']]]
   ];
   function helpDialog() {
-    return '<div class="overlay" data-act="overlay"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="help-title">' +
-      '<div class="dialog__head"><h2 id="help-title">键盘快捷键</h2><button type="button" class="btn btn--ghost btn--icon btn--sm" data-act="close-dialog" aria-label="关闭">' + icon('x') + '</button></div>' +
-      '<div class="dialog__body"><dl class="shortcuts">' + HELP.map(function (h) {
+    var body = HELP.map(function (g) {
+      return '<div><h3 class="shortcuts__group">' + g[0] + '</h3><dl class="shortcuts">' + g[1].map(function (h) {
         return '<dt>' + h[0].map(function (k) { return '<kbd>' + esc(k) + '</kbd>'; }).join('') + '</dt><dd>' + esc(h[1]) + '</dd>';
-      }).join('') + '</dl></div><div class="dialog__foot"><span class="field__hint" style="margin-right:auto;align-self:center">可在 设置 → 通用 中关闭快捷键。</span><button type="button" class="btn" data-act="close-dialog">关闭</button></div></div></div>';
+      }).join('') + '</dl></div>';
+    }).join('');
+    return sheet('help-title', '键盘快捷键', body, '<span class="field__hint">可在「设置」的「通用」中关闭快捷键。</span><button type="button" class="btn" data-act="close-dialog">关闭</button>');
   }
 
   function dialog() {
@@ -424,18 +451,17 @@
   /* ---------------- settings ---------------- */
 
   var SECTIONS = [
-    { group: '内容', items: [['feeds', '订阅', 'rss'], ['folders', '文件夹', 'folder'], ['github', 'GitHub', 'branch'], ['opml', 'OPML', 'upload']] },
-    { group: '分享', items: [['collections', '公开集合', 'share']] },
-    { group: '系统', items: [['proxies', '代理', 'globe'], ['general', '通用', 'settings'], ['account', '账户', 'user']] }
+    { group: '内容', items: [['feeds', '订阅'], ['folders', '文件夹'], ['github', 'GitHub'], ['opml', 'OPML']] },
+    { group: '分享', items: [['collections', '公开集合']] },
+    { group: '系统', items: [['proxies', '代理'], ['general', '通用'], ['account', '账户']] }
   ];
 
   function settings() {
     var nav = '<nav class="settings__nav" aria-label="设置分区">' + wordmark() +
-      '<ul class="navlist"><li class="settings__back"><a class="navitem" href="/unread" data-act="goto" data-state="reader">' + icon('chevron-left') + '<span class="navitem__name">返回阅读</span></a></li></ul>' +
+      '<a class="act settings__back" href="/unread" data-act="goto" data-state="reader">' + icon('chevron-left', 'icon--sm') + '返回阅读</a>' +
       SECTIONS.map(function (g) {
-        return '<div><div class="navlist__label">' + g.group + '</div><ul class="navlist">' + g.items.map(function (it) {
-          var st = 'settings-' + it[0];
-          return '<li><a class="navitem" href="/settings/' + it[0] + '" data-act="goto" data-state="' + st + '"' + (ui.section === it[0] ? ' aria-current="page"' : '') + '>' + icon(it[2]) + '<span class="navitem__name">' + it[1] + '</span></a></li>';
+        return '<div class="navgroup"><div class="navgroup__label">' + g.group + '</div><ul class="navlist">' + g.items.map(function (it) {
+          return '<li><a class="navitem" href="/settings/' + it[0] + '" data-act="goto" data-state="settings-' + it[0] + '"' + (ui.section === it[0] ? ' aria-current="page"' : '') + '><span class="navitem__name">' + it[1] + '</span></a></li>';
         }).join('') + '</ul></div>';
       }).join('') + '</nav>';
     var page = { feeds: pageFeeds, folders: pageFolders, github: pageGithub, collections: pageCollections, proxies: pageProxies, opml: pageOpml, general: pageGeneral, account: pageAccount }[ui.section]();
@@ -445,6 +471,14 @@
   function pagehead(title, desc, actions) {
     return '<header class="pagehead"><div class="pagehead__text"><h1>' + title + '</h1>' + (desc ? '<p>' + desc + '</p>' : '') + '</div>' + (actions ? '<div class="pagehead__actions">' + actions + '</div>' : '') + '</header>';
   }
+  function section(title, inner, extra) {
+    return '<section class="section' + (extra || '') + '"><div class="section__head"><h2>' + title + '</h2></div>' + inner + '</section>';
+  }
+  function confirmable(key, askLabel, confirmLabel, confirmAct, attrs) {
+    return ui.confirmKey === key
+      ? '<button type="button" class="btn btn--sm btn--danger-solid" data-act="' + confirmAct + '"' + (attrs || '') + '>' + confirmLabel + '</button>' + act('ask', '取消', ' data-key=""')
+      : act('ask', askLabel, ' data-key="' + key + '"', 'act--danger');
+  }
 
   function pageFeeds() {
     var problems = problemFeeds();
@@ -453,36 +487,36 @@
     var groups = db.folders.map(function (fo) { return { name: fo.name, feeds: list.filter(function (f) { return f.folder_id === fo.id; }) }; })
       .concat([{ name: '未分类', feeds: list.filter(function (f) { return f.folder_id == null; }) }]).filter(function (g) { return g.feeds.length; });
     var rows = groups.map(function (g) {
-      return '<li class="table__group"><span>' + esc(g.name) + '</span><span class="muted">' + g.feeds.length + '</span></li>' + g.feeds.map(feedRow).join('');
+      return '<li class="table__group"><span>' + esc(g.name) + '</span><span class="count">' + g.feeds.length + '</span></li>' + g.feeds.map(feedRow).join('');
     }).join('');
-    return pagehead('订阅', db.feeds.length + ' 个订阅 · ' + num(totalUnread()) + ' 篇未读',
-      '<button type="button" class="btn" data-act="refresh-all">' + icon('refresh', 'icon--sm') + '全部刷新</button><button type="button" class="btn btn--primary" data-act="open-add">' + icon('plus', 'icon--sm') + '添加订阅</button>') +
-      '<div class="filterbar"><label class="search"><span class="sr">筛选订阅</span>' + icon('search', 'icon--sm') + '<input class="input" type="search" placeholder="按标题或网址筛选" value="' + esc(ui.query || '') + '" data-act-input="feed-query"></label>' +
-      '<div class="segmented" role="group" aria-label="状态"><button type="button" class="segmented__item" data-act="feed-filter" data-filter="all" aria-pressed="' + (ui.filter !== 'problems') + '">全部 <span class="segmented__count">' + db.feeds.length + '</span></button>' +
-      '<button type="button" class="segmented__item" data-act="feed-filter" data-filter="problems" aria-pressed="' + (ui.filter === 'problems') + '">异常 <span class="segmented__count">' + problems.length + '</span></button></div></div>' +
-      (rows ? '<ul class="table">' + rows + '</ul>' : '<div class="empty"><div class="empty__icon">' + icon(ui.filter === 'problems' ? 'check-circle' : 'search') + '</div><p class="empty__title">' + (ui.filter === 'problems' && !q ? '没有出错或已停用的订阅' : '没有匹配的订阅') + '</p></div>');
+    return pagehead('订阅', db.feeds.length + ' 个订阅，' + num(totalUnread()) + ' 篇未读',
+      '<button type="button" class="btn" data-act="refresh-all">全部刷新</button><button type="button" class="btn btn--primary" data-act="open-add">添加订阅</button>') +
+      '<div class="filterbar"><label class="field"><span class="sr">筛选订阅</span><input class="input" type="search" placeholder="按标题或网址筛选" value="' + esc(ui.query || '') + '" data-act-input="feed-query"></label>' +
+      '<div class="tabs" role="group" aria-label="状态"><button type="button" class="tabs__item" data-act="feed-filter" data-filter="all" aria-pressed="' + (ui.filter !== 'problems') + '">全部<span class="tabs__count">' + db.feeds.length + '</span></button>' +
+      '<button type="button" class="tabs__item" data-act="feed-filter" data-filter="problems" aria-pressed="' + (ui.filter === 'problems') + '">异常<span class="tabs__count">' + problems.length + '</span></button></div></div>' +
+      (rows ? '<ul class="table">' + rows + '</ul>' : '<div class="empty"><p class="empty__title">' + (ui.filter === 'problems' && !q ? '没有出错或已停用的订阅' : '没有匹配的订阅') + '</p></div>');
   }
 
   function feedRow(f) {
     var open = ui.editing === f.id;
     var interval = f.interval_override ? '每 ' + duration(f.interval_override) : '自适应间隔';
-    var tags = (f.github ? '<span class="badge">GitHub</span>' : '') + (f.github && f.github.private ? '<span class="badge badge--warn">' + icon('lock', 'icon--sm') + '非公开</span>' : '');
+    var tags = (f.github ? tag('GitHub') : '') + (f.github && f.github.private ? tag('非公开', 'warn') : '');
     var html = '<li class="table__row' + (f.enabled ? '' : ' is-off') + (open ? ' is-open' : '') + '"><div class="table__main">' +
-      '<div class="table__title"><a href="/feed/' + f.id + '" dir="auto">' + esc(f.title) + '</a>' + tags + '</div>' +
+      '<div class="table__title"><a class="table__name" href="/feed/' + f.id + '" dir="auto">' + esc(f.title) + '</a>' + tags + '</div>' +
       '<div class="table__url">' + esc(f.url) + '</div>' +
       '<div class="table__sub">' + statusHtml(f) + '<span>' + interval + '</span>' + (f.enabled ? '<span>下次 ' + esc(relative(f.next_fetch_at)) + '</span>' : '') + '<span>' + esc(proxyLabel(f)) + '</span></div></div>' +
       '<div class="table__actions">' + (f.enabled
-        ? '<button type="button" class="btn btn--sm btn--icon' + (ui.busy['f' + f.id] ? ' is-busy' : '') + '" data-act="refresh-row" data-id="' + f.id + '" aria-label="刷新 ' + esc(f.title) + '" title="刷新">' + icon('refresh', 'icon--sm') + '</button>'
-        : '<button type="button" class="btn btn--sm" data-act="resume-feed" data-id="' + f.id + '">恢复抓取</button>') +
-      '<button type="button" class="btn btn--sm" data-act="edit-feed" data-id="' + f.id + '" aria-expanded="' + open + '">' + (open ? '收起' : '编辑') + '</button></div>';
+        ? act('refresh-row', ui.busy['f' + f.id] ? '刷新中' : '刷新', ' data-id="' + f.id + '" aria-label="刷新 ' + esc(f.title) + '"', ui.busy['f' + f.id] ? 'is-busy' : '')
+        : act('resume-feed', '恢复抓取', ' data-id="' + f.id + '"', 'act--strong')) +
+      act('edit-feed', open ? '收起' : '编辑', ' data-id="' + f.id + '" aria-expanded="' + open + '"') + '</div>';
     if (open) {
       var st = feedStatus(f);
       html += '<form class="table__edit" data-act-submit="save-feed">' +
-        (st.kind === 'error' || st.kind === 'paused' ? '<div class="notice notice--' + (st.kind === 'error' ? 'danger' : 'warn') + '">' + icon(st.kind === 'error' ? 'alert' : 'pause') + '<div class="notice__body"><span class="notice__title">' + esc(st.text) + '</span><span>上次成功 ' + esc(relative(f.last_success_at)) + ' · 上次尝试 ' + esc(relative(f.last_fetched_at)) + '</span></div></div>' : '') +
+        (st.kind === 'error' || st.kind === 'paused' ? notice(st.kind === 'error' ? 'danger' : 'warn', esc(st.text), '上次成功 ' + esc(relative(f.last_success_at)) + '，上次尝试 ' + esc(relative(f.last_fetched_at))) : '') +
         '<div class="formrow"><label class="field"><span class="field__label">标题</span><input class="input" value="' + esc(f.user_title || '') + '" placeholder="' + esc(f.source_title) + '" maxlength="300"></label>' + folderSelect('ef-folder', f.folder_id) + '</div>' +
         '<div class="formrow">' + networkSelect('ef-net', f.proxy_mode, f.proxy_id) +
         '<label class="field"><span class="field__label">抓取间隔（分钟，0 = 自适应）</span><input class="input" type="number" min="0" max="1440" value="' + (f.interval_override ? f.interval_override / 60 : 0) + '"></label></div>' +
-        '<div class="switch-row"><span class="switch-row__text"><span>启用抓取</span>' + (f.enabled ? '' : '<small>恢复启用会清除自动暂停并立即抓取</small>') + '</span><input class="switch" type="checkbox" role="switch" aria-label="启用抓取"' + (f.enabled ? ' checked' : '') + '></div>' +
+        check('启用抓取', f.enabled, { hint: f.enabled ? '' : '恢复启用会清除自动暂停并立即抓取' }) +
         '<div class="formactions"><button class="btn btn--primary">保存</button><button type="button" class="btn" data-act="edit-feed" data-id="' + f.id + '">取消</button><span class="spacer"></span>' +
         (ui.confirmKey === 'unsub' + f.id ? '<button type="button" class="btn btn--danger-solid" data-act="unsubscribe" data-id="' + f.id + '">确认退订「' + esc(f.title) + '」</button>' : '<button type="button" class="btn btn--danger" data-act="ask" data-key="unsub' + f.id + '">退订</button>') +
         '</div></form>';
@@ -492,13 +526,12 @@
 
   function pageFolders() {
     return pagehead('文件夹', null, null) +
-      '<form class="filterbar" data-act-submit="create-folder"><label class="field" style="flex:1;min-width:12rem"><span class="sr">新文件夹名称</span><input class="input" placeholder="新文件夹名称" maxlength="100" required></label><button class="btn btn--primary">创建</button></form>' +
+      '<form class="filterbar" data-act-submit="create-folder"><label class="field"><span class="sr">新文件夹名称</span><input class="input" placeholder="新文件夹名称" maxlength="100" required></label><button class="btn btn--primary">创建</button></form>' +
       '<ul class="table">' + db.folders.map(function (f, i) {
-        return '<li class="table__row"><div class="table__main"><div class="table__title"><a href="/folder/' + f.id + '">' + esc(f.name) + '</a></div><div class="table__sub"><span>' + feedsIn(f.id).length + ' 个订阅</span></div></div>' +
-          '<div class="table__actions"><button type="button" class="btn btn--sm btn--icon" aria-label="上移 ' + esc(f.name) + '" data-act="move-folder" data-i="' + i + '" data-d="-1"' + (i === 0 ? ' disabled' : '') + '>' + icon('arrow-up', 'icon--sm') + '</button>' +
-          '<button type="button" class="btn btn--sm btn--icon" aria-label="下移 ' + esc(f.name) + '" data-act="move-folder" data-i="' + i + '" data-d="1"' + (i === db.folders.length - 1 ? ' disabled' : '') + '>' + icon('arrow-down', 'icon--sm') + '</button>' +
-          '<button type="button" class="btn btn--sm">重命名</button>' +
-          (ui.confirmKey === 'fold' + f.id ? '<button type="button" class="btn btn--sm btn--danger-solid" data-act="delete-folder" data-id="' + f.id + '">确认删除</button>' : '<button type="button" class="btn btn--sm btn--danger" data-act="ask" data-key="fold' + f.id + '">删除</button>') +
+        return '<li class="table__row"><div class="table__main"><div class="table__title"><a class="table__name" href="/folder/' + f.id + '">' + esc(f.name) + '</a></div><div class="table__sub"><span>' + feedsIn(f.id).length + ' 个订阅</span></div></div>' +
+          '<div class="table__actions">' + act('move-folder', '上移', ' aria-label="上移 ' + esc(f.name) + '" data-i="' + i + '" data-d="-1"' + (i === 0 ? ' disabled' : '')) +
+          act('move-folder', '下移', ' aria-label="下移 ' + esc(f.name) + '" data-i="' + i + '" data-d="1"' + (i === db.folders.length - 1 ? ' disabled' : '')) +
+          act('noop', '重命名') + confirmable('fold' + f.id, '删除', '确认删除', 'delete-folder', ' data-id="' + f.id + '"') +
           '</div></li>';
       }).join('') + '</ul><p class="field__hint">删除文件夹不会删除其中的订阅，它们会变为未分类。</p>';
   }
@@ -512,18 +545,18 @@
       if (f.github.private) repos[k].private = true;
     });
     var kinds = { releases: 'Releases', commits: 'Commits', tags: 'Tags' };
-    return pagehead('GitHub', null, '<button type="button" class="btn btn--primary" data-act="open-add-github">' + icon('plus', 'icon--sm') + '订阅仓库</button>') +
-      '<section class="section"><div class="section__head"><h2>Token</h2>' + (t.configured ? '<span class="badge badge--ok">' + icon('check', 'icon--sm') + '有效</span>' : '') + '</div>' +
-      (t.configured ? '<dl class="dl"><dt>Token</dt><dd><code>****' + esc(t.last4) + '</code></dd><dt>账号</dt><dd>' + esc(t.login) + '</dd><dt>API 额度</dt><dd>' + t.rate.remaining + ' / ' + t.rate.limit + '，' + esc(relative(t.rate.reset_at)) + '重置</dd></dl>' : '<p class="muted">未配置。没有 Token 时仅使用 Atom（最近约 10 条）。</p>') +
-      '<form class="filterbar" data-act-submit="save-token"><label class="field" style="flex:1;min-width:14rem"><span class="sr">GitHub Token</span><input class="input input--mono input--ph-ui" type="password" autocomplete="off" placeholder="' + (t.configured ? '粘贴新 Token 以替换' : 'github_pat_…') + '" required></label>' +
+    return pagehead('GitHub', null, '<button type="button" class="btn btn--primary" data-act="open-add-github">订阅仓库</button>') +
+      '<section class="section"><div class="section__head"><h2>Token</h2>' + (t.configured ? tag('有效', 'ok') : '') + '</div>' +
+      (t.configured ? '<dl class="dl"><dt>Token</dt><dd><code>****' + esc(t.last4) + '</code></dd><dt>账号</dt><dd>' + esc(t.login) + '</dd><dt>API 额度</dt><dd>' + t.rate.remaining + ' / ' + t.rate.limit + '，' + esc(relative(t.rate.reset_at)) + '重置</dd></dl>' : '<p class="section__desc">未配置。没有 Token 时仅使用 Atom（最近约 10 条）。</p>') +
+      '<form class="filterbar" data-act-submit="save-token"><label class="field"><span class="sr">GitHub Token</span><input class="input input--mono" type="password" autocomplete="off" placeholder="' + (t.configured ? '粘贴新 Token 以替换' : 'github_pat_…') + '" required></label>' +
       '<button class="btn btn--primary">校验并保存</button>' + (t.configured ? (ui.confirmKey === 'token' ? '<button type="button" class="btn btn--danger-solid" data-act="delete-token">确认删除</button>' : '<button type="button" class="btn btn--danger" data-act="ask" data-key="token">删除</button>') : '') + '</form>' +
       '<p class="field__hint">建议使用 fine-grained personal access token：Repository access 选「Public repositories (read-only)」，不授予任何权限，有效期 90–180 天。Token 加密存储，只发送给 api.github.com。</p></section>' +
-      '<section class="section"><div class="section__head"><h2>已订阅仓库</h2></div><ul class="table">' + Object.keys(repos).map(function (k) {
+      section('已订阅仓库', '<ul class="table">' + Object.keys(repos).map(function (k) {
         var r = repos[k];
-        return '<li class="table__row"><div class="table__main repo"><div class="table__title">' + icon('branch', 'icon--sm') + '<span>' + esc(r.name) + '</span></div>' +
-          '<div class="repo__tags">' + r.feeds.map(function (f) { return '<a class="badge" href="/feed/' + f.id + '">' + kinds[f.github.kind] + (f.github.branch ? ' · ' + esc(f.github.branch) : '') + '</a>'; }).join('') + '</div>' +
-          (r.private ? '<span class="status status--warn">' + icon('lock', 'icon--sm') + '仓库已不再公开，已从公开集合移除</span>' : '') + '</div></li>';
-      }).join('') + '</ul><p class="field__hint">编辑或退订请到「订阅」分区。</p></section>';
+        return '<li class="table__row"><div class="table__main"><div class="table__title"><span class="table__name">' + esc(r.name) + '</span></div>' +
+          '<div class="repo__kinds">' + r.feeds.map(function (f) { return '<a class="act" href="/feed/' + f.id + '">' + kinds[f.github.kind] + (f.github.branch ? '（' + esc(f.github.branch) + '）' : '') + '</a>'; }).join('') + '</div>' +
+          (r.private ? '<span class="status status--warn">仓库已不再公开，已从公开集合移除</span>' : '') + '</div></li>';
+      }).join('') + '</ul><p class="field__hint">编辑或退订请到「订阅」分区。</p>');
   }
 
   function collectionLinks(c) {
@@ -532,21 +565,23 @@
     return '<div class="links">' + rows.map(function (r) {
       var on = c.enabled && r[1];
       return '<div class="links__row' + (on ? '' : ' is-off') + '"><span class="links__label">' + r[0] + '</span><span class="links__url">' + (r[1] ? esc(r[1]) : '未公开') + '</span>' +
-        (on ? '<button type="button" class="btn btn--ghost btn--icon btn--sm" data-act="copy" data-text="' + esc(r[1]) + '" aria-label="复制 ' + r[0] + ' 地址">' + icon('copy', 'icon--sm') + '</button>' +
-          '<a class="btn btn--ghost btn--icon btn--sm" href="' + esc(r[1]) + '" target="_blank" rel="noopener noreferrer" aria-label="打开 ' + r[0] + '">' + icon('external', 'icon--sm') + '</a>' : '') + '</div>';
+        '<span class="links__acts">' + (on ? act('copy', '复制', ' data-text="' + esc(r[1]) + '" aria-label="复制 ' + r[0] + ' 地址"') +
+          '<a class="act" href="' + esc(r[1]) + '" target="_blank" rel="noopener noreferrer" aria-label="打开 ' + r[0] + '">打开</a>' : '') + '</span></div>';
     }).join('') + '</div>';
   }
+
+  function pubTag(c) { return c.enabled ? tag('已发布', 'ok') : tag('未发布'); }
 
   function pageCollections() {
     if (ui.editing) return collectionEditor(db.collections.find(function (c) { return c.id === ui.editing; }));
     var show = { title: '仅标题', summary: '摘要', full: '全文' };
-    return pagehead('公开集合', '把选定订阅的文章以只读网页和 RSS / Atom / JSON Feed 发布在 <code>/p/地址</code> 下，不需要登录。', '<button type="button" class="btn btn--primary" data-act="new-collection">' + icon('plus', 'icon--sm') + '新建集合</button>') +
+    return pagehead('公开集合', '把选定订阅的文章以只读网页和 RSS / Atom / JSON Feed 发布在 <code>/p/地址</code> 下，不需要登录。', '<button type="button" class="btn btn--primary" data-act="new-collection">新建集合</button>') +
       '<ul class="table">' + db.collections.map(function (c) {
-        return '<li class="table__row"><div class="table__main"><div class="table__title"><span>' + esc(c.title) + '</span>' + (c.enabled ? '<span class="badge badge--ok">已发布</span>' : '<span class="badge">未发布</span>') + '</div>' +
+        return '<li class="table__row"><div class="table__main"><div class="table__title"><span class="table__name">' + esc(c.title) + '</span>' + pubTag(c) + '</div>' +
           '<div class="table__url">/p/' + esc(c.slug) + '</div>' +
           '<div class="table__sub"><span>' + c.feed_ids.length + ' 个订阅</span><span>' + c.folder_ids.length + ' 个文件夹</span><span>显示' + show[c.show_content] + '</span><span>' + c.max_items + ' 条</span></div></div>' +
-          '<div class="table__actions">' + (c.enabled ? '<button type="button" class="btn btn--sm btn--icon" data-act="copy" data-text="https://rss.example.org/p/' + esc(c.slug) + '" aria-label="复制 ' + esc(c.title) + ' 的地址">' + icon('copy', 'icon--sm') + '</button>' : '') +
-          '<button type="button" class="btn btn--sm" data-act="edit-collection" data-id="' + c.id + '">编辑</button></div></li>';
+          '<div class="table__actions">' + (c.enabled ? act('copy', '复制地址', ' data-text="https://rss.example.org/p/' + esc(c.slug) + '" aria-label="复制 ' + esc(c.title) + ' 的地址"') : '') +
+          act('edit-collection', '编辑', ' data-id="' + c.id + '"') + '</div></li>';
       }).join('') + '</ul>' +
       '<p class="field__hint">不会公开阅读状态、星标、错误信息或代理配置；默认地址是随机生成的，可随时更换使旧链接失效。</p>';
   }
@@ -557,52 +592,49 @@
       var checked = viaFolder || c.feed_ids.indexOf(f.id) >= 0;
       return '<label class="member member--child' + (priv || viaFolder ? ' is-disabled' : '') + '"><input type="checkbox"' + (checked && !priv ? ' checked' : '') + (priv || viaFolder ? ' disabled' : '') + ' data-act-change="dirty">' +
         '<span class="member__name" dir="auto">' + esc(f.title) + '</span>' +
-        (viaFolder && !priv ? '<small class="muted">随文件夹</small>' : '') + (priv ? '<small class="muted">（仓库非公开）</small>' : '') + (!f.enabled ? '<small class="muted">（已停用，不会输出）</small>' : '') + '</label>';
+        (viaFolder && !priv ? '<small>随文件夹</small>' : '') + (priv ? '<small>（仓库非公开）</small>' : '') + (!f.enabled ? '<small>（已停用，不会输出）</small>' : '') + '</label>';
     };
     var members = db.folders.map(function (fo) {
       var on = c.folder_ids.indexOf(fo.id) >= 0;
-      return '<label class="member member--folder"><input type="checkbox"' + (on ? ' checked' : '') + ' data-act-change="folder-member" data-id="' + fo.id + '">' + icon('folder', 'icon--sm') + '<span class="member__name">' + esc(fo.name) + '</span><small class="muted">' + feedsIn(fo.id).length + '</small></label>' +
+      return '<label class="member member--folder"><input type="checkbox"' + (on ? ' checked' : '') + ' data-act-change="folder-member" data-id="' + fo.id + '"><span class="member__name">' + esc(fo.name) + '</span><small>' + feedsIn(fo.id).length + '</small></label>' +
         feedsIn(fo.id).map(function (f) { return member(f, on); }).join('');
-    }).join('') + '<div class="member member--folder"><span class="member__name">未分类</span></div>' + unfiled().map(function (f) { return member(f, false); }).join('');
+    }).join('') + '<div class="member member--folder member--heading"><span class="member__name">未分类</span></div>' + unfiled().map(function (f) { return member(f, false); }).join('');
     var rotating = ui.confirmKey === 'rotate';
-    return '<a class="btn btn--ghost btn--sm" style="align-self:flex-start" href="/settings/collections" data-act="close-collection">' + icon('chevron-left', 'icon--sm') + '公开集合</a>' +
-      pagehead(esc(c.title) + ' ' + (c.enabled ? '<span class="badge badge--ok">已发布</span>' : '<span class="badge">未发布</span>'), null, null) +
-      '<section class="section"><div class="section__head"><h2>发布</h2></div>' +
-      '<div class="switch-row"><span class="switch-row__text"><span>发布</span><small>关闭时公开地址返回 404</small></span><input class="switch" type="checkbox" role="switch" aria-label="发布"' + (c.enabled ? ' checked' : '') + ' data-act-change="toggle-enabled"></div>' +
-      '<div class="field"><label class="field__label" for="slug">地址</label><div class="filterbar"><div class="input-group" style="flex:1;min-width:14rem"><span class="input-group__prefix">/p/</span><input class="input input--mono" id="slug" value="' + esc(c.slug) + '" maxlength="64" data-act-change="dirty"></div>' +
-      (rotating ? '<button type="button" class="btn btn--danger-solid" data-act="rotate">确认更换</button><button type="button" class="btn" data-act="ask" data-key="">取消</button>' : '<button type="button" class="btn" data-act="ask" data-key="rotate">' + icon('refresh', 'icon--sm') + '更换随机地址</button>') + '</div>' +
-      '<span class="field__hint">' + (rotating ? '更换后旧链接立即失效。' : '3–64 个小写字母、数字或连字符。') + '</span></div>' +
-      collectionLinks(c) + '</section>' +
-      '<section class="section"><div class="section__head"><h2>基本信息</h2></div>' +
-      '<label class="field"><span class="field__label">标题</span><input class="input" value="' + esc(c.title) + '" maxlength="200" data-act-change="dirty"></label>' +
-      '<label class="field"><span class="field__label">简介</span><textarea class="textarea" maxlength="1000" rows="2" data-act-change="dirty">' + esc(c.description || '') + '</textarea></label></section>' +
-      '<section class="section"><div class="section__head"><h2>输出内容</h2></div>' +
-      '<div class="formrow"><div class="field"><span class="field__label" id="show-l">显示内容</span><div class="segmented" role="radiogroup" aria-labelledby="show-l">' +
-      [['title', '仅标题'], ['summary', '摘要'], ['full', '全文']].map(function (o) { return '<button type="button" class="segmented__item" role="radio" aria-checked="' + (c.show_content === o[0]) + '" data-act="show-content" data-v="' + o[0] + '">' + o[1] + '</button>'; }).join('') +
-      '</div></div><label class="field"><span class="field__label">输出条数</span><input class="input" type="number" min="1" max="500" value="' + c.max_items + '" data-act-change="dirty"></label></div>' +
-      '<label class="check"><input type="checkbox"' + (c.hide_source_urls ? ' checked' : '') + ' data-act-change="dirty"><span class="check__text"><span>隐藏来源网站与订阅地址</span></span></label>' +
-      '<label class="check"><input type="checkbox"' + (c.noindex ? ' checked' : '') + ' data-act-change="dirty"><span class="check__text"><span>禁止搜索引擎索引</span></span></label>' +
-      '<label class="check"><input type="checkbox"' + (c.publish_opml ? ' checked' : '') + ' data-act-change="dirty"><span class="check__text"><span>公开 OPML</span><small>会暴露成员订阅地址</small></span></label></section>' +
-      '<section class="section"><div class="section__head"><h2>成员</h2><span class="muted" style="font-size:var(--fs-sm)">' + c.feed_ids.length + ' 个订阅 · ' + c.folder_ids.length + ' 个文件夹</span></div>' +
+    return '<a class="act crumb" href="/settings/collections" data-act="close-collection">' + icon('chevron-left', 'icon--sm') + '公开集合</a>' +
+      pagehead(esc(c.title) + ' ' + pubTag(c), null, null) +
+      section('发布', check('发布', c.enabled, { hint: '关闭时公开地址返回 404', attrs: ' data-act-change="toggle-enabled"' }) +
+        '<div class="field"><label class="field__label" for="slug">地址</label><div class="filterbar"><div class="input-group" style="flex:1;min-width:14rem"><span class="input-group__prefix">/p/</span><input class="input input--mono" id="slug" value="' + esc(c.slug) + '" maxlength="64" data-act-change="dirty"></div>' +
+        (rotating ? '<button type="button" class="btn btn--danger-solid" data-act="rotate">确认更换</button><button type="button" class="btn" data-act="ask" data-key="">取消</button>' : '<button type="button" class="btn" data-act="ask" data-key="rotate">更换随机地址</button>') + '</div>' +
+        '<span class="field__hint">' + (rotating ? '更换后旧链接立即失效。' : '3–64 个小写字母、数字或连字符。') + '</span></div>' +
+        collectionLinks(c)) +
+      section('基本信息', '<label class="field"><span class="field__label">标题</span><input class="input" value="' + esc(c.title) + '" maxlength="200" data-act-change="dirty"></label>' +
+        '<label class="field"><span class="field__label">简介</span><textarea class="textarea" maxlength="1000" rows="2" data-act-change="dirty">' + esc(c.description || '') + '</textarea></label>') +
+      section('输出内容', '<div class="formrow"><div class="field"><span class="field__label" id="show-l">显示内容</span><div class="tabs" role="radiogroup" aria-labelledby="show-l">' +
+        [['title', '仅标题'], ['summary', '摘要'], ['full', '全文']].map(function (o) { return '<button type="button" class="tabs__item" role="radio" aria-checked="' + (c.show_content === o[0]) + '" data-act="show-content" data-v="' + o[0] + '">' + o[1] + '</button>'; }).join('') +
+        '</div></div><label class="field"><span class="field__label">输出条数</span><input class="input" type="number" min="1" max="500" value="' + c.max_items + '" data-act-change="dirty"></label></div>' +
+        check('隐藏来源网站与订阅地址', c.hide_source_urls, { attrs: ' data-act-change="dirty"' }) +
+        check('禁止搜索引擎索引', c.noindex, { attrs: ' data-act-change="dirty"' }) +
+        check('公开 OPML', c.publish_opml, { hint: '会暴露成员订阅地址', attrs: ' data-act-change="dirty"' })) +
+      '<section class="section"><div class="section__head"><h2>成员</h2><span class="tag">' + c.feed_ids.length + ' 个订阅，' + c.folder_ids.length + ' 个文件夹</span></div>' +
       '<p class="section__desc">选中文件夹会包含其中现有及以后加入的订阅。</p><div class="members">' + members + '</div></section>' +
-      '<section class="section section--danger"><div class="section__head"><h2>删除集合</h2></div><p class="section__desc">公开地址立即返回 404，订阅和文章不受影响。</p><div class="formactions">' +
-      (ui.confirmKey === 'delcol' ? '<button type="button" class="btn btn--danger-solid" data-act="delete-collection">确认删除「' + esc(c.title) + '」</button><button type="button" class="btn" data-act="ask" data-key="">取消</button>' : '<button type="button" class="btn btn--danger" data-act="ask" data-key="delcol">' + icon('trash', 'icon--sm') + '删除集合</button>') + '</div></section>' +
+      section('删除集合', '<p class="section__desc">公开地址立即返回 404，订阅和文章不受影响。</p><div class="formactions">' +
+        (ui.confirmKey === 'delcol' ? '<button type="button" class="btn btn--danger-solid" data-act="delete-collection">确认删除「' + esc(c.title) + '」</button><button type="button" class="btn" data-act="ask" data-key="">取消</button>' : '<button type="button" class="btn btn--danger" data-act="ask" data-key="delcol">删除集合</button>') + '</div>', ' section--danger') +
       '<div class="savebar"><span class="savebar__text">' + (ui.dirty ? '有未保存的修改' : '') + '</span><button type="button" class="btn" data-act="close-collection">取消</button><button type="button" class="btn btn--primary" data-act="save-collection"' + (ui.dirty ? '' : ' disabled') + '>保存</button></div>';
   }
 
   function pageProxies() {
-    return pagehead('代理', null, '<button type="button" class="btn btn--primary" data-act="add-proxy">' + icon('plus', 'icon--sm') + '添加代理</button>') +
+    return pagehead('代理', null, '<button type="button" class="btn btn--primary" data-act="add-proxy">添加代理</button>') +
       (ui.proxyForm ? proxyForm() : '') +
       '<ul class="table">' + db.proxies.map(function (p) {
         var t = ui.tests && ui.tests[p.id];
-        var result = t === 'running' ? '<span class="status"><span class="spinner" style="width:0.875rem;height:0.875rem"></span>测试中…</span>'
-          : t ? (t.ok ? '<span class="status status--ok">' + icon('check-circle', 'icon--sm') + '连接正常（HTTP ' + t.status + '，' + t.elapsed_ms + ' ms）</span>' : '<span class="status status--danger">' + icon('x-circle', 'icon--sm') + esc(t.error) + '</span>') : '';
-        return '<li class="table__row"><div class="table__main"><div class="table__title"><span>' + esc(p.name) + '</span>' + (p.is_default ? '<span class="badge badge--accent">默认</span>' : '') + '</div>' +
+        var result = t === 'running' ? '<span class="status"><span class="spinner"></span>测试中…</span>'
+          : t ? (t.ok ? '<span class="status status--ok">连接正常（HTTP ' + t.status + '，' + t.elapsed_ms + ' ms）</span>' : '<span class="status status--danger">' + esc(t.error) + '</span>') : '';
+        return '<li class="table__row"><div class="table__main"><div class="table__title"><span class="table__name">' + esc(p.name) + '</span>' + (p.is_default ? tag('默认', 'accent') : '') + '</div>' +
           '<div class="table__url">' + esc(p.scheme + '://' + (p.username ? p.username + '@' : '') + p.host + ':' + p.port) + '</div>' +
           '<div class="table__sub">' + (p.has_password ? '<span>已设置密码</span>' : '') + '<span>' + p.feeds_using + ' 个订阅使用</span>' + result + '</div></div>' +
-          '<div class="table__actions"><button type="button" class="btn btn--sm" data-act="test-proxy" data-id="' + p.id + '"' + (t === 'running' ? ' disabled' : '') + '>测试</button><button type="button" class="btn btn--sm">编辑</button>' +
-          (ui.confirmKey === 'proxy' + p.id ? '<button type="button" class="btn btn--sm btn--danger-solid" data-act="delete-proxy" data-id="' + p.id + '">确认删除</button>' : '<button type="button" class="btn btn--sm btn--danger" data-act="ask" data-key="proxy' + p.id + '">删除</button>') + '</div>' +
-          (ui.proxyError === p.id ? '<div class="notice notice--danger" style="grid-column:1/-1" role="alert">' + icon('x-circle') + '<div class="notice__body"><span class="notice__title">无法删除：代理正在使用</span><span>' + p.feeds_using + ' 个订阅使用它' + (p.is_default ? '，且它是默认代理' : '') + '。请先在订阅或「通用」中改用其他网络设置。</span></div></div>' : '') +
+          '<div class="table__actions">' + act('test-proxy', '测试', ' data-id="' + p.id + '"' + (t === 'running' ? ' disabled' : '')) + act('noop', '编辑') +
+          confirmable('proxy' + p.id, '删除', '确认删除', 'delete-proxy', ' data-id="' + p.id + '"') + '</div>' +
+          (ui.proxyError === p.id ? notice('danger', '无法删除：代理正在使用', p.feeds_using + ' 个订阅使用它' + (p.is_default ? '，且它是默认代理' : '') + '。请先在订阅或「通用」中改用其他网络设置。', 'alert') : '') +
           '</li>';
       }).join('') + '</ul><p class="field__hint">代理不可用时，使用它的订阅会抓取失败，不会改用直连。默认代理在「通用」中设置。</p>';
   }
@@ -619,40 +651,36 @@
   function pageOpml() {
     var r = ui.importResult;
     return pagehead('OPML', null, null) +
-      '<section class="section"><div class="section__head"><h2>导入</h2></div>' +
-      '<label class="dropzone">' + icon('upload') + '<span><strong>选择 OPML 文件</strong></span><span class="field__hint">UTF-8，最大 2 MiB</span><input class="sr" type="file" accept=".opml,.xml" data-act-change="import"></label>' +
-      '<p class="field__hint">已存在的订阅会被跳过；导入的订阅会在后台陆续抓取。文件夹按 OPML 中最近的分类创建。</p>' +
-      (ui.busy.import ? '<p class="status"><span class="spinner" style="width:0.875rem;height:0.875rem"></span>导入中…</p>' : '') +
-      (r ? '<div class="notice notice--ok" role="status">' + icon('check-circle') + '<div class="notice__body"><span>新增 12 个，已存在 3 个，失败 1 个。</span><span class="mono">https://old-blog.example/rss — HTTP 410 Gone</span></div></div>' : '') +
-      '</section><section class="section"><div class="section__head"><h2>导出</h2></div><p class="section__desc">导出所有订阅及文件夹结构。</p>' +
-      '<div class="formactions"><a class="btn" href="/api/v1/opml/export" data-act="noop">' + icon('download', 'icon--sm') + '下载 OPML</a></div></section>';
+      section('导入', '<label class="dropzone"><strong>选择 OPML 文件</strong><small>UTF-8，最大 2 MiB</small><input class="sr" type="file" accept=".opml,.xml" data-act-change="import"></label>' +
+        '<p class="field__hint">已存在的订阅会被跳过；导入的订阅会在后台陆续抓取。文件夹按 OPML 中最近的分类创建。</p>' +
+        (ui.busy.import ? '<p class="status"><span class="spinner"></span>导入中…</p>' : '') +
+        (r ? notice('ok', '新增 12 个，已存在 3 个，失败 1 个。', '<span class="mono">https://old-blog.example/rss — HTTP 410 Gone</span>', 'status') : '')) +
+      section('导出', '<p class="section__desc">导出所有订阅及文件夹结构。</p><div class="formactions"><a class="btn" href="/api/v1/opml/export" data-act="noop">下载 OPML</a></div>');
   }
 
   function pageGeneral() {
     var s = db.settings, st = db.status;
-    var t = (win.pfuiParams && win.pfuiParams.get().theme) || 'system';
+    var t = currentTheme();
     var warnings = { kek_in_data_dir: '加密主密钥与数据库存放在同一目录，建议通过 NANORSS_KEK 或单独挂载的文件提供。', no_https: '未检测到 HTTPS，登录 Cookie 无法使用 Secure 标志。' };
     return pagehead('通用', null, null) +
-      '<section class="section"><div class="section__head"><h2>外观</h2></div><div class="field"><span class="field__label" id="theme-l">主题</span><div class="segmented" role="radiogroup" aria-labelledby="theme-l">' +
-      [['system', '跟随系统', 'monitor'], ['light', '浅色', 'sun'], ['dark', '深色', 'moon']].map(function (o) {
-        return '<button type="button" class="segmented__item" role="radio" aria-checked="' + (t === o[0]) + '" data-act="set-theme" data-v="' + o[0] + '">' + icon(o[2], 'icon--sm') + o[1] + '</button>';
-      }).join('') + '</div></div></section>' +
+      section('外观', '<div class="field"><span class="field__label" id="theme-l">主题</span><div class="tabs" role="radiogroup" aria-labelledby="theme-l">' +
+        THEMES.map(function (o) {
+          return '<button type="button" class="tabs__item" role="radio" aria-checked="' + (t === o[0]) + '" data-act="set-theme" data-v="' + o[0] + '">' + o[1] + '</button>';
+        }).join('') + '</div></div>') +
       '<form class="section" data-act-submit="save-settings"><div class="section__head"><h2>阅读</h2></div>' +
-      '<div><div class="switch-row"><span class="switch-row__text"><span>打开文章时标为已读</span></span><input class="switch" type="checkbox" role="switch" aria-label="打开文章时标为已读"' + (s.mark_read_on_open ? ' checked' : '') + '></div>' +
-      '<div class="switch-row"><span class="switch-row__text"><span>启用键盘快捷键</span><small>按 <kbd>?</kbd> 查看</small></span><input class="switch" type="checkbox" role="switch" aria-label="启用键盘快捷键"' + (s.keyboard_shortcuts ? ' checked' : '') + '></div></div>' +
+      check('打开文章时标为已读', s.mark_read_on_open) + check('启用键盘快捷键', s.keyboard_shortcuts, { hint: '按 <kbd>?</kbd> 查看' }) +
       '<div class="formrow"><label class="field"><span class="field__label">每页文章数</span><input class="input" type="number" min="10" max="100" value="' + s.page_size + '"></label></div>' +
-      '<div class="section__head" style="margin-top:var(--s2)"><h2>抓取</h2></div><div class="formrow">' +
+      '<div class="section__head" style="margin-top:var(--s4)"><h2>抓取</h2></div><div class="formrow">' +
       '<label class="field"><span class="field__label">默认抓取间隔（分钟）</span><input class="input" type="number" min="5" max="1440" value="' + s.default_interval / 60 + '"><span class="field__hint">实际间隔会按订阅更新频率自适应</span></label>' +
       '<label class="field"><span class="field__label">默认代理</span><select class="select"><option>直连</option>' + db.proxies.map(function (p) { return '<option' + (p.id === s.default_proxy_id ? ' selected' : '') + '>' + esc(p.name) + '</option>'; }).join('') + '</select></label></div>' +
-      '<div class="section__head" style="margin-top:var(--s2)"><h2>数据保留</h2></div><div class="formrow">' +
+      '<div class="section__head" style="margin-top:var(--s4)"><h2>数据保留</h2></div><div class="formrow">' +
       '<label class="field"><span class="field__label">已读文章保留天数</span><input class="input" type="number" min="1" max="3650" value="' + s.retain_read_days + '"></label>' +
       '<label class="field"><span class="field__label">未读文章保留天数</span><input class="input" type="number" min="1" max="3650" value="' + s.retain_unread_days + '"></label></div>' +
       '<p class="field__hint">星标文章永不清理。</p><div class="formactions"><button class="btn btn--primary">保存</button></div></form>' +
-      '<section class="section"><div class="section__head"><h2>系统</h2></div>' +
-      st.warnings.map(function (w) { return '<div class="notice notice--warn">' + icon('shield') + '<div class="notice__body"><span>' + esc(warnings[w]) + '</span></div></div>'; }).join('') +
-      '<dl class="dl"><dt>版本</dt><dd>' + esc(st.version) + '</dd><dt>启动于</dt><dd>' + esc(dateTime(st.started_at)) + '</dd><dt>数据库</dt><dd>' + bytes(st.db_size_bytes) + '</dd><dt>正在抓取</dt><dd>' + st.fetching + '</dd></dl>' +
-      '<div class="formactions"><button type="button" class="btn' + (ui.busy.backup ? ' is-busy' : '') + '" data-act="backup"' + (ui.busy.backup ? ' disabled' : '') + '>' + icon('database', 'icon--sm') + (ui.busy.backup ? '备份中…' : '立即备份数据库') + '</button></div>' +
-      '<p class="field__hint">备份写入数据目录下的 <code>backups/</code>。</p></section>';
+      section('系统', st.warnings.map(function (w) { return notice('warn', null, esc(warnings[w])); }).join('') +
+        '<dl class="dl"><dt>版本</dt><dd>' + esc(st.version) + '</dd><dt>启动于</dt><dd>' + esc(dateTime(st.started_at)) + '</dd><dt>数据库</dt><dd>' + bytes(st.db_size_bytes) + '</dd><dt>正在抓取</dt><dd>' + st.fetching + '</dd></dl>' +
+        '<div class="formactions"><button type="button" class="btn' + (ui.busy.backup ? ' is-busy' : '') + '" data-act="backup"' + (ui.busy.backup ? ' disabled' : '') + '>' + (ui.busy.backup ? '备份中…' : '立即备份数据库') + '</button></div>' +
+        '<p class="field__hint">备份写入数据目录下的 <code>backups/</code>。</p>');
   }
 
   function pageAccount() {
@@ -663,24 +691,26 @@
       '<div class="formrow"><label class="field"><span class="field__label">新密码</span><input class="input" type="password" autocomplete="new-password" minlength="12" required><span class="field__hint">至少 12 个字符，不能与用户名相同。</span></label>' +
       '<label class="field"><span class="field__label">确认新密码</span><input class="input" type="password" autocomplete="new-password" required></label></div>' +
       '<div class="formactions"><button class="btn btn--primary">修改密码</button></div></form>' +
-      '<section class="section"><div class="section__head"><h2>会话</h2></div><p>当前登录：<strong>' + esc(db.username) + '</strong></p>' +
-      '<div class="formactions"><button type="button" class="btn" data-act="goto" data-state="login">' + icon('logout', 'icon--sm') + '退出登录</button></div></section>';
+      section('会话', '<p>当前登录：<strong>' + esc(db.username) + '</strong></p><div class="formactions"><button type="button" class="btn" data-act="goto" data-state="login">退出登录</button></div>');
   }
 
   /* ---------------- auth ---------------- */
 
+  function authHead(href, title, desc) {
+    return '<div class="auth__head">' + wordmark(href) + '<span class="titlepage__rule"></span><h1>' + title + '</h1>' + (desc ? '<p>' + desc + '</p>' : '') + '</div>';
+  }
+
   function login() {
     var limited = ui.limited;
-    return '<main class="auth"><form class="auth__card" data-act-submit="login"><div class="auth__head">' + wordmark('/login') + '<h1>登录</h1></div>' +
+    return '<main class="auth"><form class="auth__card" data-act-submit="login">' + authHead('/login', '登录') +
       '<label class="field"><span class="field__label">用户名</span><input class="input" autocomplete="username" value="' + (limited ? 'reader' : '') + '" required></label>' +
       '<label class="field"><span class="field__label">密码</span><input class="input" type="password" autocomplete="current-password" required' + (limited ? ' aria-describedby="login-err"' : '') + '></label>' +
-      (limited ? '<div class="notice notice--danger" role="alert" id="login-err">' + icon('x-circle') + '<div class="notice__body"><span>尝试次数过多，请 60 秒后再试</span></div></div>' : '') +
-      '<button class="btn btn--primary btn--block"' + (limited ? ' disabled' : '') + '>' + (ui.busy.login ? '登录中…' : '登录') + '</button></form></main>';
+      (limited ? '<div class="notice notice--danger" role="alert" id="login-err"><span>尝试次数过多，请 60 秒后再试</span></div>' : '') +
+      '<button class="btn btn--primary btn--block' + (ui.busy.login ? ' is-busy' : '') + '"' + (limited ? ' disabled' : '') + '>' + (ui.busy.login ? '登录中…' : '登录') + '</button></form></main>';
   }
 
   function setup() {
-    return '<main class="auth"><form class="auth__card" data-act-submit="setup"><div class="auth__head">' + wordmark('/setup') + '<h1>初始化 NanoRSS</h1>' +
-      '<p>一次性设置令牌已打印在服务启动日志中（<code>setup_token</code>）。</p></div>' +
+    return '<main class="auth"><form class="auth__card" data-act-submit="setup">' + authHead('/setup', '初始化 NanoRSS', '一次性设置令牌已打印在服务启动日志中（<code>setup_token</code>）。') +
       '<label class="field"><span class="field__label">设置令牌</span><input class="input input--mono" autocomplete="off" spellcheck="false" required></label>' +
       '<label class="field"><span class="field__label">用户名</span><input class="input" autocomplete="username" maxlength="64" required></label>' +
       '<label class="field"><span class="field__label">密码</span><input class="input" type="password" autocomplete="new-password" minlength="12" required><span class="field__hint">至少 12 个字符，避免常见密码</span></label>' +
@@ -728,7 +758,7 @@
     var t = doc.createElement('div');
     t.className = 'toast';
     t.setAttribute('role', 'status');
-    t.innerHTML = '<span class="toast__text">' + esc(text) + '</span>' + (action ? '<button type="button" class="btn btn--sm" data-act="' + action.act + '" data-id="' + (action.id || '') + '">' + esc(action.label) + '</button>' : '');
+    t.innerHTML = '<span class="toast__text">' + esc(text) + '</span>' + (action ? '<button type="button" class="act" data-act="' + action.act + '" data-id="' + (action.id || '') + '">' + esc(action.label) + '</button>' : '');
     box.appendChild(t);
     win.setTimeout(function () { t.remove(); }, 5000);
   }
@@ -799,7 +829,7 @@
     'retry': function () { ui.data = null; ui.list = []; ui.data = 'loading'; render(); win.setTimeout(function () { ui.data = null; ui.list = listIds(); render(); }, 900); },
     'more': function (el) { el.outerHTML = '<p>没有更早的文章</p>'; },
     'refresh-feed': function () { later('feed', 1200, function () { toast('没有新文章'); }); },
-    'resume-feed': function (el) { var f = feedById(+el.dataset.id); f.enabled = true; f.paused_reason = null; f.error_count = 0; render(); later('feed', 1200, function () { f.last_success_at = NOW; toast('已恢复抓取 · 新增 2 篇'); }); },
+    'resume-feed': function (el) { var f = feedById(+el.dataset.id); f.enabled = true; f.paused_reason = null; f.error_count = 0; render(); later('feed', 1200, function () { f.last_success_at = NOW; toast('已恢复抓取，新增 2 篇'); }); },
     'cycle-theme': function () { var t = win.pfuiParams.get().theme; var n = { system: 'light', light: 'dark', dark: 'system' }[t] || 'light'; win.pfuiParams.apply({ theme: n }, { updateUrl: true }); },
     'set-theme': function (el) { win.pfuiParams.apply({ theme: el.dataset.v }, { updateUrl: true }); },
     'goto': function (el) { goto(el.dataset.state); },
@@ -813,10 +843,10 @@
     },
     'add-back': function () { ui.add.step = 'input'; render(); },
     'add-subscribe': function () { later('add', 1100, function () { ui.dialog = null; toast('已订阅 ' + db.candidates[0].title, { act: 'noop', label: '查看' }); }); },
-    'add-subscribe-github': function () { later('add', 1100, function () { ui.dialog = null; toast('已订阅 ' + ui.add.value.trim() + ' · Releases', { act: 'noop', label: '查看' }); }); },
+    'add-subscribe-github': function () { later('add', 1100, function () { ui.dialog = null; toast('已订阅 ' + ui.add.value.trim() + ' 的 Releases', { act: 'noop', label: '查看' }); }); },
     'feed-filter': function (el) { ui.filter = el.dataset.filter; ui.editing = null; render(); },
     'edit-feed': function (el) { var id = +el.dataset.id; ui.editing = ui.editing === id ? null : id; ui.confirmKey = null; render(); },
-    'refresh-row': function (el) { var id = el.dataset.id; later('f' + id, 1000, function () { toast('已更新 · 新增 1 篇'); }); },
+    'refresh-row': function (el) { var id = el.dataset.id; later('f' + id, 1000, function () { toast('已更新，新增 1 篇'); }); },
     'refresh-all': function () { toast('已将全部订阅加入抓取队列'); },
     'ask': function (el) { ui.confirmKey = el.dataset.key || null; render(); },
     'unsubscribe': function (el) { var id = +el.dataset.id; var f = feedById(id); db.feeds = db.feeds.filter(function (x) { return x.id !== id; }); ui.editing = null; ui.confirmKey = null; render(); toast('已退订 ' + f.title); },

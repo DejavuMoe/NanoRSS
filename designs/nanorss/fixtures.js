@@ -37,7 +37,7 @@
       error_count: 10, last_error: 'dns: no such host', paused_reason: 'paused after 10 consecutive failures', last_success_at: NOW - 19 * D }),
     feed({ id: 8, kind: 'github', title: 'example-org/fastq · Releases', url: 'https://github.com/example-org/fastq/releases.atom', folder_id: 4,
       github: { owner: 'example-org', name: 'fastq', kind: 'releases', branch: null, private: false } }),
-    feed({ id: 9, kind: 'github', title: 'example-org/fastq · Commits', url: 'https://github.com/example-org/fastq/commits/main.atom', folder_id: 4,
+    feed({ id: 9, kind: 'github', title: 'example-org/fastq · Commits (main)', url: 'https://github.com/example-org/fastq/commits/main.atom', folder_id: 4,
       github: { owner: 'example-org', name: 'fastq', kind: 'commits', branch: 'main', private: false } }),
     feed({ id: 10, kind: 'github', title: 'example-org/internal-tools · Releases', url: 'https://github.com/example-org/internal-tools/releases.atom', folder_id: 4,
       github: { owner: 'example-org', name: 'internal-tools', kind: 'releases', branch: null, private: true } }),

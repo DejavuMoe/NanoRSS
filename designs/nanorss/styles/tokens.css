@@ -1,142 +1,92 @@
 /*
- * NanoRSS design tokens (prototype snapshot).
- * Source of truth after approval: web/src/styles/base.css custom properties.
- * Extends the production palette (warm neutrals, rust accent) with semantic
- * roles, a spacing/type scale and a separate dark palette.
+ * NanoRSS design tokens: "a printed book".
+ * Paper and ink, one indigo accent (the bookmark ribbon / annotation ink),
+ * cinnabar reserved for errors. Book serif throughout, system fonts only
+ * (no web-font download: CSP and the 60 KiB frontend budget).
  */
 :root {
   color-scheme: light;
 
-  /* surfaces */
-  --canvas: #fbfaf8;
-  --surface: #f4f2ee;
-  --raised: #ffffff;
-  --hover: #ebe7e0;
-  --selected: #f7e6da;
-  --scrim: rgb(29 27 24 / 0.42);
+  /* paper */
+  --paper: #f2eee4;          /* page */
+  --paper-deep: #e8e1d2;     /* endpaper: sidebar, settings nav */
+  --paper-shade: #e2d9c6;    /* pencil shading: hover, selected row, code */
+  --sheet: #f8f5ee;          /* loose sheet laid on the page: dialogs, inputs */
+  --scrim: rgb(38 30 18 / 0.38);
+  --grain-opacity: 0.05;
+  --gutter-shadow: rgb(70 52 24 / 0.07);
 
-  /* lines */
-  --border: #e2ddd5;
-  --border-control: #8c8478;
+  /* ink */
+  --ink: #2b2722;
+  --ink-2: #574f44;
+  --ink-3: #625a4e;
+  --rule: #d6ccb8;           /* hairlines */
+  --rule-strong: #807666;    /* control outlines, >= 3:1 on every paper */
 
-  /* text */
-  --text: #1d1b18;
-  --text-2: #5c564e;
-  --text-3: #6f685f;
-
-  /* accent: action, selection and unread only */
-  --accent: #b8400e;
-  --accent-text: #a8390b;
-  --on-accent: #ffffff;
-  --focus: #b8400e;
-
-  /* status */
-  --danger: #b42318;
-  --danger-bg: #fdecea;
-  --warn: #8a5300;
-  --warn-bg: #fdf0d5;
-  --ok: #1d7a3c;
-  --ok-bg: #e4f4e8;
+  /* accent and status */
+  --indigo: #2e4a6b;
+  --on-indigo: #f8f5ee;
+  --indigo-wash: #dfe2e1;
+  --cinnabar: #9a3226;
+  --on-cinnabar: #f8f5ee;
+  --cinnabar-wash: #efdcd2;
+  --ochre: #7a5410;
+  --ochre-wash: #ebe0c3;
+  --moss: #3d5f34;
+  --moss-wash: #dde3cf;
+  --focus: #2e4a6b;
 
   /* type */
-  --font: system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
-  --font-read: var(--font);
-  --mono: ui-monospace, 'Cascadia Code', 'SF Mono', Menlo, Consolas, monospace;
-  --fs-xs: 0.75rem;   /* 12 meta */
-  --fs-sm: 0.8125rem; /* 13 secondary */
-  --fs-md: 0.9375rem; /* 15 UI body */
-  --fs-lg: 1.0625rem; /* 17 reading */
-  --fs-xl: 1.25rem;   /* 20 pane titles */
-  --fs-2xl: 1.75rem;  /* 28 article title */
-  --lh-ui: 1.5;
-  --lh-read: 1.8;
-  --measure: 40rem;
+  --serif: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Palatino,
+    "Noto Serif SC", "Source Han Serif SC", "Source Han Serif", "Songti SC", "STSong", serif;
+  --sans: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  --mono: ui-monospace, "Cascadia Mono", "SFMono-Regular", Consolas, "Noto Sans Mono CJK SC", monospace;
+
+  /* scale on a 17px book body */
+  --fs-xs: 0.75rem;     /* 12: folio, kbd */
+  --fs-sm: 0.8125rem;   /* 13: meta, hints */
+  --fs-ui: 0.9375rem;   /* 15: controls, nav */
+  --fs-md: 1rem;        /* 16: list titles */
+  --fs-read: 1.0625rem; /* 17: body text */
+  --fs-lg: 1.25rem;     /* 20: section heads */
+  --fs-xl: 1.625rem;    /* 26: page heads */
+  --fs-2xl: 2rem;       /* 32: chapter title */
+  --fs-3xl: 2.75rem;    /* 44: title page */
+  --lh-tight: 1.35;
+  --lh-ui: 1.55;
+  --lh-read: 1.9;
+  --measure: 34em;
 
   /* space (4px grid) */
-  --s1: 0.25rem;
-  --s2: 0.5rem;
-  --s3: 0.75rem;
-  --s4: 1rem;
-  --s5: 1.25rem;
-  --s6: 1.5rem;
-  --s8: 2rem;
-  --s10: 2.5rem;
-  --s12: 3rem;
+  --s1: 0.25rem; --s2: 0.5rem; --s3: 0.75rem; --s4: 1rem; --s5: 1.25rem;
+  --s6: 1.5rem; --s8: 2rem; --s10: 2.5rem; --s12: 3rem; --s16: 4rem;
 
-  /* shape and depth */
-  --r-sm: 4px;
-  --r-md: 6px;
-  --r-lg: 10px;
-  --r-full: 999px;
-  --shadow-1: 0 1px 2px rgb(60 40 20 / 0.06);
-  --shadow-2: 0 4px 16px rgb(60 40 20 / 0.1);
-  --shadow-3: 0 16px 48px rgb(40 25 10 / 0.22);
-
-  /* controls */
-  --control-h: 2.25rem; /* 36 */
-  --control-h-sm: 1.75rem; /* 28 */
-  --row-h: 2rem; /* sidebar rows */
-
-  /* motion */
-  --dur-fast: 120ms;
-  --dur: 200ms;
-  --ease-out: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --r: 2px;               /* paper has square-ish corners */
+  --control-h: 2.25rem;
+  --shadow-sheet: 0 1px 2px rgb(60 44 20 / 0.08), 0 18px 48px rgb(60 44 20 / 0.16);
+  --t-fast: 120ms;
+  --t-med: 220ms;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
     color-scheme: dark;
-    --canvas: #161514;
-    --surface: #1c1b19;
-    --raised: #242220;
-    --hover: #2d2a27;
-    --selected: #3b2a1f;
-    --scrim: rgb(0 0 0 / 0.55);
-    --border: #34312d;
-    --border-control: #7d756b;
-    --text: #ece8e2;
-    --text-2: #b3aca2;
-    --text-3: #9d958b;
-    --accent: #f08a4b;
-    --accent-text: #f59a62;
-    --on-accent: #1a0f08;
-    --focus: #f59a62;
-    --danger: #ff8a7a;
-    --danger-bg: #3a1d19;
-    --warn: #f0b450;
-    --warn-bg: #3a2c12;
-    --ok: #6fcf8e;
-    --ok-bg: #16301f;
-    --shadow-1: 0 1px 2px rgb(0 0 0 / 0.4);
-    --shadow-2: 0 4px 16px rgb(0 0 0 / 0.45);
-    --shadow-3: 0 16px 48px rgb(0 0 0 / 0.6);
+    --paper: #1c1a17; --paper-deep: #161411; --paper-shade: #2b2822; --sheet: #24211d;
+    --scrim: rgb(0 0 0 / 0.55); --grain-opacity: 0.035; --gutter-shadow: rgb(0 0 0 / 0.25);
+    --ink: #e6dfd0; --ink-2: #bdb3a2; --ink-3: #a0978a; --rule: #38342d; --rule-strong: #7b7365;
+    --indigo: #a3bbdb; --on-indigo: #16191e; --indigo-wash: #283340;
+    --cinnabar: #e5907f; --on-cinnabar: #1c1a17; --cinnabar-wash: #3a231e;
+    --ochre: #d6b46e; --ochre-wash: #352c1a; --moss: #a2c495; --moss-wash: #24301f; --focus: #a3bbdb;
+    --shadow-sheet: 0 1px 2px rgb(0 0 0 / 0.4), 0 18px 48px rgb(0 0 0 / 0.5);
   }
 }
-
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --canvas: #161514;
-  --surface: #1c1b19;
-  --raised: #242220;
-  --hover: #2d2a27;
-  --selected: #3b2a1f;
-  --scrim: rgb(0 0 0 / 0.55);
-  --border: #34312d;
-  --border-control: #7d756b;
-  --text: #ece8e2;
-  --text-2: #b3aca2;
-  --text-3: #9d958b;
-  --accent: #f08a4b;
-  --accent-text: #f59a62;
-  --on-accent: #1a0f08;
-  --focus: #f59a62;
-  --danger: #ff8a7a;
-  --danger-bg: #3a1d19;
-  --warn: #f0b450;
-  --warn-bg: #3a2c12;
-  --ok: #6fcf8e;
-  --ok-bg: #16301f;
-  --shadow-1: 0 1px 2px rgb(0 0 0 / 0.4);
-  --shadow-2: 0 4px 16px rgb(0 0 0 / 0.45);
-  --shadow-3: 0 16px 48px rgb(0 0 0 / 0.6);
+  --paper: #1c1a17; --paper-deep: #161411; --paper-shade: #2b2822; --sheet: #24211d;
+  --scrim: rgb(0 0 0 / 0.55); --grain-opacity: 0.035; --gutter-shadow: rgb(0 0 0 / 0.25);
+  --ink: #e6dfd0; --ink-2: #bdb3a2; --ink-3: #a0978a; --rule: #38342d; --rule-strong: #7b7365;
+  --indigo: #a3bbdb; --on-indigo: #16191e; --indigo-wash: #283340;
+  --cinnabar: #e5907f; --on-cinnabar: #1c1a17; --cinnabar-wash: #3a231e;
+  --ochre: #d6b46e; --ochre-wash: #352c1a; --moss: #a2c495; --moss-wash: #24301f; --focus: #a3bbdb;
+  --shadow-sheet: 0 1px 2px rgb(0 0 0 / 0.4), 0 18px 48px rgb(0 0 0 / 0.5);
 }

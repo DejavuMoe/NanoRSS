@@ -8,7 +8,7 @@
     "ignore": []
   },
   "system": {
-    "source": "web/src/styles/base.css (custom properties, extended in styles/tokens.css)",
+    "source": "styles/tokens.css (new book-style token set; replaces web/src/styles/base.css after approval)",
     "copiedOn": "2026-11-30",
     "files": [
       "styles/tokens.css",
