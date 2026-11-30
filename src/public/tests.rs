@@ -138,7 +138,7 @@ fn rss_parses_back() {
     assert_eq!(first.title.as_ref().unwrap().content, "First <script>alert(1)</script>");
     assert_eq!(first.links[0].href, "https://example.com/a?x=1&y=2");
     assert_eq!(first.summary.as_ref().unwrap().content, "<p>Full <em>content</em></p>");
-    assert_eq!(first.published.unwrap().timestamp().as_second(), 1_700_000_100);
+    assert_eq!(first.published.as_ref().unwrap().timestamp().as_second(), 1_700_000_100);
     assert!(feed.entries[1].links.is_empty());
 
     let c = collection(ShowContent::Summary, false);
@@ -157,9 +157,9 @@ fn atom_parses_back() {
     let first = &feed.entries[0];
     assert_eq!(first.content.as_ref().unwrap().body.as_deref(), Some("<p>Full <em>content</em></p>"));
     assert_eq!(first.authors[0].name.as_deref(), Some("Ann"));
-    assert_eq!(first.updated.unwrap().timestamp().as_second(), 1_700_000_200);
+    assert_eq!(first.updated.as_ref().unwrap().timestamp().as_second(), 1_700_000_200);
     let second = &feed.entries[1];
-    assert_eq!(second.updated.unwrap().timestamp().as_second(), 1_699_999_000);
+    assert_eq!(second.updated.as_ref().unwrap().timestamp().as_second(), 1_699_999_000);
 }
 
 #[test]
