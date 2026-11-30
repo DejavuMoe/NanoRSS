@@ -41,6 +41,27 @@ export interface Feed {
   paused_reason: string | null;
   redirect_to: string | null;
   created_at: number;
+  github: GithubRef | null;
+}
+
+export type GithubKind = 'releases' | 'commits' | 'tags';
+
+export interface GithubRef {
+  owner: string;
+  name: string;
+  kind: GithubKind;
+  branch: string | null;
+  private: boolean;
+}
+
+export interface GithubToken {
+  configured: boolean;
+  last4: string | null;
+  login: string | null;
+  state: 'valid' | 'invalid' | 'unchecked' | null;
+  validated_at: number | null;
+  rate: { limit: number; remaining: number; reset_at: number } | null;
+  cooldown_until: number | null;
 }
 
 export interface Enclosure {

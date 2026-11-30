@@ -189,14 +189,6 @@
     grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
     gap: 0.75rem;
   }
-  .tag {
-    margin-left: 0.4rem;
-    font-size: 0.75rem;
-    font-weight: 400;
-    padding: 0 0.35rem;
-    border-radius: 4px;
-    background: var(--hover);
-  }
   .full {
     flex-basis: 100%;
   }

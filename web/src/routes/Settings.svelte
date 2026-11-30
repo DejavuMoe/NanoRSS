@@ -4,12 +4,14 @@
   import Feeds from './settings/Feeds.svelte';
   import Folders from './settings/Folders.svelte';
   import General from './settings/General.svelte';
+  import Github from './settings/Github.svelte';
   import Opml from './settings/Opml.svelte';
   import Proxies from './settings/Proxies.svelte';
 
   const sections = [
     { slug: 'feeds', label: '订阅', page: Feeds },
     { slug: 'folders', label: '文件夹', page: Folders },
+    { slug: 'github', label: 'GitHub', page: Github },
     { slug: 'proxies', label: '代理', page: Proxies },
     { slug: 'opml', label: 'OPML', page: Opml },
     { slug: 'general', label: '通用', page: General },
