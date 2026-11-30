@@ -1,0 +1,649 @@
+# NanoRSS 设计文档（v0.1）
+
+> 状态：草案 v0.1 · 2026-11-30
+> 背景与调研：`docs/research/00-synthesis.md`（决策记录见其 §11）及 01–05 原始报告。
+> 本文是实现的唯一依据；与调研报告冲突时以本文为准。
+
+---
+
+## 1. 目标与边界
+
+**一句话**：单容器、单二进制、只依赖 SQLite、默认安全的个人 RSS 阅读器；代理友好、GitHub 一等公民、可以只公开你想公开的那部分。
+
+### 1.1 v0.1 目标
+- 单用户登录（首启一次性 setup token）。
+- 订阅普通 Feed（RSS 0.9x/1.0/2.0、Atom、JSON Feed），一级文件夹。
+- 安全抓取：唯一出站入口 `safehttp`，SSRF 连接时校验，体积/时间上限。
+- 自适应调度、条件请求、退避、自动暂停、去重、保留策略。
+- 命名代理（HTTP/HTTPS/SOCKS5/SOCKS5h），全局默认 + 每 Feed 选择，fail-closed。
+- GitHub 仓库源（releases/commits/tags 子源）+ 单个全局 Token。
+- 公开集合（Collection）：多选 Feed/文件夹 → `/p/{slug}` HTML + RSS/Atom/JSON Feed/OPML。
+- OPML 导入/导出。
+- Svelte 5 SPA：三栏（桌面）/ 单栏（移动）、快捷键、暗色。
+- Docker：distroless static-debian13 nonroot、只读根文件系统。
+
+### 1.2 非目标（v0.1 不做）
+多用户、第三方客户端 API（v0.2 GReader）、全文搜索（v0.2）、媒体代理（v0.2）、全文抓取（v0.2）、过滤规则（v0.2）、WebSub、AI、插件、多级文件夹、PWA 离线。
+
+### 1.3 预算（CI 校验）
+| 指标 | 上限 |
+|---|---|
+| 镜像（压缩，单架构） | 12 MB |
+| 空闲 RSS 内存 | 25 MB |
+| 冷启动到可服务 | 300 ms |
+| 前端产物（gzip，首屏 JS+CSS） | 60 KB |
+| 规模 | 500 feeds / 50 万条目，时间线翻页 p95 < 50 ms |
+
+---
+
+## 2. 总体架构
+
+```
+                    ┌──────────────────────── nanorss 进程 ───────────────────────────┐
+ 浏览器(SPA) ──────▶ │ axum Router                                                       │
+  /api/v1/*         │  ├─ middleware: 安全头/CSP · 请求体上限 · 超时 · 压缩 · 会话 · CSRF  │
+  /assets/*, /*     │  ├─ api::v1        管理端 JSON API ───────────┐                   │
+ 匿名访客 ─────────▶ │  ├─ public (/p/*)  askama SSR，零 JS，无会话 ──┤                   │
+  /p/{slug}         │  └─ static         rust-embed SPA 资源        │                   │
+                    │                                               ▼                   │
+                    │  service 层（feeds / entries / collections / github / proxies）    │
+                    │        │ 读：只读连接池            │ 写：Writer 线程（mpsc 队列）   │
+                    │        ▼                           ▼                              │
+                    │   SQLite (WAL) /data/nanorss.db                                    │
+                    │                                                                   │
+                    │  fetch::Scheduler ──▶ worker(Semaphore 全局 + 每主机) ──▶ safehttp  │──▶ Internet
+                    │                                    │                 (直连/代理)   │
+                    │                                    └─▶ feed::parse → sanitize → store
+                    └───────────────────────────────────────────────────────────────────┘
+```
+
+**四个“唯一”原则**
+1. 唯一出站入口：所有对外 HTTP（Feed、GitHub、代理测试、后续图标/全文）只能经 `safehttp`。
+2. 唯一 HTML 管线：所有第三方 HTML 只能经 `feed::sanitize`（ammonia），入库前完成。
+3. 唯一密钥服务：所有机密字段只能经 `secret::Keyring` 加解密。
+4. 公开面隔离：`public` 模块只能使用 `store::public_*` 投影查询，不得引用管理端 DTO。
+
+---
+
+## 3. 运行与部署
+
+### 3.1 容器
+- 运行镜像：`gcr.io/distroless/static-debian13:nonroot`（UID/GID 65532），ENTRYPOINT `/nanorss`，默认子命令 `serve`。
+- 数据卷：`/data`（SQLite、WAL、自动生成的 KEK）。**必须是本地文件系统**，禁止 NFS/SMB（WAL 不支持网络文件系统）；启动时检测 `statfs` magic，命中网络 FS 拒绝启动（可用 `NANORSS_ALLOW_NETWORK_FS=1` 强制）。
+- 健康检查：`/nanorss healthcheck`（请求本地 `/healthz`，退出码 0/1）。
+- compose 加固：`read_only: true`、`cap_drop: [ALL]`、`no-new-privileges`、`tmpfs /tmp`、`pids_limit`、`mem_limit`、端口仅绑定 `127.0.0.1`（前置反代做 TLS）。
+
+### 3.2 子命令
+| 命令 | 作用 |
+|---|---|
+| `nanorss serve` | 默认，启动服务 |
+| `nanorss healthcheck` | 容器健康检查 |
+| `nanorss reset-password` | 交互/从 stdin 重置管理员密码并撤销全部会话 |
+| `nanorss rotate-key` | 生成新 DEK，重加密机密字段（v0.1 可只做 KEK 重包裹） |
+| `nanorss version` | 打印版本 |
+
+参数解析手写（子命令 + 环境变量），不引入 clap。
+
+### 3.3 配置（环境变量，`NANORSS_` 前缀）
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `LISTEN` | `0.0.0.0:8080` | 监听地址 |
+| `DATA_DIR` | `/data` | 数据目录 |
+| `BASE_URL` | 必填（开发可省略=`http://localhost:8080`） | 外部访问地址；用于 Origin 校验、公开 Feed 绝对链接、cookie 策略 |
+| `KEK_FILE` | `/run/secrets/nanorss_kek` | 32 字节 KEK（原始或 base64）。不存在时首启生成 `${DATA_DIR}/kek` 并告警 |
+| `TRUSTED_PROXIES` | 空 | 可信反代 CIDR，逗号分隔；仅这些来源的 `X-Forwarded-For/Proto` 被采信 |
+| `FETCH_CONCURRENCY` | `8` | 全局并发抓取 |
+| `FETCH_PER_HOST` | `2` | 单主机并发 |
+| `FETCH_TIMEOUT` | `20s` | 单请求总超时 |
+| `FETCH_MAX_BODY` | `15MiB` | 解压后最大响应体 |
+| `FETCH_ALLOW_CIDRS` | 空 | 允许访问的私网 CIDR，逗号分隔（默认一律拒绝私网目标） |
+| `FETCH_ALLOW_PORTS` | 空 | 在 80/443 之外额外允许的目标端口，逗号分隔 |
+| `LOG` | `info` | tracing 过滤表达式 |
+| `LOG_FORMAT` | `text` | `text` / `json` |
+| `ALLOW_NETWORK_FS` | `0` | 见 3.1 |
+
+运行时可变设置（全局默认代理、保留天数、默认轮询间隔、快捷键开关等）存 `settings` 表，经 UI 修改。
+
+### 3.4 首次启动
+1. 无用户时生成 128-bit 一次性 setup token，打印到日志（`WARN` 级，单行）。
+2. SPA 检测 `GET /api/v1/auth/state` 返回 `needs_setup` → 显示 setup 页，要求 token + 用户名 + 密码。
+3. 成功后 token 失效；之后 setup 接口永久 404。
+
+---
+
+## 4. 数据模型
+
+### 4.1 约定
+- SQLite，`PRAGMA journal_mode=WAL; synchronous=NORMAL; foreign_keys=ON; busy_timeout=5000;` 每个连接设置；`temp_store=MEMORY`。
+- 所有表 `STRICT`。时间统一 Unix 秒 `INTEGER`（UTC）。
+- 写入唯一路径：`store::Writer`（独立 OS 线程持有唯一写连接，经 `mpsc` 接收闭包，事务内执行）；读走 `r2d2` 风格的小型只读连接池（4 连接，`query_only=ON`）。
+- 迁移：`PRAGMA user_version` + `migrations/NNNN_*.sql`（`include_str!` 嵌入），启动时单事务依次执行；失败即退出。
+- 内部 ID 为整数；对外暴露的公开标识只有 Collection slug。
+- 定期维护：每日 `PRAGMA optimize`；保留清理后 `PRAGMA incremental_vacuum`（`auto_vacuum=INCREMENTAL` 于首次建库设置）；`wal_checkpoint(TRUNCATE)` 在空闲时执行。
+- 备份：`VACUUM INTO '/data/backup-YYYYMMDD.db'`（v0.1 提供 API/CLI 触发）。
+
+### 4.2 Schema（`migrations/0001_init.sql`）
+
+```sql
+-- 运行时设置（键值）
+CREATE TABLE settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL              -- JSON 编码
+) STRICT;
+
+-- 单用户
+CREATE TABLE users (
+  id                  INTEGER PRIMARY KEY CHECK (id = 1),
+  username            TEXT    NOT NULL,
+  password_hash       TEXT    NOT NULL,   -- argon2id PHC 字符串
+  password_changed_at INTEGER NOT NULL,
+  created_at          INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE sessions (
+  id_hash      BLOB    PRIMARY KEY,       -- SHA-256(会话 token)
+  csrf_token   BLOB    NOT NULL,          -- 32 字节随机
+  created_at   INTEGER NOT NULL,
+  last_seen_at INTEGER NOT NULL,
+  expires_at   INTEGER NOT NULL,          -- 绝对过期
+  user_agent   TEXT,
+  ip           TEXT
+) STRICT;
+
+CREATE TABLE login_throttle (
+  key          TEXT    PRIMARY KEY,       -- 'ip:<addr>' / 'user'
+  failures     INTEGER NOT NULL,
+  window_start INTEGER NOT NULL,
+  locked_until INTEGER
+) STRICT;
+
+-- 被 KEK 包裹的数据密钥
+CREATE TABLE keyring (
+  id          INTEGER PRIMARY KEY,
+  wrapped_dek BLOB    NOT NULL,           -- AES-256-GCM(KEK, DEK)
+  nonce       BLOB    NOT NULL,
+  active      INTEGER NOT NULL CHECK (active IN (0,1)),
+  created_at  INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE folders (
+  id         INTEGER PRIMARY KEY,
+  name       TEXT    NOT NULL COLLATE NOCASE UNIQUE,
+  position   INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE proxies (
+  id           INTEGER PRIMARY KEY,
+  name         TEXT    NOT NULL COLLATE NOCASE UNIQUE,
+  scheme       TEXT    NOT NULL CHECK (scheme IN ('http','https','socks5','socks5h')),
+  host         TEXT    NOT NULL,
+  port         INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
+  username     TEXT,
+  password_enc BLOB,                      -- secret::Sealed
+  created_at   INTEGER NOT NULL,
+  updated_at   INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE feeds (
+  id               INTEGER PRIMARY KEY,
+  kind             TEXT    NOT NULL CHECK (kind IN ('feed','github')),
+  url              TEXT    NOT NULL UNIQUE,   -- 抓取地址（不含凭据）
+  site_url         TEXT,
+  title            TEXT    NOT NULL,          -- 来自源
+  user_title       TEXT,                      -- 用户重命名
+  description      TEXT,
+  folder_id        INTEGER REFERENCES folders(id) ON DELETE SET NULL,
+  proxy_mode       TEXT    NOT NULL DEFAULT 'inherit'
+                           CHECK (proxy_mode IN ('inherit','direct','proxy')),
+  proxy_id         INTEGER REFERENCES proxies(id) ON DELETE RESTRICT,
+  enabled          INTEGER NOT NULL DEFAULT 1,
+  -- 调度
+  interval_override INTEGER,                  -- 秒；NULL = 自适应
+  next_fetch_at    INTEGER NOT NULL,
+  last_fetched_at  INTEGER,
+  last_success_at  INTEGER,
+  etag             TEXT,
+  last_modified    TEXT,
+  ttl_floor        INTEGER,                   -- 来自 RSS ttl / Cache-Control，秒
+  skip_hours       INTEGER NOT NULL DEFAULT 0,-- 位图 bit0..23
+  skip_days        INTEGER NOT NULL DEFAULT 0,-- 位图 bit0..6（周日=0）
+  error_count      INTEGER NOT NULL DEFAULT 0,
+  last_error       TEXT,                      -- 已脱敏
+  paused_reason    TEXT,                      -- 自动暂停原因
+  created_at       INTEGER NOT NULL,
+  updated_at       INTEGER NOT NULL,
+  CHECK ((proxy_mode = 'proxy') = (proxy_id IS NOT NULL))
+) STRICT;
+CREATE INDEX feeds_due    ON feeds(next_fetch_at) WHERE enabled = 1;
+CREATE INDEX feeds_folder ON feeds(folder_id);
+
+CREATE TABLE entries (
+  id            INTEGER PRIMARY KEY,
+  feed_id       INTEGER NOT NULL REFERENCES feeds(id) ON DELETE CASCADE,
+  dedupe_key    TEXT    NOT NULL,
+  url           TEXT,
+  title         TEXT    NOT NULL,
+  author        TEXT,
+  content_html  TEXT,                     -- 已清洗
+  summary_text  TEXT,                     -- 纯文本，≤ 500 字符
+  enclosures    TEXT,                     -- JSON 数组 [{url,type,length}]
+  content_hash  BLOB    NOT NULL,         -- 用于检测更新
+  published_at  INTEGER,
+  updated_at    INTEGER,
+  first_seen_at INTEGER NOT NULL,
+  sort_at       INTEGER NOT NULL,         -- min(published_at, first_seen_at)，防未来时间置顶
+  read_at       INTEGER,
+  starred_at    INTEGER,
+  UNIQUE (feed_id, dedupe_key)
+) STRICT;
+CREATE INDEX entries_timeline ON entries(sort_at DESC, id DESC);
+CREATE INDEX entries_feed     ON entries(feed_id, sort_at DESC, id DESC);
+CREATE INDEX entries_unread   ON entries(feed_id, sort_at DESC, id DESC) WHERE read_at IS NULL;
+CREATE INDEX entries_starred  ON entries(starred_at DESC, id DESC)      WHERE starred_at IS NOT NULL;
+
+-- 被清理/删除的条目，防止源中旧条目“复活”为未读
+CREATE TABLE entry_tombstones (
+  feed_id    INTEGER NOT NULL REFERENCES feeds(id) ON DELETE CASCADE,
+  dedupe_key TEXT    NOT NULL,
+  deleted_at INTEGER NOT NULL,
+  PRIMARY KEY (feed_id, dedupe_key)
+) STRICT, WITHOUT ROWID;
+
+-- GitHub
+CREATE TABLE github_token (
+  id             INTEGER PRIMARY KEY CHECK (id = 1),
+  token_enc      BLOB    NOT NULL,
+  last4          TEXT    NOT NULL,
+  login          TEXT,
+  state          TEXT    NOT NULL CHECK (state IN ('valid','invalid','unchecked')),
+  validated_at   INTEGER,
+  rate_limit     INTEGER,
+  rate_remaining INTEGER,
+  rate_reset_at  INTEGER,
+  cooldown_until INTEGER,
+  updated_at     INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE github_repos (
+  id             INTEGER PRIMARY KEY,
+  gh_id          INTEGER UNIQUE,            -- GitHub repo id（改名不变）
+  owner          TEXT    NOT NULL,
+  name           TEXT    NOT NULL,
+  default_branch TEXT,
+  is_private     INTEGER NOT NULL DEFAULT 0,
+  checked_at     INTEGER,
+  created_at     INTEGER NOT NULL,
+  UNIQUE (owner, name)
+) STRICT;
+
+CREATE TABLE github_sources (
+  feed_id       INTEGER PRIMARY KEY REFERENCES feeds(id) ON DELETE CASCADE,
+  repo_id       INTEGER NOT NULL REFERENCES github_repos(id) ON DELETE CASCADE,
+  kind          TEXT    NOT NULL CHECK (kind IN ('releases','commits','tags')),
+  branch        TEXT,                       -- commits 用
+  branch_mode   TEXT    NOT NULL DEFAULT 'default' CHECK (branch_mode IN ('default','pinned')),
+  backfilled_at INTEGER,
+  UNIQUE (repo_id, kind, branch)
+) STRICT;
+
+-- 公开集合
+CREATE TABLE collections (
+  id               INTEGER PRIMARY KEY,
+  slug             TEXT    NOT NULL UNIQUE COLLATE NOCASE,
+  title            TEXT    NOT NULL,
+  description      TEXT,
+  enabled          INTEGER NOT NULL DEFAULT 0,
+  show_content     TEXT    NOT NULL DEFAULT 'summary'
+                           CHECK (show_content IN ('title','summary','full')),
+  hide_source_urls INTEGER NOT NULL DEFAULT 1,
+  noindex          INTEGER NOT NULL DEFAULT 1,
+  publish_opml     INTEGER NOT NULL DEFAULT 0,
+  max_items        INTEGER NOT NULL DEFAULT 50 CHECK (max_items BETWEEN 1 AND 500),
+  created_at       INTEGER NOT NULL,
+  updated_at       INTEGER NOT NULL
+) STRICT;
+CREATE TABLE collection_feeds (
+  collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+  feed_id       INTEGER NOT NULL REFERENCES feeds(id)       ON DELETE CASCADE,
+  PRIMARY KEY (collection_id, feed_id)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE collection_folders (
+  collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+  folder_id     INTEGER NOT NULL REFERENCES folders(id)     ON DELETE CASCADE,
+  PRIMARY KEY (collection_id, folder_id)
+) STRICT, WITHOUT ROWID;
+```
+
+### 4.3 关键规则
+- **去重键**优先级：Atom `id` > JSON Feed `id` > RSS `guid`（原样，不透明）> 规范化 `link`（去 fragment、排序 query、去常见追踪参数）> `SHA-256(title + published)`。`feed-rs` 的 `Entry.id` 在无 id 时会生成哈希，需区分“源提供的 id”与生成值。
+- **插入**：`(feed_id, dedupe_key)` 已存在 → 若 `content_hash` 变化则更新内容，不改读状态；存在 tombstone → 跳过；`published_at` 早于保留窗口 → 跳过。
+- **保留**（默认，`settings` 可改）：已读且未星标 60 天、未读 180 天后删除并写 tombstone；星标永久。tombstone 保留 400 天。
+- **私有仓库**：`github_repos.is_private = 1` 的子源在公开查询中强制排除，且 UI 禁止加入集合。
+- **公开集合成员** = `collection_feeds` ∪ （`collection_folders` 下的全部 feeds），排除 `enabled=0` 的 feed 与私有仓库子源。
+
+---
+
+## 5. 抓取子系统
+
+### 5.1 调度器
+- 单个 tokio 任务，每 30 s（或被“立即刷新”唤醒）查询 `feeds_due`：`enabled=1 AND next_fetch_at <= now ORDER BY next_fetch_at LIMIT 64`。
+- 已在途的 feed 记于内存 `HashSet` 防重复派发。
+- 并发：全局 `Semaphore(FETCH_CONCURRENCY)` + 每主机 `Semaphore(FETCH_PER_HOST)`（`DashMap<host, Arc<Semaphore>>`，空闲回收）。
+- 手动刷新：单 feed 60 s 内最多一次；“全部刷新”只是把 `next_fetch_at` 置为 now。
+
+### 5.2 下一次抓取时间
+```
+base     = interval_override ?? settings.default_interval (3600 s)
+observed = 近 14 天新条目到达间隔中位数（≥3 条才启用）
+target   = interval_override ?? clamp(observed / 2, 300 s, 86400 s) ?? base
+floor    = max(ttl_floor, Cache-Control max-age, Expires) // 不早于
+next     = now + max(target, floor) ± 10% 抖动
+若落在 skip_hours/skip_days → 推到下一个允许时刻；next ≤ now + 24 h
+```
+失败：`Retry-After` 最优先；429/503 无该头 → 5 min 起指数退避（×2，上限 6 h）；其他错误同样退避；`error_count ≥ 10` 且最近一次成功 > 7 天 → 自动暂停，写 `paused_reason`，UI 显示。成功 → `error_count = 0`。
+
+### 5.3 单次抓取流程
+```
+safehttp.get(url, proxy, {If-None-Match, If-Modified-Since})
+  304 → 更新 last_fetched_at / next_fetch_at，结束
+  200 → 读取 body（解压后 ≤ FETCH_MAX_BODY）
+      → 编码：HTTP charset > XML 声明 > BOM > UTF-8（feed-rs 内部处理 + 预检）
+      → feed-rs 解析（拒绝 DOCTYPE；条目上限 1000）
+      → 每条：规范化 → 相对链接以 entry/feed base 解析 → ammonia 清洗 → 纯文本摘要
+      → Writer 事务：upsert entries、更新 feed 元数据与 ETag/Last-Modified
+  永久重定向(301/308) → 连续 3 次一致后更新 feeds.url
+  4xx/5xx/网络错误 → 退避（§5.2）
+```
+
+### 5.4 safehttp（SSRF 防护核心）
+- 只允许 `http`/`https`；端口默认仅 80/443（`FETCH_ALLOW_PORTS` 追加）；URL ≤ 8 KiB；拒绝 userinfo；拒绝 `localhost`/`*.localhost` 主机名。
+- **地址判定**：IPv4-mapped、NAT64 `64:ff9b::/96`、6to4 `2002::/16` 先解出内嵌 IPv4 再判定；IPv6 只放行 `2000::/3` 中除 `2001::/23`（含 Teredo）、`2001:db8::/32`、`3fff::/20` 以外的地址（`64:ff9b:1::/48` 等其余一律拒绝）；按 IANA Special-Purpose Registry 中 “Globally Reachable = False” 全量拒绝（含 `0/8`、`10/8`、`100.64/10`、`127/8`、`169.254/16`、`172.16/12`、`192.0.0/24`、`192.168/16`、`198.18/15`、文档网段、`224/4`、`240/4`、`::1`、`fc00::/7`、`fe80::/10`、`fec0::/10`、`ff00::/8` 等）及显式云元数据地址（`168.63.129.16`、`100.100.100.200` 等）。表以常量维护并有单元测试矩阵。`FETCH_ALLOW_CIDRS` 可显式放行。
+- **直连**：reqwest 自定义 `dns_resolver`：解析 A/AAAA → 任一地址不合规即整体拒绝 → 只把合规地址交给连接器（连接用已校验 IP，SNI/Host 保持原域名，杜绝 DNS rebinding）。URL 主机为 IP 字面量时在请求前直接校验。
+- **重定向**：自定义 `redirect::Policy`，≤ 3 跳，每跳重新校验 URL；跨主机时 reqwest 默认剥离 `Authorization`/`Cookie`。
+- **代理**（命名代理实体；代理地址本身允许是私网，例如 `127.0.0.1:1080`、同 compose 网络的 sidecar）：
+  - `http`/`https`：目标主机名由代理解析 → 应用只能做主机名/字面量 IP 校验，UI 标注“私网防护边界在代理侧”。
+  - `socks5`：**本地解析 + 校验后以 IP 发送给代理**（真正的 local-DNS 语义）。
+  - `socks5h`：代理端解析（防 DNS 污染/泄露）；同 http 代理，仅主机名级校验 + UI 提示。
+  - 失败 fail-closed，绝不静默直连。
+  - 实现：每个代理配置一个缓存的 `reqwest::Client`（键 = proxy_id + updated_at）。
+  - ✅ **M1 Spike 结论**：reqwest 0.13.5 的 `socks5://` 模式在连接代理前调用 client 的自定义 `dns_resolver`，并以解析出的 IP（ATYP=1/4）发起 CONNECT；`socks5h` 发送域名（ATYP=3）。两点约束已落实：① resolver 绝不返回空列表（否则 reqwest 回退为把主机名交给代理）；② 代理自身主机名也经同一 resolver 解析，故对其豁免（代理可位于 localhost/私网 sidecar）。测试 `src/safehttp/tests.rs` 用进程内假 SOCKS5 服务器验证：内网域名在到达代理前被拒、代理只收到已校验 IP。
+  - 重定向改为**手动跟随**（`redirect::Policy::none()`）：每跳 `check_url`；离开原 origin 时丢弃全部附加请求头（含 `Authorization`、条件请求头）；全部为 301/308 时标记 `permanent_redirect`。
+- **资源限制**：连接 10 s、总 20 s（可配）、响应头 64 KiB、解压后 body 上限（流式计数）、gzip/br/deflate 解压。
+- **请求头**：`User-Agent: NanoRSS/<ver> (+https://<项目主页>)`；不发送 Cookie；不发送 Referer。
+- **日志脱敏**：URL query 中的 `token|key|secret|password|sig|code|auth` 值、userinfo、`Authorization`、代理密码。
+
+### 5.5 HTML 清洗（ammonia）
+- 允许：`p br hr h1-h6 blockquote pre code em strong b i u s sub sup small ul ol li dl dt dd a img figure figcaption table thead tbody tfoot tr th td caption picture source video audio details summary abbr cite q time mark del ins`。
+- 属性：`a[href title]`、`img[src alt title width height]`、`source[src srcset type media]`（v0.1 先去除 `srcset`）、`video/audio[src controls poster]`、`td/th[colspan rowspan]`、`time[datetime]`。
+- URL scheme 仅 `http`/`https`（`mailto` 仅限 `a`）；相对 URL 先解析为绝对。
+- `a` 强制 `rel="noopener noreferrer nofollow"`、`target="_blank"`；`img` 加 `loading="lazy" referrerpolicy="no-referrer"`。
+- 移除：script/style/iframe/object/embed/form/svg/math、所有 `on*`、`style`、`class`、`id`、`data-*`。
+- 输入上限：单条正文 1 MiB，超出截断为纯文本摘要。
+
+---
+
+## 6. GitHub 源
+
+### 6.1 添加流程
+1. 输入 `owner/repo` 或 GitHub URL → 规范化。
+2. 有 Token：`GET https://api.github.com/repos/{owner}/{repo}` 取 `id`、`default_branch`、`private`；无 Token：抓取 `releases.atom` 验证存在性，`default_branch` 留空（commits 子源用 `commits.atom` 默认分支）。
+3. 用户勾选子源：`releases`（默认✓）、`commits`（默认✓，默认分支或指定分支）、`tags`（默认✗）。
+4. 每个子源建一条 `feeds(kind='github')` + `github_sources`；同一仓库共享 `github_repos` 行。
+5. 首次回填：有 Token 时用 REST（releases 30、commits 50、tags 50 条），否则只取 Atom 窗口。
+
+### 6.2 抓取
+- 快路径：`https://github.com/{o}/{r}/releases.atom`、`/tags.atom`、`/commits/{branch}.atom`（或 `/commits.atom`），条件 GET，走 safehttp（同普通 Feed，**不带 Token**，不消耗 API 额度）。
+- REST 仅用于：添加时校验、首次回填、每 24 h 刷新仓库元数据（改名/转私有/默认分支变化）。
+- 仓库转为私有 → 子源自动退出所有公开集合并在 UI 提示。
+
+### 6.3 Token（单个全局）
+- 设置页粘贴 → `GET /user` 校验 → 存 `token_enc`、`last4`、`login`；之后界面只显示 `****last4`。
+- 引导文案：fine-grained PAT，Repository access = `Public repositories (read-only)`，不加权限，90–180 天过期。
+- 仅当请求主机为 `api.github.com` 时附加 `Authorization: Bearer`；由专用 `github::Client` 负责，Feed 抓取路径无法拿到 Token。
+- 从响应头更新 `rate_*`；`401` → `state='invalid'`，停止 REST 调用并在 UI 告警；`403/429` → 按 `Retry-After` / `x-ratelimit-reset` 写 `cooldown_until`；REST 不可用时一切退化为 Atom。
+- GitHub 请求遵循对应子源 feed 的代理选择（Atom）与全局默认代理（REST）。
+
+---
+
+## 7. 公开集合（Collection）
+
+### 7.1 路由（同域，`/p/` 前缀）
+| 路径 | 输出 |
+|---|---|
+| `GET /p/{slug}` | HTML（askama，零 JS） |
+| `GET /p/{slug}/feed.xml` | RSS 2.0 |
+| `GET /p/{slug}/feed.atom` | Atom 1.0 |
+| `GET /p/{slug}/feed.json` | JSON Feed 1.1 |
+| `GET /p/{slug}/subscriptions.opml` | OPML（仅 `publish_opml=1`） |
+| `GET /p/{slug}?before={cursor}` | HTML 翻页 |
+
+### 7.2 行为
+- `enabled=0` 或 slug 不存在 → 统一 404（不区分）。
+- slug：默认 `base32(16 随机字节)` 小写；可自定义 `[a-z0-9-]{3,64}`，保留字黑名单；支持“轮换 slug”。
+- 输出字段由 `PublicEntry` 投影决定：标题、链接（`hide_source_urls` 时仍保留文章链接，但隐藏 feed URL/site URL）、作者、时间、内容（按 `show_content`）、来源 feed 显示名。**绝不**输出读/星标状态、内部 ID、错误信息、代理信息。
+- 缓存：`ETag = SHA-256(collection.updated_at, max(first_seen_at), count)`；`Cache-Control: public, max-age=60, stale-while-revalidate=300`；支持 304。
+- 头：`X-Robots-Tag: noindex, nofollow`（`noindex=1` 时）；`Referrer-Policy: no-referrer`；CSP `default-src 'none'; img-src https: http: data:; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`。
+- `/p/*` 路由层**不挂会话中间件**，不读取任何 cookie。
+- 简单限流：每 IP 每分钟 120 次（内存令牌桶）。
+
+---
+
+## 8. 认证、会话与机密
+
+### 8.1 密码
+- argon2id，m=64 MiB、t=3、p=1（启动时若机器内存 < 256 MiB 降为 m=19 MiB、t=2），PHC 字符串存储；参数升级后登录时透明重哈希。
+- 全局 Argon2 并发 = 1（Semaphore），防登录接口被用作内存 DoS。
+- 密码长度 12–1024；常见弱密码短表拒绝。
+- 修改密码需旧密码，成功后撤销其他全部会话。
+
+### 8.2 会话与 CSRF
+- 会话 token 32 字节随机，库中只存 SHA-256；绝对过期 30 天，空闲过期 7 天。
+- Cookie：`BASE_URL` 为 https → `__Host-nanorss=…; Path=/; Secure; HttpOnly; SameSite=Strict`；为 http（局域网/开发）→ `nanorss=…; Path=/; HttpOnly; SameSite=Strict` 并在 UI 顶部显示“未启用 HTTPS”警告。
+- CSRF：会话绑定的 `csrf_token` 通过 `GET /api/v1/auth/state` 返回给 SPA，所有非 GET 请求须带 `X-CSRF-Token`；同时校验 `Origin`（或 `Sec-Fetch-Site: same-origin`）与 `BASE_URL` 一致。
+- 登录限速：按 IP 与用户双维度，5 次失败后渐进延迟（1 s, 2 s, 4 s … 上限 60 s），计数持久化；未知用户名执行 dummy hash。
+- 登录成功轮换会话；登出 POST + CSRF。
+
+### 8.3 机密存储（`secret` 模块）
+- KEK：`KEK_FILE` 读取（32 字节；支持 raw/base64/hex）；缺失时生成 `${DATA_DIR}/kek`（0400）并 `WARN`：“KEK 与数据库同卷，仅防单独泄露 DB 文件”。
+- DEK：首次启动生成，AES-256-GCM(KEK) 包裹存 `keyring`。
+- 字段加密：`Sealed = version(1B) | key_id(4B) | nonce(12B) | ciphertext+tag`；AAD = `"{table}.{column}:{row_id}"`。
+- 覆盖字段：`proxies.password_enc`、`github_token.token_enc`（v0.2 起：Feed 自定义认证头）。
+- 内存中解密后的机密用 `zeroize`/`secrecy` 包装，`Debug` 输出 `***`。
+
+### 8.4 安全响应头（管理端）
+```
+Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self';
+  img-src 'self' https: http: data:; media-src https: http:; connect-src 'self';
+  object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'
+X-Content-Type-Options: nosniff
+Referrer-Policy: no-referrer
+Permissions-Policy: camera=(), microphone=(), geolocation=()
+Cross-Origin-Opener-Policy: same-origin
+Strict-Transport-Security: max-age=31536000   (仅 https)
+Cache-Control: no-store                        (/api/v1/*)
+```
+说明：v0.1 无媒体代理，Feed 图片直接从源加载（`referrerpolicy=no-referrer`），因此 `img-src` 放开 http/https；v0.2 媒体代理上线后收紧为 `'self'`（可配置）。
+
+---
+
+## 9. 管理端 API（`/api/v1`）
+
+通用：JSON；错误体 `{ "error": { "code": "snake_case", "message": "…" } }`；分页用不透明游标 `cursor`（base64url 编码的 `(sort_at,id)`）；所有类型由 Rust 定义并经 `ts-rs` 导出到 `web/src/lib/api/types/`。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/auth/state` | `{ needs_setup, authenticated, username?, csrf_token?, https }` |
+| POST | `/auth/setup` | `{ setup_token, username, password }` |
+| POST | `/auth/login` | `{ username, password }` |
+| POST | `/auth/logout` | |
+| POST | `/auth/password` | `{ current, new }`，撤销其他会话 |
+| GET | `/counters` | 各 feed/folder 未读数、星标数 |
+| GET | `/folders` | |
+| POST | `/folders` | `{ name }` |
+| PATCH | `/folders/{id}` | `{ name?, position? }` |
+| DELETE | `/folders/{id}` | 其下 feed 变为未分类 |
+| GET | `/feeds` | 列表（含状态、错误、下次抓取时间） |
+| POST | `/feeds/discover` | `{ url }` → 若为 HTML 页面则返回候选 feed 列表 |
+| POST | `/feeds` | `{ url, folder_id?, proxy_mode, proxy_id?, title? }` |
+| GET | `/feeds/{id}` | |
+| PATCH | `/feeds/{id}` | 改名、文件夹、代理、启用、间隔 |
+| DELETE | `/feeds/{id}` | |
+| POST | `/feeds/{id}/refresh` | 立即抓取（限速） |
+| POST | `/feeds/refresh` | 全部刷新 |
+| GET | `/entries` | `?view=all\|unread\|starred&feed_id&folder_id&cursor&limit(≤100)&order=desc\|asc` |
+| GET | `/entries/{id}` | 含 `content_html` |
+| PATCH | `/entries/{id}` | `{ read?, starred? }` |
+| POST | `/entries/mark-read` | `{ ids: [] }` 或 `{ scope: {view,feed_id?,folder_id?}, before: cursor }` |
+| GET | `/github/token` | `{ configured, last4, login, state, rate }` |
+| PUT | `/github/token` | `{ token }` → 校验并保存 |
+| DELETE | `/github/token` | |
+| POST | `/github/repos` | `{ repo, sources: [{kind, branch?}], folder_id?, proxy_mode, proxy_id? }` |
+| GET/POST | `/proxies` | |
+| PATCH/DELETE | `/proxies/{id}` | 删除被引用的代理 → 409 |
+| POST | `/proxies/{id}/test` | 经代理 TLS 握手 `github.com:443`，返回耗时/错误 |
+| GET/PATCH | `/settings` | 全局默认代理、默认间隔、保留天数、快捷键开关、每页条数 |
+| GET/POST | `/collections` | |
+| GET/PATCH/DELETE | `/collections/{id}` | 含成员 `feed_ids`、`folder_ids` |
+| POST | `/collections/{id}/rotate-slug` | |
+| GET | `/opml/export` | `text/x-opml` 下载 |
+| POST | `/opml/import` | multipart，≤ 2 MiB；返回导入/跳过/失败统计 |
+| GET | `/system/status` | 版本、启动时间、在途抓取、DB 大小、警告（KEK 同卷、未 https） |
+| POST | `/system/backup` | `VACUUM INTO` 到 `/data/backups/` |
+
+非 API：`GET /healthz`（无鉴权，返回 `ok`），`GET /assets/*`（长期缓存），其余 `GET /*` 回退 SPA `index.html`（`/p/*`、`/api/*` 除外）。
+
+---
+
+## 10. 前端（`web/`）
+
+### 10.1 技术
+Svelte 5（runes）+ TypeScript 6 + Vite 8；pnpm；无 UI 框架、无 CSS 框架；手写 CSS（CSS 变量主题）。
+
+### 10.2 结构
+```
+web/
+  index.html
+  src/
+    main.ts
+    App.svelte                 布局壳 + 路由出口
+    lib/
+      router.svelte.ts         ~60 行 history 路由：模式匹配、参数、<a> 拦截、scroll 恢复
+      api/client.ts            fetch 封装：CSRF 头、401 → /login、错误类型
+      api/types/               ts-rs 生成（勿手改）
+      stores/*.svelte.ts       session、counters、entries、settings（runes 状态）
+      keyboard.ts              快捷键分发（可在设置中关闭）
+    routes/
+      Login.svelte Setup.svelte Reader.svelte Settings*.svelte Collections.svelte
+    components/
+      Sidebar.svelte EntryList.svelte EntryView.svelte FeedForm.svelte …
+    styles/
+      base.css theme.css
+```
+
+### 10.3 路由
+| 路径 | 页面 |
+|---|---|
+| `/login`、`/setup` | 登录 / 首次设置 |
+| `/` → `/unread` | |
+| `/unread`、`/all`、`/starred` | 阅读器（三栏） |
+| `/folder/:id`、`/feed/:id` | 阅读器（限定范围） |
+| `…?entry=:id` | 打开文章（移动端为独立视图） |
+| `/settings/feeds` `/settings/folders` `/settings/proxies` `/settings/github` `/settings/opml` `/settings/account` `/settings/general` | 设置 |
+| `/collections`、`/collections/:id` | 公开集合管理 |
+
+### 10.4 交互
+- 布局：≥ 1024 px 三栏（侧栏 / 列表 / 正文）；768–1023 px 两栏；< 768 px 单栏堆叠。
+- 列表：游标分页 + “加载更多”（IntersectionObserver 自动触发可选）。
+- 打开文章即标记已读（可在设置关闭）；乐观更新 + 失败回滚。
+- 快捷键：`j/k` 下/上一篇，`n/p` 同 j/k 但不打开，`o`/`Enter` 打开，`v` 打开原文，`m` 切换已读，`s` 切换星标，`Shift+A` 当前范围全部已读（二次确认），`r` 刷新，`g u`/`g a`/`g s` 跳转未读/全部/星标，`?` 帮助，`Esc` 关闭。输入框聚焦时禁用；设置可整体关闭（WCAG 2.1.4）。
+- 主题：跟随系统 + 手动切换（`localStorage`）。
+- 正文渲染：`{@html entry.content_html}` **仅限**该字段（服务端已清洗）；其它字段一律文本插值。
+
+---
+
+## 11. 工程约定
+
+### 11.1 目录
+```
+NanoRSS/
+  mise.toml                工具链与任务（唯一入口）
+  Cargo.toml  Cargo.lock
+  build.rs                 确保 web/dist 存在（rust-embed 需要）
+  migrations/0001_init.sql
+  src/
+    main.rs  cli.rs  config.rs  error.rs
+    store/{mod.rs, writer.rs, migrate.rs, queries/…}
+    safehttp/{mod.rs, addr.rs, resolver.rs, proxy.rs}
+    fetch/{scheduler.rs, worker.rs, interval.rs}
+    feed/{parse.rs, sanitize.rs, normalize.rs}
+    github/  secret/  auth/  opml/
+    api/v1/{mod.rs, auth.rs, feeds.rs, …}
+    public/{mod.rs, render.rs}  templates/ (askama)
+    web/{mod.rs, security_headers.rs, static_files.rs}
+  web/                     Svelte SPA
+  docs/  compose.yaml  Dockerfile  .dockerignore
+```
+v0.1 单 crate；超过约 15k 行再拆 workspace。
+
+### 11.2 工具链（mise）
+`mise.toml` 固定：`rust`（含 `x86_64/aarch64-unknown-linux-musl` targets、clippy、rustfmt）、`node`（LTS 26）、`pnpm`、`zig`、`cargo-zigbuild`。Windows 与 WSL 共用同一文件；**Rust 编译/测试在 WSL 进行**（Windows 未装 MSVC，rusqlite bundled 需要 C 编译器）。
+
+主要任务：`mise run dev`（axum + vite dev）、`mise run build`、`mise run test`、`mise run lint`、`mise run docker`、`mise run types`（ts-rs 导出）。
+
+### 11.3 供应链
+- `Cargo.lock`、`pnpm-lock.yaml` 入库；pnpm `minimumReleaseAge` = 7 天；CI 跑 `cargo deny`（许可证 + 漏洞）与 `pnpm audit`。
+- Dockerfile 基础镜像固定 digest（发布前替换 tag 为 digest）。
+- 发布：buildx 多架构（amd64/arm64）、SBOM + provenance、cosign 签名（v0.3）。
+
+### 11.4 测试策略
+| 层 | 内容 |
+|---|---|
+| 单元 | 地址分类矩阵（含 NAT64/映射/元数据）、间隔计算、去重键、清洗白名单（含 XSS 语料）、Sealed 编解码、游标 |
+| 集成 | 内存 SQLite + 本地 `axum` 假源：304、429+Retry-After、重定向到内网、DNS 指向 127.0.0.1、超大 body、DOCTYPE 拒绝、tombstone 防复活 |
+| API | 会话/CSRF/Origin、setup 一次性、限速、公开页不泄露字段（快照测试） |
+| 前端 | `svelte-check` 类型检查；关键组件 vitest（v0.2） |
+| 手工 | Docker 只读根启动、SOCKS5（本地 `microsocks`/`dante` 容器）联调 |
+
+### 11.5 日志与错误
+`tracing` + `tracing-subscriber`（text/json）；统一脱敏层在 `safehttp` 与 `error` 序列化处实施；对用户返回的错误不含内部细节。
+
+---
+
+## 12. v0.1 里程碑
+
+| # | 里程碑 | 内容 | 验收 |
+|---|---|---|---|
+| M0 | 骨架 | mise、Cargo、Svelte、Dockerfile、迁移框架、`/healthz`、SPA 静态服务、安全头 | `mise run build` 通过；镜像可启动、只读根、healthcheck 绿 |
+| M1 | safehttp + Spike | 地址表、resolver、重定向策略、代理客户端缓存、SOCKS5 本地解析 spike | 地址矩阵测试全绿；`socks5` 指向内网域名被拒 |
+| M2 | 存储 + 抓取 | Writer、调度、解析、清洗、去重、保留、tombstone | 集成测试：304/429/去重/复活/超大 body |
+| M3 | 认证 | setup token、登录、会话、CSRF、限速、改密、KEK/DEK | API 测试全绿 |
+| M4 | 管理 API | folders/feeds/entries/counters/proxies/settings/opml | OPML 导出→导入往返一致 |
+| M5 | 前端阅读器 | 路由、布局、列表/正文、快捷键、主题、设置页 | 桌面/移动手测清单 |
+| M6 | GitHub | 仓库源、Atom 子源、Token 校验、回填、元数据刷新 | 无 Token / 有 Token 两路径均可用 |
+| M7 | 公开集合 | CRUD、askama 页面、4 种 feed 输出、缓存、限流 | 字段泄露快照测试；W3C Feed Validator 通过 |
+| M8 | 加固与发布 | 预算测量、compose 加固、README、镜像多架构 | 预算全部达标；安全基线 P0 清单逐项勾选 |
+
+### 12.1 v0.1 端到端验收
+1. `docker compose up` → 日志出现 setup token → 完成设置并登录。
+2. 添加 Feed，二次抓取命中 304，不重复入库。
+3. 429 + `Retry-After` 后 UI 显示下次重试时间。
+4. 删除/清理后的条目不会因源仍包含而复活。
+5. OPML 导出再导入，Feed 与文件夹一致。
+6. 配置 SOCKS5 代理后抓取走代理；代理停止时抓取失败而非直连。
+7. 添加 `cli/cli`：releases、commits 子源出现条目；无 Token 也能工作。
+8. 公开集合输出 HTML/RSS/Atom/JSON Feed，响应中无读状态、无 feed URL（隐藏时）、无内部 ID，含 `noindex`。
+9. 预算（§1.3）全部达标。
+
+---
+
+## 13. 待验证 / 风险
+
+| 项 | 处理 |
+|---|---|
+| reqwest `socks5` 是否走自定义 resolver | ✅ M1 已验证：会走（见 §5.4），升级 reqwest 时由测试兜底 |
+| feed-rs 对 DOCTYPE/实体的处理 | M2 用语料验证；必要时解析前预扫描拒绝 `<!DOCTYPE` |
+| musl 下默认分配器性能 | 采用 `mimalloc`（仅 musl 目标），M8 对比内存预算 |
+| zig 0.17 与 cargo-zigbuild 0.24 兼容性 | M0 验证，不兼容则回退 zig 版本 |
+| 镜像 12 MB 预算 | M0 起每个里程碑测量 |
+| ts-rs 导出与前端构建顺序 | `mise run types` 纳入 `build` 依赖链 |

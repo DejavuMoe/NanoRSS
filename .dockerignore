@@ -1,0 +1,12 @@
+.git
+.data
+target
+docs
+web/node_modules
+web/dist
+**/*.db
+**/*.db-wal
+**/*.db-shm
+secrets
+.github
+artifacts

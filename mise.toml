@@ -1,0 +1,63 @@
+# NanoRSS toolchain — single source of truth for Windows, WSL and the Docker builder.
+# Rust compilation/tests run in WSL (rusqlite `bundled` needs a C compiler; zig provides it for musl).
+
+[tools]
+rust = { version = "1.100", components = "clippy,rustfmt", targets = "x86_64-unknown-linux-musl,aarch64-unknown-linux-musl" }
+node = "26"
+pnpm = "12.23"
+# Cross/static build tools are only needed on Linux (WSL, CI, Docker builder).
+zig = { version = "0.16", os = ["linux"] }
+"aqua:rust-cross/cargo-zigbuild" = { version = "0.24", os = ["linux"] }
+
+[env]
+# Development defaults only; the container sets its own values.
+NANORSS_BASE_URL = "http://localhost:8080"
+NANORSS_DATA_DIR = "{{config_root}}/.data"
+NANORSS_LOG = "info,nanorss=debug"
+
+[tasks.web-install]
+description = "Install frontend dependencies"
+run = "pnpm -C web install --frozen-lockfile"
+
+[tasks.web-build]
+description = "Build the Svelte SPA into web/dist"
+depends = ["web-install"]
+run = "pnpm -C web build"
+
+[tasks.build]
+description = "Build frontend + release binary for the host"
+depends = ["web-build"]
+run = "cargo build --release --locked"
+
+[tasks.musl]
+description = "Build static musl binaries (amd64 + arm64)"
+depends = ["web-build"]
+run = [
+  "cargo zigbuild --release --locked --target x86_64-unknown-linux-musl",
+  "cargo zigbuild --release --locked --target aarch64-unknown-linux-musl",
+]
+
+[tasks.test]
+description = "Run Rust tests"
+run = "cargo test --locked"
+
+[tasks.lint]
+description = "rustfmt, clippy and svelte-check"
+depends = ["web-install"]
+run = [
+  "cargo fmt --check",
+  "cargo clippy --locked --all-targets -- -D warnings",
+  "pnpm -C web check",
+]
+
+[tasks.dev-server]
+description = "Run the backend (debug) on :8080"
+run = "cargo run -- serve"
+
+[tasks.dev-web]
+description = "Run Vite dev server (proxies /api to :8080)"
+run = "pnpm -C web dev"
+
+[tasks.docker]
+description = "Build the container image"
+run = "docker build -t nanorss:dev ."
