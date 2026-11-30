@@ -351,3 +351,18 @@ fn proxy_scheme_round_trip() {
     assert!(!ProxyScheme::Socks5.resolves_remotely());
     assert!(ProxyScheme::Socks5h.resolves_remotely());
 }
+
+proptest::proptest! {
+    /// Log lines never carry URL credentials or secret-looking query values.
+    #[test]
+    fn redact_hides_secrets(
+        key in proptest::sample::select(vec!["token", "API_KEY", "client_secret", "Password", "sig", "auth"]),
+        secret in "[a-zA-Z0-9]{12,24}",
+        plain in "[a-z]{3,8}",
+    ) {
+        let u = url(&format!("https://user:{secret}x@feed.example/rss?page={plain}&{key}={secret}"));
+        let out = redact(&u);
+        proptest::prop_assert!(!out.contains(&secret), "{}", out);
+        proptest::prop_assert!(out.contains(&plain), "{}", out);
+    }
+}

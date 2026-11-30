@@ -238,6 +238,8 @@ pub struct FetchState {
     pub created_at: i64,
     pub redirect_to: Option<String>,
     pub redirect_count: i64,
+    /// See `migrations/0002_body_hash.sql`.
+    pub body_hash: Option<Vec<u8>>,
 }
 
 pub fn fetch_state(conn: &Connection, id: i64) -> anyhow::Result<Option<FetchState>> {
@@ -245,7 +247,7 @@ pub fn fetch_state(conn: &Connection, id: i64) -> anyhow::Result<Option<FetchSta
         .query_row(
             "SELECT id, url, etag, last_modified, proxy_mode, proxy_id, interval_override, ttl_floor,
                     skip_hours, skip_days, error_count, last_success_at, created_at, redirect_to, redirect_count,
-                    kind
+                    kind, body_hash
              FROM feeds WHERE id = ?1 AND enabled = 1",
             [id],
             |r| {
@@ -266,6 +268,7 @@ pub fn fetch_state(conn: &Connection, id: i64) -> anyhow::Result<Option<FetchSta
                     redirect_to: r.get(13)?,
                     redirect_count: r.get(14)?,
                     kind: r.get(15)?,
+                    body_hash: r.get(16)?,
                 })
             },
         )
@@ -338,6 +341,10 @@ pub struct Success {
     /// Final URL when every redirect hop was permanent.
     pub permanent_redirect: Option<String>,
     pub next_fetch_at: i64,
+    /// A 200 response: its validators and floor replace the stored ones.
+    pub full_response: bool,
+    /// Hash of the body just stored; `None` keeps the stored hash.
+    pub body_hash: Option<Vec<u8>>,
 }
 
 pub fn record_success(conn: &Connection, state: &FetchState, ok: &Success, now: i64) -> anyhow::Result<()> {
@@ -350,11 +357,14 @@ pub fn record_success(conn: &Connection, state: &FetchState, ok: &Success, now: 
         )?;
     }
     // A 304 keeps the validators we sent; a 200 replaces them (possibly with none).
-    if ok.meta.is_some() {
+    if ok.full_response {
         conn.execute(
             "UPDATE feeds SET etag = ?2, last_modified = ?3, ttl_floor = ?4 WHERE id = ?1",
             params![state.id, ok.etag, ok.last_modified, ok.ttl_floor],
         )?;
+    }
+    if let Some(hash) = &ok.body_hash {
+        conn.execute("UPDATE feeds SET body_hash = ?2 WHERE id = ?1", params![state.id, hash])?;
     }
     conn.execute(
         "UPDATE feeds SET last_fetched_at = ?2, last_success_at = ?2, next_fetch_at = ?3, error_count = 0,

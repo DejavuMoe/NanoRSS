@@ -353,4 +353,42 @@ mod tests {
         let long = format!("https://example.com/{}", "a".repeat(MAX_URL_LEN));
         assert_eq!(check(&long), Err(Denied::UrlTooLong));
     }
+
+    proptest::proptest! {
+        /// Every address std classifies as non-public is refused, and an
+        /// IPv4 address and its IPv4-mapped IPv6 form get the same verdict.
+        #[test]
+        fn special_ipv4_is_refused(bits: u32) {
+            let v4 = std::net::Ipv4Addr::from(bits);
+            let p = Policy::default();
+            let special = v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.is_documentation()
+                || v4.octets()[0] == 0
+                || (v4.octets()[0] == 100 && v4.octets()[1] & 0xc0 == 64); // 100.64/10 shared
+            if special {
+                proptest::prop_assert!(p.check_ip(v4.into()).is_err(), "{}", v4);
+            }
+            proptest::prop_assert_eq!(p.check_ip(v4.into()).is_ok(), p.check_ip(v4.to_ipv6_mapped().into()).is_ok());
+        }
+
+        #[test]
+        fn special_ipv6_is_refused(bits: u128) {
+            let v6 = std::net::Ipv6Addr::from(bits);
+            let s0 = v6.segments()[0];
+            let special = v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || s0 & 0xfe00 == 0xfc00 // unique local
+                || s0 & 0xffc0 == 0xfe80 // link local
+                || (s0 == 0x2001 && v6.segments()[1] == 0x0db8); // documentation
+            if special {
+                proptest::prop_assert!(Policy::default().check_ip(v6.into()).is_err(), "{}", v6);
+            }
+        }
+    }
 }
