@@ -82,33 +82,39 @@
         ]
       },
       "production": {
-        "routeOrWindow": "/unread, /all, /starred, /feed/:id, /folder/:id, /settings/:section, login/setup gates",
+        "routeOrWindow": "/unread, /all, /starred, /feed/:id, /folder/:id, ?entry=:id, /settings, /settings/:section, login/setup gates",
         "files": [
+          "web/index.html",
+          "web/public/i18n/en.json",
           "web/src/App.svelte",
-          "web/src/routes/Reader.svelte",
-          "web/src/routes/Settings.svelte",
-          "web/src/routes/settings/",
-          "web/src/routes/Login.svelte",
-          "web/src/routes/Setup.svelte",
-          "web/src/components/",
-          "web/src/styles/base.css"
+          "web/src/main.ts",
+          "web/src/lib/",
+          "web/src/reader/",
+          "web/src/routes/",
+          "web/src/dialogs/",
+          "web/src/ui/",
+          "web/src/styles/tokens.css",
+          "web/src/styles/app.css"
         ],
         "interfaces": [
-          "/api/auth/*",
-          "/api/counters",
-          "/api/folders*",
-          "/api/feeds*",
-          "/api/entries*",
-          "/api/proxies*",
-          "/api/github/*",
-          "/api/collections*",
-          "/api/settings",
-          "/api/opml/*",
-          "/api/system/*"
+          "/api/v1/auth/*",
+          "/api/v1/counters",
+          "/api/v1/folders*",
+          "/api/v1/feeds*",
+          "/api/v1/entries*",
+          "/api/v1/proxies*",
+          "/api/v1/github/*",
+          "/api/v1/collections*",
+          "/api/v1/settings",
+          "/api/v1/opml/*",
+          "/api/v1/system/*"
         ],
-        "tests": []
+        "tests": [
+          "pnpm check (svelte-check, no warnings)",
+          "pnpm build + bundle budget (CI)"
+        ]
       },
-      "status": "approved"
+      "status": "implemented"
     },
     {
       "id": "public-page",
@@ -135,15 +141,19 @@
         "routeOrWindow": "/p/{slug}",
         "files": [
           "src/public/mod.rs",
+          "src/public/style.css",
           "src/web/public.rs"
         ],
         "interfaces": [
           "GET /p/{slug}",
           "GET /p/{slug}/{file}"
         ],
-        "tests": []
+        "tests": [
+          "src/public/tests.rs",
+          "src/web/public.rs (html_varies_by_language)"
+        ]
       },
-      "status": "approved"
+      "status": "implemented"
     }
   ]
 }

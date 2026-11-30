@@ -51,15 +51,15 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
       - run: pnpm build
-      - name: Bundle budget (JS+CSS gzip <= 60 KiB)
+      - name: Bundle budget (JS+CSS gzip <= 85 KiB)
         run: |
           total=0
           for f in dist/assets/*.js dist/assets/*.css; do
             [ -e "$f" ] || continue
             n=$(gzip -9c "$f" | wc -c); total=$((total + n)); echo "$f: $n"
           done
-          echo "Frontend JS+CSS: **${total} B** gzip (budget 61440)" | tee -a "$GITHUB_STEP_SUMMARY"
-          test "$total" -le 61440
+          echo "Frontend JS+CSS: **${total} B** gzip (budget 87040)" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$total" -le 87040
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: web-dist

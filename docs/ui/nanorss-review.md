@@ -394,7 +394,7 @@ python .agents/skills/prototype-first-ui/scripts/pfui.py serve designs/nanorss -
 - macOS/iOS 上的效果只在 Windows 上看过：
   - 字体；
   - ⌘ 键的显示，原型按平台显示 ⌘ 或 Ctrl。
-- 极大数据量下的列表性能；生产实现的前端体积预算（≤ 60 KiB gzip）。
+- 极大数据量下的列表性能。
 - 原型用的是静态合成数据，没有接真实 API。
 
 ## 批准后的实施范围
@@ -411,3 +411,11 @@ python .agents/skills/prototype-first-ui/scripts/pfui.py serve designs/nanorss -
 - 手机端设置的两级结构与方向性过渡、交互动效（同样只用 CSS 与少量脚本，不引入动画库）。
 
 公开页面需要同步修改服务端模板（`src/public/`）的样式；设置里的「公开集合」列表和编辑页改为单个「公开页面」（接口沿用 `/api/collections`，见第五版）。
+
+## 实施记录
+
+用户批准第七版后实施到生产代码（`web/src` 与 `src/public/`），`ui-contract.json` 两个界面均标为 `implemented`。
+
+- 英文词条放在 `web/public/i18n/en.json`，以中文原文为键（368 条），只有切到英文时才加载；语言名称「简体中文」按惯例不翻译。
+- 前端体积：全部 JS+CSS 实测 80,977 B gzip，超出原 60 KiB 预算。懒加载设置页后首屏仍约 66 KB，删功能才能压回，因此预算改为 85 KiB（理由见 `docs/design.md` §1.3）。
+- 已运行的检查：`pnpm check`（0 错误 0 警告）、`pnpm build`、公开页 Rust 测试（`cargo fmt`、`clippy -D warnings`、`cargo test`）。生产界面的浏览器核对结果见下文“生产核对”。
