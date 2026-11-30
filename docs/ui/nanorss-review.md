@@ -419,3 +419,16 @@ python .agents/skills/prototype-first-ui/scripts/pfui.py serve designs/nanorss -
 - 英文词条放在 `web/public/i18n/en.json`，以中文原文为键（368 条），只有切到英文时才加载；语言名称「简体中文」按惯例不翻译。
 - 前端体积：全部 JS+CSS 实测 80,977 B gzip，超出原 60 KiB 预算。懒加载设置页后首屏仍约 66 KB，删功能才能压回，因此预算改为 85 KiB（理由见 `docs/design.md` §1.3）。
 - 已运行的检查：`pnpm check`（0 错误 0 警告）、`pnpm build`、公开页 Rust 测试（`cargo fmt`、`clippy -D warnings`、`cargo test`）。生产界面的浏览器核对结果见下文“生产核对”。
+
+## 生产核对
+
+真实后端（WSL 中 `cargo build` 的调试版，嵌入本次 `web/dist`）+ ego-browser，订阅真实的 Rust Blog feed：
+
+- 首次设置 → 首次使用空状态 → 添加订阅对话框（识别 → 订阅 → 「查看」提示）→ 列表按日分组。
+- 快捷键：`j` 打开文章并标为已读、`s` 星标（侧栏星标计数 +1）、`f` 专注阅读、`Esc` 先关提示再退出专注、`Ctrl+K` 命令面板。
+- 设置八个分区逐个打开，没有脚本错误、没有横向溢出。
+- 公开页面：填写标题、勾选订阅、发布并保存后，`/p/{slug}` 返回 200 并带 `Vary: accept-language`；中文请求得到 `lang="zh-CN"`，英文请求得到 `lang="en"`；RSS 有 10 条。截图核对了版式。
+- 英文界面：在「通用」切换后导航与标题立即变为英文。
+- 390 px：列表、设置两级堆栈（进入分区后焦点落在标题上、有返回按钮），无横向溢出。
+
+未在生产环境核对：暗色主题截图、代理与 GitHub Token 的真实连通、OPML 导入、读屏软件、Firefox/Safari。
