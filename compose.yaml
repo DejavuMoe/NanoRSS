@@ -2,9 +2,10 @@
 # NANORSS_BASE_URL to the external https:// URL.
 #
 # Optional egress proxy: uncomment the `warpsocks` service (Cloudflare WARP as
-# SOCKS5, https://github.com/DejavuMoe/warpsocks), then in NanoRSS add a proxy
-# `socks5h://warpsocks:1080` (DNS resolved through WARP) under 设置 → 代理 and
-# make it the default or pick it per feed. NanoRSS never falls back to a
+# SOCKS5, https://github.com/DejavuMoe/warpsocks; it registers a free WARP
+# identity itself, no account needed), then in NanoRSS add a proxy
+# `socks5h://warpsocks:1080` (DNS resolved through WARP) under Settings →
+# Proxies and make it the default or pick it per feed. NanoRSS never falls back to a
 # direct connection when a proxy fails.
 x-logging: &logging
   driver: json-file
@@ -14,7 +15,7 @@ x-logging: &logging
 
 services:
   nanorss:
-    image: ghcr.io/dejavumoe/nanorss:edge
+    image: ghcr.io/dejavumoe/nanorss:latest   # or pin a release / digest
     # build: .                      # or build from source
     restart: unless-stopped
     user: "65532:65532"

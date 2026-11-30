@@ -44,8 +44,10 @@ embedded Svelte 5 SPA, shipped as a static musl binary in a distroless image.
 
 Prefer GitHub Actions over slow local runs. Push to a branch / open a PR and read the CI result
 (`gh run watch`, `gh run view --log-failed`) instead of running full builds locally. `ci.yml` runs in parallel:
-`web`, `fmt`, `clippy`, `test`, `deny`, `build` (amd64/arm64 musl matrix) → `image` (budgets + hardened smoke test)
-→ `ci-ok` → `publish` (GHCR, pushes only). `docker-source.yml` verifies the from-source Dockerfile.
+`web`, `fmt`, `clippy`, `test`, `scale`, `deny` and `build` (amd64/arm64 musl matrix, builds the SPA itself; pull
+requests use the faster `ci` Cargo profile, master and tags the full `release` profile) → `image` (budgets + hardened
+smoke test) → `publish` (GHCR, pushes only) → `release` (tags only). `ci-ok` is the single required check;
+`warm-pr-cache` keeps the PR dependency cache warm on master. `docker-source.yml` verifies the from-source Dockerfile.
 
 Keep CI green: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `pnpm check` (no warnings),
 cargo-deny, and the budgets in `docs/design.md` §1.3 (image ≤ 12 MiB gzip, idle RSS ≤ 25 MiB, cold start ≤ 300 ms,
@@ -60,12 +62,17 @@ replacing the folder with a newer release.
 
 ## Releases
 
-Version tags are `vX.Y.Z` (first release: `v0.1.0`), pushed only with the user's approval. CI publishes
-`ghcr.io/dejavumoe/nanorss` as `edge` for every green `master` build, and `vX.Y.Z` plus `latest` for a release tag.
+Version tags are `vX.Y.Z`, pushed only with the user's approval. Before tagging, set the version in `Cargo.toml`,
+`Cargo.lock` and `web/package.json`, and move the `Unreleased` notes in `CHANGELOG.md` (English + Chinese) under the
+new version; CI refuses a tag that disagrees with either. CI publishes `ghcr.io/dejavumoe/nanorss` as `edge` for every
+green `master` build and `vX.Y.Z` plus `latest` for a release tag, then creates the GitHub Release with static
+binaries, `SHA256SUMS` and that version's changelog section as notes.
 
 ## Conventions
 
-- Code comments, identifiers, commit messages: English. User-facing docs (README, design doc): Chinese.
+- Code comments, identifiers, commit messages: English. README: English `README.md` plus Chinese `README.zh-CN.md`, kept
+  in sync; prefer Mermaid diagrams over long prose for architecture and data flow. Changelog and release notes: English
+  and Chinese. Design doc: Chinese.
 - Commit messages: Conventional Commits (`feat:`, `fix:`, `ci:`, `docs:`, `refactor:`, `test:`, `chore:`).
 - Rust: edition 2024, `rustfmt.toml` (max width 120). No `unwrap()` outside tests and provably-infallible spots.
 - Security rules (do not weaken without updating the design doc):

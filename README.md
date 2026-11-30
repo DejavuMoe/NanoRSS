@@ -1,123 +1,248 @@
 # NanoRSS
 
-极其小巧、安全、快速的个人自托管 RSS 阅读器。单容器、单二进制、只依赖 SQLite。
+**English** · [简体中文](README.zh-CN.md)
 
-> 状态：v0.1.0 开发中，尚未发布正式版本（目前只有 `edge` 镜像）。设计见 [`docs/design.md`](docs/design.md)，调研见 [`docs/research/`](docs/research/)。
+A tiny, secure and fast self-hosted RSS reader for one person. One static Rust binary, one SQLite file, one container.
 
-## 特性
+[![CI](https://github.com/DejavuMoe/NanoRSS/actions/workflows/ci.yml/badge.svg)](https://github.com/DejavuMoe/NanoRSS/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/DejavuMoe/NanoRSS)](https://github.com/DejavuMoe/NanoRSS/releases)
+[![License](https://img.shields.io/github/license/DejavuMoe/NanoRSS)](LICENSE)
 
-- **单用户、零外部依赖**：SQLite（WAL），静态 musl 二进制，distroless 镜像（压缩后 ≤ 12 MiB，空闲内存 ≤ 25 MiB）。
-- **安全抓取**：所有出站请求经过同一个 `safehttp`——连接时校验 IP（防 SSRF / DNS rebinding）、重定向逐跳复检、体积与超时上限；Feed HTML 用 allowlist 严格清洗，页面启用严格 CSP。
-- **命名代理**：HTTP / HTTPS / SOCKS5 / SOCKS5h，全局默认 + 每个订阅单独选择；代理不可用时抓取直接失败，**绝不回退直连**。
-- **GitHub 仓库源**：输入 `owner/repo` 即可订阅 Releases / Commits / Tags；可选一个只读 Token，用于回填历史和同步仓库改名。
-- **公开页面**：挑选订阅或文件夹，在 `/p/<地址>` 发布只读网页（零 JavaScript）与 RSS / Atom / JSON Feed / OPML；不会暴露阅读状态、内部 ID 或（默认）订阅地址。
-- 简体中文 / English 界面（默认跟随浏览器）、文件夹、OPML 导入导出、命令面板（`Ctrl/⌘+K`）、键盘快捷键、暗色模式、移动端单栏布局。
+## Features
 
-## 快速开始
+- **Single user, no external services.** SQLite in WAL mode, a static musl binary and a distroless image. Each budget is enforced in CI:
+  - image ≤ 12 MiB compressed;
+  - ≤ 25 MiB idle memory;
+  - ≤ 300 ms cold start.
+- **Safe fetching.** Every outbound request goes through one HTTP client, `safehttp`:
+  - each connection's IP is checked against SSRF and DNS rebinding;
+  - every redirect hop is re-validated;
+  - size and time limits apply.
+
+  Feed HTML is sanitised with an allowlist, and the app runs under a strict CSP.
+- **Named proxies.** HTTP, HTTPS, SOCKS5 and SOCKS5h. Set one global default and override it per feed. If a proxy is down, the fetch fails; it **never falls back to a direct connection**.
+- **GitHub repositories as feeds.** Type `owner/repo` to follow its Releases, Commits or Tags. An optional read-only token backfills history and tracks renames.
+- **Public page.** Pick feeds or folders and publish them at `/p/<slug>`:
+  - a read-only web page with no JavaScript;
+  - RSS, Atom and JSON Feed, plus optional OPML.
+
+  It never exposes read state, internal IDs or (by default) source URLs.
+- **The reader itself:**
+  - Chinese and English interface, following the browser by default;
+  - command palette (`Ctrl/⌘+K`) and full keyboard shortcuts;
+  - focus mode;
+  - folders, OPML import and export;
+  - dark mode and a phone layout.
+
+## Quick start
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/DejavuMoe/NanoRSS/master/compose.yaml
 docker compose up -d
-docker compose logs nanorss    # 首次启动会打印一次性 setup token
+docker compose logs nanorss    # prints a one-time setup token on first start
 ```
 
-打开 `http://localhost:8080`，用日志里的 setup token 创建账户。
+Open `http://localhost:8080` and create your account with the setup token from the log.
 
-正式部署时：
+### Production checklist
 
-1. 在前面放一个 TLS 反向代理（Caddy / nginx / Traefik），并把 `NANORSS_BASE_URL` 设为外部的 `https://` 地址。HTTPS 下会话 cookie 才会带 `Secure` 并使用 `__Host-` 前缀。
-2. 反代会设置 `X-Forwarded-For` 时，把反代所在网段写进 `NANORSS_TRUSTED_PROXIES`，登录限速和公开页限流才能拿到真实客户端 IP。
-3. 建议把密钥加密密钥（KEK）放在数据卷之外：`openssl rand -out secrets/nanorss_kek 32`，再按 `compose.yaml` 里的注释启用 `secrets`。不设置时首次启动会在 `/data/kek` 自动生成并在状态页告警——此时备份数据卷就等于备份了密钥。
-4. 生产环境建议固定正式版本（`ghcr.io/dejavumoe/nanorss:v0.1.0`）或 digest（`…@sha256:…`），不要跟随 `edge`。
+1. **Use HTTPS.** Put a TLS reverse proxy (Caddy, nginx, Traefik) in front and set `NANORSS_BASE_URL` to the public `https://` address. Only then do session cookies get `Secure` and the `__Host-` prefix.
+2. **Trust your reverse proxy.** If it sets `X-Forwarded-For`, list its network in `NANORSS_TRUSTED_PROXIES`. Login throttling and public-page rate limiting can then see the real client IP.
+3. **Keep the key-encryption key (KEK) outside the data volume.** Create it with `openssl rand -out secrets/nanorss_kek 32` and enable `secrets` as described in `compose.yaml`.
+   - Without it, a KEK is generated at `/data/kek` and the status page shows a warning.
+   - In that case, a backup of the volume also contains the key.
+4. **Pin a release.** Use `ghcr.io/dejavumoe/nanorss:v0.1.0` or a digest rather than `edge`.
 
-数据卷 `/data` 必须位于本地文件系统（SQLite WAL 不支持 NFS / SMB）。
+`/data` must be a local filesystem; SQLite WAL does not work on NFS or SMB.
 
-### 镜像
+### Images
 
-`ghcr.io/dejavumoe/nanorss`，linux/amd64 与 linux/arm64，附带 SBOM 和 provenance 证明。
+`ghcr.io/dejavumoe/nanorss` is published for `linux/amd64` and `linux/arm64`, with SBOM and provenance attestations. Each [GitHub Release](https://github.com/DejavuMoe/NanoRSS/releases) also carries static binaries and SHA-256 checksums.
 
-| 标签 | 含义 |
+| Tag | Meaning |
 |---|---|
-| `latest` | 最新正式版本 |
-| `vX.Y.Z` | 指定正式版本（如 `v0.1.0`） |
-| `edge` | `master` 最新通过 CI 的构建，用于尝鲜和测试 |
+| `latest` | latest release |
+| `vX.Y.Z` | a specific release, e.g. `v0.1.0` |
+| `edge` | latest green build of `master`, for testing |
 
-容器以 65532 用户运行，只读根文件系统、去掉全部 capabilities、`no-new-privileges`；健康检查使用内置的 `nanorss healthcheck`，不依赖 shell。
+The container is hardened and needs no shell:
+- it runs as UID 65532 with a read-only root filesystem;
+- all capabilities are dropped and `no-new-privileges` is set;
+- the health check uses the built-in `nanorss healthcheck`.
 
-## 配置
+## How it works
 
-环境变量（均以 `NANORSS_` 开头）：
+```mermaid
+flowchart LR
+  browser["Browser (Svelte SPA)"] -- "/api/v1 · session + CSRF" --> api
+  visitor["Anonymous visitor / feed reader"] -- "/p/{slug} · no cookies" --> public
+  subgraph nanorss["nanorss process"]
+    api["Admin JSON API"] --> svc["Services"]
+    public["Public page (server-rendered, zero JS)"] --> proj["Public projections only"]
+    svc --> writer["Single writer thread"]
+    svc --> readers["Read-only pool"]
+    proj --> readers
+    writer --> db[("SQLite (WAL)")]
+    readers --> db
+    sched["Scheduler"] --> workers["Workers (global + per-host limits)"]
+    workers --> safehttp["safehttp"]
+    workers --> pipeline["parse → sanitise → store"] --> writer
+  end
+  safehttp -- "direct or via named proxy" --> internet(("Internet"))
+```
 
-| 变量 | 默认 | 说明 |
+Four rules keep the design small and safe:
+
+1. Only one way out: all outbound HTTP goes through `safehttp`.
+2. Only one HTML pipeline: third-party HTML is sanitised (ammonia) before it is stored.
+3. Only one keyring: secrets (GitHub token, proxy passwords) are encrypted at rest and never logged.
+4. The public surface is isolated: it reads only public projections and never touches admin data.
+
+### One fetch
+
+```mermaid
+flowchart TD
+  due["Feed due (adaptive interval, ± jitter)"] --> req["Conditional GET (ETag / Last-Modified)"]
+  req --> check{"URL and resolved IPs allowed?"}
+  check -- no --> fail["Fail, back off"]
+  check -- yes --> resp{"Response"}
+  resp -- 304 --> next["Schedule next fetch"]
+  resp -- 200 --> parse["Parse (feed-rs, entity-safe)"] --> clean["Sanitise HTML, summarise"] --> store["Upsert entries in one transaction"] --> next
+  resp -- "3xx" --> hop["Re-check every hop (≤ 3)"] --> check
+  resp -- "4xx / 5xx / network error" --> fail
+  fail --> next
+```
+
+The interval adapts to how often a feed actually updates (5 minutes to 24 hours) and respects `Retry-After`, `Cache-Control` and `Expires`. After repeated failures it backs off exponentially, and a feed that has been broken for a week is paused. The full design is in [`docs/design.md`](docs/design.md) (Chinese).
+
+### Proxies
+
+```mermaid
+flowchart LR
+  feed["Feed"] --> mode{"Network setting"}
+  mode -- "Use default" --> def{"Default proxy set?"}
+  def -- no --> direct["Direct: resolve + check every IP, connect to the checked IP"]
+  def -- yes --> proxy
+  mode -- "Direct" --> direct
+  mode -- "Named proxy" --> proxy{"Proxy type"}
+  proxy -- "socks5" --> local["Resolve and check locally, send the IP to the proxy"]
+  proxy -- "socks5h / http(s)" --> remote["Proxy resolves the name; hostname-level check only"]
+  local & remote --> failclosed["Proxy down → fetch fails (never direct)"]
+```
+
+## Configuration
+
+Environment variables (all prefixed `NANORSS_`):
+
+| Variable | Default | Description |
 |---|---|---|
-| `BASE_URL` | `http://localhost:8080` | 外部访问地址，用于 Origin 校验、公开 Feed 的绝对链接和 cookie 策略 |
-| `LISTEN` | `0.0.0.0:8080` | 监听地址 |
-| `DATA_DIR` | `/data` | 数据目录 |
-| `KEK_FILE` | `/run/secrets/nanorss_kek` | 32 字节 KEK（原始字节或 base64） |
-| `TRUSTED_PROXIES` | 空 | 可信反向代理 CIDR，逗号分隔 |
-| `FETCH_CONCURRENCY` / `FETCH_PER_HOST` | `8` / `2` | 全局 / 单主机抓取并发 |
-| `FETCH_TIMEOUT` | `20s` | 单次请求超时 |
-| `FETCH_MAX_BODY` | `15MiB` | 解压后响应体上限 |
-| `FETCH_ALLOW_CIDRS` | 空 | 允许抓取的私网网段（默认拒绝所有私网目标） |
-| `FETCH_ALLOW_PORTS` | 空 | 80/443 之外允许的目标端口 |
-| `LOG` / `LOG_FORMAT` | `info` / `text` | 日志过滤与格式（`text` / `json`） |
+| `BASE_URL` | `http://localhost:8080` | External URL: origin checks, absolute links in public feeds, cookie policy |
+| `LISTEN` | `0.0.0.0:8080` | Listen address |
+| `DATA_DIR` | `/data` | Data directory |
+| `KEK_FILE` | `/run/secrets/nanorss_kek` | 32-byte KEK (raw bytes or base64) |
+| `TRUSTED_PROXIES` | empty | Trusted reverse-proxy CIDRs, comma separated |
+| `FETCH_CONCURRENCY` / `FETCH_PER_HOST` | `8` / `2` | Global / per-host fetch concurrency |
+| `FETCH_TIMEOUT` | `20s` | Per-request timeout |
+| `FETCH_MAX_BODY` | `15MiB` | Maximum decompressed body |
+| `FETCH_ALLOW_CIDRS` | empty | Private ranges you allow fetching from (all private targets are refused by default) |
+| `FETCH_ALLOW_PORTS` | empty | Target ports allowed in addition to 80/443 |
+| `LOG` / `LOG_FORMAT` | `info` / `text` | Log filter and format (`text` / `json`) |
 
-其余设置（默认代理、轮询间隔、保留天数、快捷键等）在网页的“设置 → 通用”中修改。
+Everything else lives in the web UI under **Settings → General**: default proxy, polling interval, retention, shortcuts, theme and language.
 
-## 代理：搭配 warpsocks
+## Proxy with warpsocks
 
-[warpsocks](https://github.com/DejavuMoe/warpsocks) 把 Cloudflare WARP 暴露成 SOCKS5，适合给抓取换一个出口。
+[warpsocks](https://github.com/DejavuMoe/warpsocks) exposes Cloudflare WARP as a SOCKS5 proxy. It registers a free WARP identity on first start (no account needed), which gives feed fetching a different egress.
 
-1. 在 `compose.yaml` 中取消 `warpsocks` 服务的注释，修改 `SOCKS_PASS`，并给 `nanorss` 加上 `depends_on: [warpsocks]`。sidecar 不需要映射到宿主机端口，NanoRSS 通过 compose 网络访问它。
-2. `docker compose up -d`。
-3. 在 NanoRSS 的“设置 → 代理”中添加：协议 `socks5h`、主机 `warpsocks`、端口 `1080`，填上相同的用户名和密码，点“测试”。
-4. 在“设置 → 通用”中设为默认代理，或者只给个别订阅指定。
+1. In `compose.yaml`, set up the sidecar:
+   - uncomment the `warpsocks` service and change `SOCKS_PASS`;
+   - add `depends_on: [warpsocks]` to `nanorss`.
 
-推荐 `socks5h`：域名由代理端（经 WARP）解析。注意 WARP 出口访问不到你的内网，内网 Feed 请为该订阅选择“直连”。
+   It needs no published port; NanoRSS reaches it over the compose network.
+2. `docker compose up -d`.
+3. In NanoRSS, go to **Settings → Proxies → Add proxy**:
+   - protocol `socks5h`, host `warpsocks`, port `1080`;
+   - the same username and password;
+   - then run the test.
+4. Make it the default proxy under **Settings → General**, or pick it for individual feeds.
 
-## GitHub 仓库
+`socks5h` is recommended: names are resolved on the proxy side, through WARP. WARP cannot reach your LAN, so set LAN feeds to **Direct**.
 
-“设置 → GitHub”中输入 `owner/repo` 或仓库 URL，勾选 Releases / Commits / Tags。
+## GitHub repositories
 
-- **不配置 Token**：只用 GitHub 公开的 Atom 地址（每个子源最近约 10 条），不消耗 API 额度。
-- **配置 Token**：添加时额外回填更早的 Releases（30 条）和 Commits（50 条），并每天同步仓库改名、默认分支变更；仓库变为私有时自动从公开页面中移除。
+Under **Settings → GitHub**, enter `owner/repo` or a repository URL and choose Releases, Commits and/or Tags.
 
-Token 建议使用 fine-grained personal access token：Repository access 选 “Public repositories (read-only)”，不授予任何额外权限。Token 加密存储，只会发送给 `api.github.com`。
+- **Without a token:** only GitHub's public Atom feeds are used (about the latest 10 items per source), and no API quota is spent.
+- **With a token:**
+  - older Releases (30) and Commits (50) are backfilled when you subscribe;
+  - renames and default-branch changes are synced daily;
+  - a repository that turns private is removed from the public page automatically.
 
-## 公开页面
+Use a fine-grained personal access token with Repository access set to "Public repositories (read-only)" and no extra permissions. The token is stored encrypted and sent only to `api.github.com`.
 
-在“设置 → 公开页面”中填写标题，选择要公开的订阅或文件夹（文件夹以后新增的订阅会自动包含），打开“发布”并保存后即可访问：
+## Public page
 
-| 地址 | 内容 |
+Under **Settings → Public page**:
+1. Give the page a title.
+2. Choose the feeds or folders to share. Feeds added to a folder later are included automatically.
+3. Turn on **Publish this page** and save.
+
+| URL | Content |
 |---|---|
-| `/p/<地址>` | 网页（零 JavaScript，分页） |
-| `/p/<地址>/feed.xml` | RSS 2.0 |
-| `/p/<地址>/feed.atom` | Atom 1.0 |
-| `/p/<地址>/feed.json` | JSON Feed 1.1 |
-| `/p/<地址>/subscriptions.opml` | OPML（需单独开启，会公开成员订阅地址） |
+| `/p/<slug>` | Web page (no JavaScript, paginated) |
+| `/p/<slug>/feed.xml` | RSS 2.0 |
+| `/p/<slug>/feed.atom` | Atom 1.0 |
+| `/p/<slug>/feed.json` | JSON Feed 1.1 |
+| `/p/<slug>/subscriptions.opml` | OPML (opt-in; exposes the feed URLs) |
 
-默认：随机地址（可自定义或一键更换使旧链接失效）、只显示摘要、隐藏来源地址、`noindex`。网页的界面文字按访客浏览器语言显示中文或英文。未发布或不存在的页面一律返回 404；每个 IP 每分钟限 120 次请求。
+Defaults:
+- a random slug, which you can customise or rotate to invalidate old links;
+- summaries only;
+- source URLs hidden;
+- `noindex`.
 
-## 备份
+The page's own text follows the visitor's browser language (Chinese or English). An unpublished or unknown page always returns 404. Each IP may make 120 requests per minute.
 
-“设置 → 通用 → 系统状态”中的“立即备份”会在数据目录生成一致的 SQLite 快照。备份时请同时保存 KEK（`NANORSS_KEK_FILE` 或 `/data/kek`），否则加密存储的 GitHub Token、代理密码无法解开。
+## Backup
 
-## 开发
+**Settings → General → System → Back up now** writes a consistent SQLite snapshot into the data directory.
 
-工具链统一由 [mise](https://mise.jdx.dev) 管理（`mise.toml`）。Rust 构建与测试在 Linux 中进行；日常以 GitHub Actions 为准（格式、clippy、测试、规模预算、cargo-deny、双架构构建、镜像预算与加固冒烟测试并行运行）。
+Keep the KEK (`NANORSS_KEK_FILE` or `/data/kek`) together with the backup. Without it, the encrypted GitHub token and proxy passwords cannot be decrypted.
+
+## Development
+
+The toolchain is managed by [mise](https://mise.jdx.dev) (`mise.toml`). Rust builds and tests run on Linux, and GitHub Actions is the source of truth.
 
 ```bash
-mise install          # 安装 rust / node / pnpm（Linux 上另含 zig、cargo-zigbuild）
-mise run web-build    # 构建前端到 web/dist
-mise run test         # Rust 测试
+mise install          # rust / node / pnpm (plus zig and cargo-zigbuild on Linux)
+mise run web-build    # build the SPA into web/dist
+mise run test         # Rust tests
 mise run lint         # rustfmt + clippy + svelte-check
-mise run dev-server   # 后端 :8080
-mise run dev-web      # 前端 Vite dev server（代理 /api 到 :8080）
-mise run docker       # 构建镜像
+mise run dev-server   # backend on :8080
+mise run dev-web      # Vite dev server (proxies /api to :8080)
+mise run docker       # build the image
 ```
 
-技术栈：Rust（axum · rusqlite · reqwest · ammonia · feed-rs）+ Svelte 5 SPA（Vite · TypeScript）。参与开发前请阅读 [`AGENTS.md`](AGENTS.md)。
+### CI/CD
 
-## 许可证
+```mermaid
+flowchart LR
+  push["push / PR / tag"] --> web["web: check + bundle budget"]
+  push --> lint["fmt · clippy"]
+  push --> test["test · scale budget"]
+  push --> deny["cargo-deny"]
+  push --> build["build amd64 · arm64 (static musl, builds the SPA itself)"]
+  build --> image["image: size, cold-start, memory budgets + hardened smoke test"]
+  web & lint & test & deny & image --> gate{"all green"}
+  gate -- "master" --> edge["push :edge"]
+  gate -- "tag vX.Y.Z" --> rel["push :vX.Y.Z + :latest"]
+  gate -- "tag vX.Y.Z" --> ghrel["GitHub Release: binaries, checksums, bilingual notes"]
+```
+
+Pull requests build with a faster link profile. `master` and tags build the fully optimised release binary.
+
+Stack: Rust (axum · rusqlite · reqwest · ammonia · feed-rs) and a Svelte 5 SPA (Vite · TypeScript). Read [`AGENTS.md`](AGENTS.md) before contributing. Changes are listed in [`CHANGELOG.md`](CHANGELOG.md).
+
+## License
 
 [Apache-2.0](LICENSE)
