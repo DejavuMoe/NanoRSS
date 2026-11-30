@@ -1,0 +1,430 @@
+//! Folders, feeds, discovery and OPML (docs/design.md §9).
+
+use super::{ApiError, ApiJson, AppState};
+use crate::feed::{self, discover};
+use crate::fetch::Outcome;
+use crate::opml;
+use crate::safehttp::{self, SafeHttp};
+use crate::store::feeds::{self as store_feeds, Changes, FeedInfo, NewFeed, ProxyMode};
+use crate::store::folders::{self, Folder};
+use crate::store::{self, proxies, settings};
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::{Path, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+pub const MAX_URL_LEN: usize = 8192;
+const TITLE_CHARS: usize = 300;
+/// Minimum gap between fetches of one feed triggered by hand.
+const REFRESH_EVERY: i64 = 30;
+const REFRESH_ALL_EVERY: i64 = 60;
+const MAX_REPORTED_FAILURES: usize = 100;
+const ACCEPT_ANY_FEED: &str = "application/atom+xml, application/rss+xml, application/feed+json, \
+                               text/html;q=0.9, application/xml;q=0.8, */*;q=0.5";
+
+/// Normalise and check a subscription URL: http(s) only, no credentials,
+/// within length limits and allowed by the outbound policy. Bare host names
+/// get `https://`.
+pub fn feed_url(raw: &str, http: &SafeHttp) -> Result<Url, String> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.len() > MAX_URL_LEN {
+        return Err(format!("URL must be 1 to {MAX_URL_LEN} bytes"));
+    }
+    let mut url = match Url::parse(raw) {
+        Err(url::ParseError::RelativeUrlWithoutBase) => Url::parse(&format!("https://{raw}")),
+        other => other,
+    }
+    .map_err(|e| format!("invalid URL: {e}"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("only http and https URLs are supported".into());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("credentials in URLs are not supported".into());
+    }
+    if url.host_str().is_none_or(str::is_empty) {
+        return Err("URL has no host".into());
+    }
+    url.set_fragment(None);
+    http.check_url(&url).map_err(|d| format!("blocked: {d}"))?;
+    Ok(url)
+}
+
+/// Trimmed title; empty means "none".
+fn clean_title(raw: &str) -> Result<Option<String>, ApiError> {
+    let t = raw.trim();
+    if t.chars().count() > TITLE_CHARS || t.chars().any(char::is_control) {
+        return Err(ApiError::invalid("invalid_title", format!("title must be at most {TITLE_CHARS} characters")));
+    }
+    Ok((!t.is_empty()).then(|| t.to_owned()))
+}
+
+/// Check a proxy choice against the database (inside the write transaction).
+fn check_proxy(
+    c: &rusqlite::Connection,
+    mode: ProxyMode,
+    proxy_id: Option<i64>,
+) -> anyhow::Result<Result<(), ApiError>> {
+    Ok(match (mode, proxy_id) {
+        (ProxyMode::Proxy, Some(id)) if proxies::exists(c, id)? => Ok(()),
+        (ProxyMode::Proxy, Some(_)) => Err(ApiError::invalid("invalid_proxy", "no such proxy")),
+        (ProxyMode::Proxy, None) => Err(ApiError::invalid("invalid_proxy", "proxy_mode \"proxy\" needs a proxy_id")),
+        (_, Some(_)) => Err(ApiError::invalid("invalid_proxy", "proxy_id is only allowed with proxy_mode \"proxy\"")),
+        (_, None) => Ok(()),
+    })
+}
+
+fn check_folder(c: &rusqlite::Connection, folder_id: Option<i64>) -> anyhow::Result<Result<(), ApiError>> {
+    Ok(match folder_id {
+        Some(id) if folders::get(c, id)?.is_none() => Err(ApiError::invalid("invalid_folder", "no such folder")),
+        _ => Ok(()),
+    })
+}
+
+// ---- folders ----
+
+pub async fn list_folders(State(state): State<AppState>) -> Result<Json<Vec<Folder>>, ApiError> {
+    Ok(Json(state.inner.store.read(folders::list).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FolderBody {
+    name: Option<String>,
+    position: Option<i64>,
+}
+
+fn folder_name(raw: &str) -> Result<String, ApiError> {
+    folders::clean_name(raw).ok_or_else(|| {
+        ApiError::invalid("invalid_name", format!("name must be 1 to {} characters", folders::MAX_NAME_CHARS))
+    })
+}
+
+fn duplicate_folder(e: anyhow::Error) -> ApiError {
+    if store::is_unique_violation(&e) {
+        ApiError::conflict("duplicate", "a folder with this name already exists")
+    } else {
+        e.into()
+    }
+}
+
+pub async fn create_folder(
+    State(state): State<AppState>,
+    ApiJson(body): ApiJson<FolderBody>,
+) -> Result<(StatusCode, Json<Folder>), ApiError> {
+    let name = folder_name(body.name.as_deref().unwrap_or_default())?;
+    let folder = state
+        .inner
+        .store
+        .write(move |tx| {
+            let id = folders::create(tx, &name, store::now())?;
+            if let Some(pos) = body.position {
+                folders::update(tx, id, None, Some(pos))?;
+            }
+            folders::get(tx, id)?.ok_or_else(|| anyhow::anyhow!("folder vanished"))
+        })
+        .await
+        .map_err(duplicate_folder)?;
+    Ok((StatusCode::CREATED, Json(folder)))
+}
+
+pub async fn update_folder(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    ApiJson(body): ApiJson<FolderBody>,
+) -> Result<Json<Folder>, ApiError> {
+    let name = body.name.as_deref().map(folder_name).transpose()?;
+    let folder = state
+        .inner
+        .store
+        .write(move |tx| {
+            folders::update(tx, id, name.as_deref(), body.position)?;
+            folders::get(tx, id)
+        })
+        .await
+        .map_err(duplicate_folder)?;
+    folder.map(Json).ok_or_else(ApiError::not_found)
+}
+
+pub async fn delete_folder(State(state): State<AppState>, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
+    let deleted = state.inner.store.write(move |tx| folders::delete(tx, id)).await?;
+    if deleted { Ok(StatusCode::NO_CONTENT) } else { Err(ApiError::not_found()) }
+}
+
+// ---- feeds ----
+
+pub async fn list_feeds(State(state): State<AppState>) -> Result<Json<Vec<FeedInfo>>, ApiError> {
+    Ok(Json(state.inner.store.read(store_feeds::list).await?))
+}
+
+pub async fn get_feed(State(state): State<AppState>, Path(id): Path<i64>) -> Result<Json<FeedInfo>, ApiError> {
+    let feed = state.inner.store.read(move |c| store_feeds::get(c, id)).await?;
+    feed.map(Json).ok_or_else(ApiError::not_found)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateFeed {
+    url: String,
+    folder_id: Option<i64>,
+    #[serde(default)]
+    proxy_mode: ProxyMode,
+    proxy_id: Option<i64>,
+    title: Option<String>,
+}
+
+/// Subscribe and fetch once; a feed whose first fetch fails is not kept.
+pub async fn create_feed(
+    State(state): State<AppState>,
+    ApiJson(body): ApiJson<CreateFeed>,
+) -> Result<(StatusCode, Json<FeedInfo>), ApiError> {
+    let s = &state.inner;
+    let url = feed_url(&body.url, s.fetcher.http()).map_err(|m| ApiError::invalid("invalid_url", m))?;
+    let user_title = body.title.as_deref().map(clean_title).transpose()?.flatten();
+    let placeholder = url.host_str().unwrap_or_default().to_owned();
+    let feed = NewFeed {
+        url: url.to_string(),
+        title: placeholder,
+        folder_id: body.folder_id,
+        proxy_mode: body.proxy_mode,
+        proxy_id: body.proxy_id,
+    };
+    let id = s
+        .store
+        .write(move |tx| {
+            if let Err(e) = check_proxy(tx, feed.proxy_mode, feed.proxy_id)? {
+                return Ok(Err(e));
+            }
+            if let Err(e) = check_folder(tx, feed.folder_id)? {
+                return Ok(Err(e));
+            }
+            if store_feeds::id_by_url(tx, &feed.url)?.is_some() {
+                return Ok(Err(ApiError::conflict("duplicate", "already subscribed to this URL")));
+            }
+            let now = store::now();
+            let id = store_feeds::insert(tx, &feed, now)?;
+            if user_title.is_some() {
+                let changes = Changes { user_title: Some(user_title), ..Default::default() };
+                store_feeds::update(tx, id, &changes, now)?;
+            }
+            Ok(Ok(id))
+        })
+        .await??;
+
+    if let Outcome::Failed(msg) = s.fetcher.refresh(id).await? {
+        s.store.write(move |tx| store_feeds::delete(tx, id)).await?;
+        return Err(ApiError::invalid("fetch_failed", msg));
+    }
+    let info = s.store.read(move |c| store_feeds::get(c, id)).await?.ok_or_else(ApiError::not_found)?;
+    Ok((StatusCode::CREATED, Json(info)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateFeed {
+    /// `null` or `""` resets to the title from the feed.
+    #[serde(default, deserialize_with = "store::double_option")]
+    title: Option<Option<String>>,
+    #[serde(default, deserialize_with = "store::double_option")]
+    folder_id: Option<Option<i64>>,
+    proxy_mode: Option<ProxyMode>,
+    proxy_id: Option<i64>,
+    enabled: Option<bool>,
+    /// Fixed polling interval in seconds; `null` = adaptive.
+    #[serde(default, deserialize_with = "store::double_option")]
+    interval: Option<Option<i64>>,
+}
+
+pub async fn update_feed(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    ApiJson(body): ApiJson<UpdateFeed>,
+) -> Result<Json<FeedInfo>, ApiError> {
+    let user_title = match body.title {
+        Some(Some(t)) => Some(clean_title(&t)?),
+        Some(None) => Some(None),
+        None => None,
+    };
+    if let Some(Some(secs)) = body.interval {
+        let (lo, hi) = settings::INTERVAL_RANGE;
+        if !(lo..=hi).contains(&secs) {
+            return Err(ApiError::invalid("out_of_range", format!("interval must be between {lo} and {hi} seconds")));
+        }
+    }
+    if body.proxy_mode.is_none() && body.proxy_id.is_some() {
+        return Err(ApiError::invalid("invalid_proxy", "set proxy_mode together with proxy_id"));
+    }
+    let changes = Changes {
+        user_title,
+        folder_id: body.folder_id,
+        proxy: body.proxy_mode.map(|m| (m, body.proxy_id)),
+        enabled: body.enabled,
+        interval_override: body.interval,
+    };
+    let wake = changes.enabled == Some(true) || changes.proxy.is_some();
+    let s = &state.inner;
+    let info = s
+        .store
+        .write(move |tx| {
+            if let Some((mode, proxy)) = changes.proxy
+                && let Err(e) = check_proxy(tx, mode, proxy)?
+            {
+                return Ok(Err(e));
+            }
+            if let Err(e) = check_folder(tx, changes.folder_id.flatten())? {
+                return Ok(Err(e));
+            }
+            if !store_feeds::update(tx, id, &changes, store::now())? {
+                return Ok(Err(ApiError::not_found()));
+            }
+            Ok(store_feeds::get(tx, id)?.ok_or_else(ApiError::not_found))
+        })
+        .await??;
+    if wake {
+        s.fetcher.wake();
+    }
+    Ok(Json(info))
+}
+
+pub async fn delete_feed(State(state): State<AppState>, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
+    let deleted = state.inner.store.write(move |tx| store_feeds::delete(tx, id)).await?;
+    if deleted { Ok(StatusCode::NO_CONTENT) } else { Err(ApiError::not_found()) }
+}
+
+#[derive(Serialize)]
+pub struct RefreshResult {
+    /// `updated`, `not_modified`, `failed` or `skipped` (disabled).
+    outcome: &'static str,
+    inserted: usize,
+    updated: usize,
+    error: Option<String>,
+    feed: FeedInfo,
+}
+
+pub async fn refresh_feed(State(state): State<AppState>, Path(id): Path<i64>) -> Result<Json<RefreshResult>, ApiError> {
+    let s = &state.inner;
+    let before = s.store.read(move |c| store_feeds::get(c, id)).await?.ok_or_else(ApiError::not_found)?;
+    let wait = before.last_fetched_at.map_or(0, |t| t + REFRESH_EVERY - store::now());
+    if wait > 0 {
+        return Err(ApiError::rate_limited("too_soon", "this feed was fetched moments ago", wait));
+    }
+    let (outcome, inserted, updated, error) = match s.fetcher.refresh(id).await? {
+        Outcome::Updated(st) => ("updated", st.inserted, st.updated, None),
+        Outcome::NotModified => ("not_modified", 0, 0, None),
+        Outcome::Failed(e) => ("failed", 0, 0, Some(e)),
+        Outcome::Skipped => ("skipped", 0, 0, None),
+        Outcome::Busy => return Err(ApiError::conflict("busy", "this feed is being fetched right now")),
+    };
+    let feed = s.store.read(move |c| store_feeds::get(c, id)).await?.ok_or_else(ApiError::not_found)?;
+    Ok(Json(RefreshResult { outcome, inserted, updated, error, feed }))
+}
+
+#[derive(Serialize)]
+pub struct Scheduled {
+    scheduled: usize,
+}
+
+/// Make every enabled feed due; the scheduler works through them.
+pub async fn refresh_all(State(state): State<AppState>) -> Result<(StatusCode, Json<Scheduled>), ApiError> {
+    let s = &state.inner;
+    let now = store::now();
+    {
+        let mut last = s.last_refresh_all.lock().unwrap_or_else(|e| e.into_inner());
+        let wait = *last + REFRESH_ALL_EVERY - now;
+        if wait > 0 {
+            return Err(ApiError::rate_limited("too_soon", "a refresh of all feeds was requested moments ago", wait));
+        }
+        *last = now;
+    }
+    let scheduled = s.store.write(move |tx| store_feeds::refresh_all(tx, now)).await?;
+    s.fetcher.wake();
+    Ok((StatusCode::ACCEPTED, Json(Scheduled { scheduled })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoverBody {
+    url: String,
+    #[serde(default)]
+    proxy_mode: ProxyMode,
+    proxy_id: Option<i64>,
+}
+
+#[derive(Serialize)]
+pub struct Discovered {
+    candidates: Vec<discover::Candidate>,
+}
+
+/// Is `url` itself a feed, or does the page link to some?
+pub async fn discover(
+    State(state): State<AppState>,
+    ApiJson(body): ApiJson<DiscoverBody>,
+) -> Result<Json<Discovered>, ApiError> {
+    let s = &state.inner;
+    let url = feed_url(&body.url, s.fetcher.http()).map_err(|m| ApiError::invalid("invalid_url", m))?;
+    let (mode, proxy_id) = (body.proxy_mode, body.proxy_id);
+    if let Err(e) = s.store.read(move |c| check_proxy(c, mode, proxy_id)).await? {
+        return Err(e);
+    }
+    let mut req = safehttp::Request::get(url.clone());
+    req.headers.insert(header::ACCEPT, HeaderValue::from_static(ACCEPT_ANY_FEED));
+    let fetched = s.fetcher.get_via(req, mode, proxy_id).await?.map_err(|e| ApiError::invalid("fetch_failed", e))?;
+    if !fetched.status.is_success() {
+        return Err(ApiError::invalid("fetch_failed", format!("HTTP {}", fetched.status)));
+    }
+    let final_url = fetched.url;
+    let body = fetched.body;
+    let candidates = tokio::task::spawn_blocking(move || {
+        if let Ok(parsed) = feed::parse(&body, &final_url) {
+            // Subscribe to what the user typed; permanent redirects are
+            // followed (and confirmed) by the fetcher.
+            return vec![discover::Candidate { url: url.to_string(), title: parsed.meta.title }];
+        }
+        discover::links(&String::from_utf8_lossy(&body), &final_url)
+    })
+    .await
+    .map_err(anyhow::Error::from)?;
+    if candidates.is_empty() {
+        return Err(ApiError::invalid("no_feed_found", "no feed found at this address"));
+    }
+    Ok(Json(Discovered { candidates }))
+}
+
+// ---- OPML ----
+
+pub async fn export_opml(State(state): State<AppState>) -> Result<Response, ApiError> {
+    let xml =
+        state.inner.store.read(|c| Ok(opml::export(&folders::list(c)?, &store_feeds::list(c)?, store::now()))).await?;
+    let headers = [
+        (header::CONTENT_TYPE, "text/x-opml; charset=utf-8"),
+        (header::CONTENT_DISPOSITION, "attachment; filename=\"nanorss.opml\""),
+    ];
+    Ok((headers, xml).into_response())
+}
+
+/// Raw OPML document as the request body (≤ 2 MiB). Feeds are added
+/// without a first fetch; the scheduler picks them up right away.
+pub async fn import_opml(State(state): State<AppState>, body: Bytes) -> Result<Json<opml::ImportStats>, ApiError> {
+    let s = &state.inner;
+    let outlines = tokio::task::spawn_blocking(move || opml::parse(&body))
+        .await
+        .map_err(anyhow::Error::from)?
+        .map_err(|m| ApiError::invalid("invalid_opml", m))?;
+    let mut failed = Vec::new();
+    let mut valid: Vec<(String, opml::Outline)> = Vec::new();
+    for o in outlines {
+        match feed_url(&o.url, s.fetcher.http()) {
+            Ok(url) => valid.push((url.to_string(), o)),
+            Err(error) => failed.push(opml::ImportFailure { url: o.url.chars().take(300).collect(), error }),
+        }
+    }
+    let mut stats = s.store.write(move |tx| opml::import(tx, &valid, store::now())).await?;
+    failed.truncate(MAX_REPORTED_FAILURES);
+    stats.failed = failed;
+    if stats.imported > 0 {
+        s.fetcher.wake();
+    }
+    Ok(Json(stats))
+}

@@ -45,7 +45,6 @@ pub struct Fetcher {
 }
 
 /// What happened to one feed (for logs, tests and the refresh API).
-#[cfg_attr(not(test), allow(dead_code, reason = "returned by the refresh API (M4)"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     NotModified,
@@ -53,6 +52,21 @@ pub enum Outcome {
     Failed(String),
     /// Feed vanished or was disabled meanwhile.
     Skipped,
+    /// Another fetch of this feed is already running.
+    Busy,
+}
+
+/// Removes a feed from the in-flight set when dropped (also when the
+/// request that started a manual refresh is cancelled).
+struct InflightGuard<'a> {
+    set: &'a Mutex<HashSet<i64>>,
+    id: i64,
+}
+
+impl Drop for InflightGuard<'_> {
+    fn drop(&mut self) {
+        lock(self.set).remove(&self.id);
+    }
 }
 
 impl Fetcher {
@@ -133,6 +147,90 @@ impl Fetcher {
             });
         }
         Ok(())
+    }
+
+    /// Re-check due feeds now (after feeds were added or rescheduled).
+    pub fn wake(&self) {
+        self.wake.notify_one();
+    }
+
+    pub fn inflight(&self) -> usize {
+        lock(&self.inflight).len()
+    }
+
+    pub fn http(&self) -> &SafeHttp {
+        &self.http
+    }
+
+    pub fn keyring(&self) -> &Arc<Keyring> {
+        &self.keyring
+    }
+
+    /// Fetch one feed right away (manual refresh, newly added feed), unless
+    /// it is already being fetched.
+    pub async fn refresh(&self, id: i64) -> anyhow::Result<Outcome> {
+        if !lock(&self.inflight).insert(id) {
+            return Ok(Outcome::Busy);
+        }
+        let _guard = InflightGuard { set: &self.inflight, id };
+        let _permit = self.global.acquire().await?;
+        self.fetch_one(id).await
+    }
+
+    /// GET an arbitrary URL over the route a feed with these proxy settings
+    /// would use (discovery, proxy test). `Ok(Err(_))` is a network failure.
+    pub async fn get_via(
+        &self,
+        req: Request,
+        mode: ProxyMode,
+        proxy_id: Option<i64>,
+    ) -> anyhow::Result<Result<safehttp::Fetched, String>> {
+        let (pid, row) = self
+            .store
+            .read(move |c| {
+                let pid = match mode {
+                    ProxyMode::Direct => None,
+                    ProxyMode::Proxy => proxy_id,
+                    ProxyMode::Inherit => Settings::load(c)?.default_proxy_id,
+                };
+                let row = pid.map(|p| feeds::proxy(c, p)).transpose()?.flatten();
+                Ok((pid, row))
+            })
+            .await?;
+        let spec = match self.proxy_spec(pid, row.as_ref()) {
+            Ok(s) => s,
+            Err(e) => return Ok(Err(e)),
+        };
+        let route = spec.as_ref().map_or(Route::Direct, Route::Proxy);
+        Ok(self.http.get(route, req).await.map_err(|e| e.to_string()))
+    }
+
+    /// The proxy for a resolved route. Misconfiguration is an error, never a
+    /// silent direct connection.
+    fn proxy_spec(&self, pid: Option<i64>, row: Option<&feeds::ProxyRow>) -> Result<Option<ProxySpec>, String> {
+        let Some(pid) = pid else { return Ok(None) };
+        let Some(row) = row else { return Err(format!("proxy {pid} does not exist")) };
+        let scheme = row.scheme.parse::<ProxyScheme>()?;
+        let password = match &row.password_enc {
+            None => None,
+            Some(sealed) => {
+                let aad = Keyring::aad("proxies", "password_enc", row.id);
+                let plain = self
+                    .keyring
+                    .open_string(&aad, sealed)
+                    .map_err(|e| format!("proxy {} password cannot be decrypted: {e}", row.id))?;
+                Some(plain.as_str().to_owned())
+            }
+        };
+        Ok(Some(ProxySpec {
+            id: row.id,
+            updated_at: row.updated_at,
+            scheme,
+            host: row.host.clone(),
+            port: row.port,
+            username: row.username.clone(),
+            password,
+        }))
     }
 
     fn host_slot(&self, host: &str) -> Arc<Semaphore> {
@@ -241,32 +339,7 @@ impl Fetcher {
     /// fails closed (never falls back to a direct connection).
     fn prepare(&self, ctx: &Context) -> Result<(Option<ProxySpec>, Request), Failure> {
         let url = Url::parse(&ctx.state.url).map_err(|e| Failure::new(format!("invalid URL: {e}"), None))?;
-        let spec = match (ctx.proxy_id, &ctx.proxy) {
-            (None, _) => None,
-            (Some(pid), None) => return Err(Failure::new(format!("proxy {pid} does not exist"), None)),
-            (Some(_), Some(row)) => {
-                let scheme = row.scheme.parse::<ProxyScheme>().map_err(|e| Failure::new(e, None))?;
-                let password = match &row.password_enc {
-                    None => None,
-                    Some(sealed) => {
-                        let aad = Keyring::aad("proxies", "password_enc", row.id);
-                        let plain = self.keyring.open_string(&aad, sealed).map_err(|e| {
-                            Failure::new(format!("proxy {} password cannot be decrypted: {e}", row.id), None)
-                        })?;
-                        Some(plain.as_str().to_owned())
-                    }
-                };
-                Some(ProxySpec {
-                    id: row.id,
-                    updated_at: row.updated_at,
-                    scheme,
-                    host: row.host.clone(),
-                    port: row.port,
-                    username: row.username.clone(),
-                    password,
-                })
-            }
-        };
+        let spec = self.proxy_spec(ctx.proxy_id, ctx.proxy.as_ref()).map_err(|e| Failure::new(e, None))?;
         let mut req = Request::get(url);
         req.headers.insert(ACCEPT, HeaderValue::from_static(ACCEPT_FEEDS));
         let validator = |v: &Option<String>| v.as_deref().and_then(|s| HeaderValue::from_str(s).ok());

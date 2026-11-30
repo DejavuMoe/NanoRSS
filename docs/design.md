@@ -474,7 +474,7 @@ Cache-Control: no-store                        (/api/v1/*)
 
 ## 9. 管理端 API（`/api/v1`）
 
-通用：JSON；错误体 `{ "error": { "code": "snake_case", "message": "…" } }`；分页用不透明游标 `cursor`（base64url 编码的 `(sort_at,id)`）；所有类型由 Rust 定义并经 `ts-rs` 导出到 `web/src/lib/api/types/`。
+通用：JSON（请求体 ≤ 64 KiB，OPML 导入除外）；错误体 `{ "error": { "code": "snake_case", "message": "…" } }`；分页用不透明游标 `cursor`（base64url 编码的 `(sort_at,id)`）；所有类型由 Rust 定义并经 `ts-rs` 导出到 `web/src/lib/api/types/`。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -489,32 +489,32 @@ Cache-Control: no-store                        (/api/v1/*)
 | PATCH | `/folders/{id}` | `{ name?, position? }` |
 | DELETE | `/folders/{id}` | 其下 feed 变为未分类 |
 | GET | `/feeds` | 列表（含状态、错误、下次抓取时间） |
-| POST | `/feeds/discover` | `{ url }` → 若为 HTML 页面则返回候选 feed 列表 |
-| POST | `/feeds` | `{ url, folder_id?, proxy_mode, proxy_id?, title? }` |
+| POST | `/feeds/discover` | `{ url, proxy_mode?, proxy_id? }` → `{ candidates: [{url,title}] }`；本身是 feed 则返回自身，HTML 页面则解析 `<link rel=alternate>` |
+| POST | `/feeds` | `{ url, folder_id?, proxy_mode, proxy_id?, title? }`；同步抓取一次，失败则不保留并返回 422 `fetch_failed`；重复 URL → 409 |
 | GET | `/feeds/{id}` | |
-| PATCH | `/feeds/{id}` | 改名、文件夹、代理、启用、间隔 |
+| PATCH | `/feeds/{id}` | `{ title?, folder_id?, proxy_mode?, proxy_id?, enabled?, interval? }`（`null` 清除）；恢复启用会清除自动暂停并立即抓取 |
 | DELETE | `/feeds/{id}` | |
-| POST | `/feeds/{id}/refresh` | 立即抓取（限速） |
-| POST | `/feeds/refresh` | 全部刷新 |
-| GET | `/entries` | `?view=all\|unread\|starred&feed_id&folder_id&cursor&limit(≤100)&order=desc\|asc` |
+| POST | `/feeds/{id}/refresh` | 立即抓取；距上次抓取 < 30 s → 429，正在抓取 → 409 |
+| POST | `/feeds/refresh` | 全部置为到期并唤醒调度器（每 60 s 一次） |
+| GET | `/entries` | `?view=all\|unread\|starred&feed_id&folder_id&cursor&limit(≤100，默认 page_size)&order=desc\|asc` → `{ items, next_cursor, newest_cursor }` |
 | GET | `/entries/{id}` | 含 `content_html` |
-| PATCH | `/entries/{id}` | `{ read?, starred? }` |
-| POST | `/entries/mark-read` | `{ ids: [] }` 或 `{ scope: {view,feed_id?,folder_id?}, before: cursor }` |
+| PATCH | `/entries/{id}` | `{ read?, starred? }` → 204 |
+| POST | `/entries/mark-read` | `{ ids: [] }`（≤ 1000）或 `{ scope: {view,feed_id?,folder_id?}, before?: cursor }`；`before` 含该位置及更旧的条目，客户端传列表的 `newest_cursor`，之后到达的新条目保持未读 |
 | GET | `/github/token` | `{ configured, last4, login, state, rate }` |
 | PUT | `/github/token` | `{ token }` → 校验并保存 |
 | DELETE | `/github/token` | |
 | POST | `/github/repos` | `{ repo, sources: [{kind, branch?}], folder_id?, proxy_mode, proxy_id? }` |
-| GET/POST | `/proxies` | |
-| PATCH/DELETE | `/proxies/{id}` | 删除被引用的代理 → 409 |
-| POST | `/proxies/{id}/test` | 经代理 TLS 握手 `github.com:443`，返回耗时/错误 |
+| GET/POST | `/proxies` | `{ name, scheme, host, port, username?, password? }`；密码只写不读（响应仅含 `has_password`） |
+| PATCH/DELETE | `/proxies/{id}` | 删除被 feed 引用或为默认代理 → 409 `in_use` |
+| POST | `/proxies/{id}/test` | 经代理 GET `https://github.com/robots.txt`，返回 `{ ok, status, elapsed_ms, error }` |
 | GET/PATCH | `/settings` | 全局默认代理、默认间隔、保留天数、快捷键开关、每页条数 |
 | GET/POST | `/collections` | |
 | GET/PATCH/DELETE | `/collections/{id}` | 含成员 `feed_ids`、`folder_ids` |
 | POST | `/collections/{id}/rotate-slug` | |
 | GET | `/opml/export` | `text/x-opml` 下载 |
-| POST | `/opml/import` | multipart，≤ 2 MiB；返回导入/跳过/失败统计 |
-| GET | `/system/status` | 版本、启动时间、在途抓取、DB 大小、警告（KEK 同卷、未 https） |
-| POST | `/system/backup` | `VACUUM INTO` 到 `/data/backups/` |
+| POST | `/opml/import` | 请求体即 OPML 原文（非 multipart），≤ 2 MiB；拒绝含内部子集的 DOCTYPE；返回 `{ imported, existing, failed }`；导入的 feed 不同步抓取，由调度器立即处理 |
+| GET | `/system/status` | 版本、启动时间、在途抓取（`fetching`）、DB 大小、警告（KEK 同卷、未 https） |
+| POST | `/system/backup` | `VACUUM INTO` 到 `${DATA_DIR}/backups/nanorss-<unix>.db`（0600）；机密仍为密文，恢复需同一 KEK |
 
 非 API：`GET /healthz`（无鉴权，返回 `ok`），`GET /assets/*`（长期缓存），其余 `GET /*` 回退 SPA `index.html`（`/p/*`、`/api/*` 除外）。
 
