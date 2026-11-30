@@ -233,7 +233,7 @@ mod tests {
             .await
             .unwrap();
         let err = store
-            .write(|tx| {
+            .write(|tx| -> anyhow::Result<()> {
                 tx.execute("INSERT INTO settings (key, value) VALUES ('b', '2')", [])?;
                 anyhow::bail!("abort")
             })
