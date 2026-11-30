@@ -1,115 +1,80 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
-  import { router, match } from './lib/router.svelte';
-  import { api } from './lib/api/client';
+  import { onMount, untrack } from 'svelte';
+  import { errorMessage } from './lib/api/client';
+  import { router } from './lib/router.svelte';
+  import { data } from './lib/stores/data.svelte';
+  import { session } from './lib/stores/session.svelte';
+  import Login from './routes/Login.svelte';
+  import Reader from './routes/Reader.svelte';
+  import Settings from './routes/Settings.svelte';
+  import Setup from './routes/Setup.svelte';
 
-  type SystemStatus = { version: string; started_at: number; db_size_bytes: number; https: boolean };
-
-  let status = $state<SystemStatus | null>(null);
   let error = $state<string | null>(null);
+  let ready = $state(false);
 
-  const views = [
-    { href: '/unread', label: '未读' },
-    { href: '/all', label: '全部' },
-    { href: '/starred', label: '星标' },
-  ];
-
-  const feedParams = $derived(match('/feed/:id', router.path));
-
-  onMount(() => {
-    if (router.path === '/') router.navigate('/unread', { replace: true });
-    api<SystemStatus>('GET', '/system/status')
-      .then((s) => (status = s))
-      .catch((e: unknown) => (error = e instanceof Error ? e.message : String(e)));
+  onMount(async () => {
+    try {
+      await session.load();
+    } catch (e) {
+      error = errorMessage(e);
+    }
   });
+
+  // (Re)load the shared data whenever a session starts; drop it when it ends.
+  $effect(() => {
+    if (!session.authenticated) {
+      ready = false;
+      return;
+    }
+    untrack(() => {
+      data
+        .loadAll()
+        .then(() => (ready = true))
+        .catch((e: unknown) => (error = errorMessage(e)));
+    });
+  });
+
+  const inSettings = $derived(router.path === '/settings' || router.path.startsWith('/settings/'));
 </script>
 
-<div class="shell">
-  <aside class="sidebar">
-    <h1 class="brand">NanoRSS</h1>
-    <nav>
-      {#each views as v (v.href)}
-        <a href={v.href} class:active={router.path === v.href}>{v.label}</a>
-      {/each}
-    </nav>
-  </aside>
-
-  <main class="content">
-    {#if status && !status.https}
-      <p class="banner warn">未启用 HTTPS：登录会话将使用非 Secure cookie，请在公网部署时配置 HTTPS 反向代理。</p>
-    {/if}
-
-    <section class="placeholder">
-      <h2>{feedParams ? `Feed #${feedParams.id}` : router.path}</h2>
-      <p>阅读器界面将在 M5 实现。</p>
-      {#if status}
-        <p class="muted">后端 v{status.version} · 数据库 {(status.db_size_bytes / 1024).toFixed(0)} KiB</p>
-      {:else if error}
-        <p class="banner error">后端不可达：{error}</p>
-      {/if}
-    </section>
+{#if error}
+  <main class="auth">
+    <div class="card">
+      <h1>NanoRSS</h1>
+      <p class="banner error" role="alert">{error}</p>
+      <button onclick={() => location.reload()}>重试</button>
+    </div>
   </main>
-</div>
+{:else if !session.loaded}
+  <p class="muted center">加载中…</p>
+{:else if session.needsSetup}
+  <Setup />
+{:else if !session.authenticated}
+  <Login />
+{:else if !ready}
+  <p class="muted center">加载中…</p>
+{:else}
+  {#if !session.https}
+    <p class="banner warn https">未启用 HTTPS：会话 Cookie 不带 Secure 标志。公网部署请使用 HTTPS 反向代理。</p>
+  {/if}
+  {#if inSettings}
+    <Settings />
+  {:else}
+    <Reader />
+  {/if}
+{/if}
 
 <style>
-  .shell {
-    display: grid;
-    grid-template-columns: 14rem 1fr;
-    min-height: 100dvh;
+  .center {
+    text-align: center;
+    padding-top: 30vh;
   }
-  .sidebar {
-    border-right: 1px solid var(--border);
-    padding: 1rem;
-    background: var(--surface);
-  }
-  .brand {
-    font-size: 1.1rem;
-    margin: 0 0 1rem;
-    color: var(--accent);
-  }
-  nav {
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-  }
-  nav a {
-    padding: 0.4rem 0.6rem;
-    border-radius: 6px;
-    color: var(--text);
-    text-decoration: none;
-  }
-  nav a.active,
-  nav a:hover {
-    background: var(--hover);
-  }
-  .content {
-    padding: 1.5rem;
-    min-width: 0;
-  }
-  .banner {
-    padding: 0.6rem 0.8rem;
-    border-radius: 6px;
-    margin: 0 0 1rem;
-  }
-  .warn {
-    background: var(--warn-bg);
-  }
-  .error {
-    background: var(--error-bg);
-  }
-  .muted {
-    color: var(--muted);
-  }
-  @media (max-width: 767px) {
-    .shell {
-      grid-template-columns: 1fr;
-    }
-    .sidebar {
-      border-right: none;
-      border-bottom: 1px solid var(--border);
-    }
-    nav {
-      flex-direction: row;
-    }
+  .https {
+    position: fixed;
+    bottom: 0.75rem;
+    right: 0.75rem;
+    max-width: 22rem;
+    z-index: 40;
+    font-size: 0.85rem;
   }
 </style>

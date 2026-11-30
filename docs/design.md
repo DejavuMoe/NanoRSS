@@ -474,7 +474,7 @@ Cache-Control: no-store                        (/api/v1/*)
 
 ## 9. 管理端 API（`/api/v1`）
 
-通用：JSON（请求体 ≤ 64 KiB，OPML 导入除外）；错误体 `{ "error": { "code": "snake_case", "message": "…" } }`；分页用不透明游标 `cursor`（base64url 编码的 `(sort_at,id)`）；所有类型由 Rust 定义并经 `ts-rs` 导出到 `web/src/lib/api/types/`。
+通用：JSON（请求体 ≤ 64 KiB，OPML 导入除外）；错误体 `{ "error": { "code": "snake_case", "message": "…" } }`；分页用不透明游标 `cursor`（base64url 编码的 `(sort_at,id)`）；前端类型手写于 `web/src/lib/api/types.ts`（与 Rust 结构体一一对应，由 API 集成测试固定 JSON 形状；放弃 ts-rs 以免引入构建期代码生成链）。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -534,14 +534,16 @@ web/
     App.svelte                 布局壳 + 路由出口
     lib/
       router.svelte.ts         ~60 行 history 路由：模式匹配、参数、<a> 拦截、scroll 恢复
-      api/client.ts            fetch 封装：CSRF 头、401 → /login、错误类型
-      api/types/               ts-rs 生成（勿手改）
-      stores/*.svelte.ts       session、counters、entries、settings（runes 状态）
+      api/client.ts            fetch 封装：CSRF 头、401 → 登录页、错误类型
+      api/types.ts             手写 API 类型（对应 src/store、src/web 的结构体）
+      stores/*.svelte.ts       session、data（文件夹/订阅/设置/计数）、entries（runes 状态）
+      format.ts theme.ts       时间/大小格式化，主题（localStorage）
       keyboard.ts              快捷键分发（可在设置中关闭）
     routes/
-      Login.svelte Setup.svelte Reader.svelte Settings*.svelte Collections.svelte
+      Login.svelte Setup.svelte Reader.svelte Settings.svelte Collections.svelte
+      settings/                Feeds Folders Proxies Opml General Account 分区
     components/
-      Sidebar.svelte EntryList.svelte EntryView.svelte FeedForm.svelte …
+      Sidebar.svelte EntryList.svelte EntryView.svelte Help.svelte …
     styles/
       base.css theme.css
 ```
@@ -594,7 +596,7 @@ v0.1 单 crate；超过约 15k 行再拆 workspace。
 ### 11.2 工具链（mise）
 `mise.toml` 固定：`rust`（含 `x86_64/aarch64-unknown-linux-musl` targets、clippy、rustfmt）、`node`（LTS 26）、`pnpm`、`zig`、`cargo-zigbuild`。Windows 与 WSL 共用同一文件；**Rust 编译/测试在 WSL 进行**（Windows 未装 MSVC，rusqlite bundled 需要 C 编译器）。
 
-主要任务：`mise run dev`（axum + vite dev）、`mise run build`、`mise run test`、`mise run lint`、`mise run docker`、`mise run types`（ts-rs 导出）。
+主要任务：`mise run dev`（axum + vite dev）、`mise run build`、`mise run test`、`mise run lint`、`mise run docker`。
 
 ### 11.3 供应链
 - `Cargo.lock`、`pnpm-lock.yaml` 入库；pnpm `minimumReleaseAge` = 7 天；CI 跑 `cargo deny`（许可证 + 漏洞）与 `pnpm audit`。
@@ -651,4 +653,4 @@ v0.1 单 crate；超过约 15k 行再拆 workspace。
 | musl 下默认分配器性能 | 采用 `mimalloc`（仅 musl 目标），M8 对比内存预算 |
 | zig 0.17 与 cargo-zigbuild 0.24 兼容性 | M0 验证，不兼容则回退 zig 版本 |
 | 镜像 12 MB 预算 | M0 起每个里程碑测量 |
-| ts-rs 导出与前端构建顺序 | `mise run types` 纳入 `build` 依赖链 |
+| 前后端类型漂移 | **已决定（M5）**：不用 ts-rs，手写 `types.ts`；`src/web/api_tests.rs` 固定 JSON 形状 |
