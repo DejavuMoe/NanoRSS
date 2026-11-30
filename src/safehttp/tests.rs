@@ -4,23 +4,19 @@
 //! our guarded resolver and send only the checked IP to the proxy.
 
 use super::*;
+use crate::testutil::{header, http_server, read_head, resp};
 use std::io::Write as _;
 use std::net::{IpAddr, SocketAddr};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
 fn url(s: &str) -> Url {
     Url::parse(s).unwrap()
 }
 
-/// Static DNS: `("host", "ip[,ip...]")`.
 fn lookup(pairs: &[(&str, &str)]) -> Lookup {
-    let map = pairs
-        .iter()
-        .map(|(host, ips)| (host.to_string(), ips.split(',').map(|ip| ip.parse::<IpAddr>().unwrap()).collect()))
-        .collect();
-    Lookup::Static(Arc::new(map))
+    Lookup::from_pairs(pairs)
 }
 
 fn opts() -> Options {
@@ -30,58 +26,6 @@ fn opts() -> Options {
         max_body: 1024,
         ..Default::default()
     }
-}
-
-async fn read_head(s: &mut TcpStream) -> String {
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 1024];
-    while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
-        let n = s.read(&mut chunk).await.unwrap();
-        if n == 0 {
-            break;
-        }
-        buf.extend_from_slice(&chunk[..n]);
-    }
-    String::from_utf8_lossy(&buf).into_owned()
-}
-
-fn resp(status: &str, extra: &str, body: &[u8]) -> Vec<u8> {
-    let mut r =
-        format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n", body.len()).into_bytes();
-    r.extend_from_slice(body);
-    r
-}
-
-fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
-    head.lines().find_map(|l| {
-        let (k, v) = l.split_once(':')?;
-        k.eq_ignore_ascii_case(name).then(|| v.trim())
-    })
-}
-
-/// Minimal HTTP/1.1 server. The handler gets the request head; `None`
-/// means "never answer" (for timeout tests).
-async fn http_server(handler: impl Fn(&str) -> Option<Vec<u8>> + Send + Sync + 'static) -> SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handler = Arc::new(handler);
-    tokio::spawn(async move {
-        loop {
-            let (mut s, _) = listener.accept().await.unwrap();
-            let handler = handler.clone();
-            tokio::spawn(async move {
-                let head = read_head(&mut s).await;
-                match handler(&head) {
-                    Some(out) => {
-                        let _ = s.write_all(&out).await;
-                        let _ = s.shutdown().await;
-                    }
-                    None => tokio::time::sleep(Duration::from_secs(30)).await,
-                }
-            });
-        }
-    });
-    addr
 }
 
 #[derive(Debug, PartialEq)]

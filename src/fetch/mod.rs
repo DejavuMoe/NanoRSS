@@ -1,0 +1,337 @@
+//! Feed fetching: scheduler loop, single-fetch pipeline, daily maintenance
+//! (docs/design.md §5.1–§5.3).
+
+pub mod schedule;
+#[cfg(test)]
+mod tests;
+
+use crate::feed;
+use crate::safehttp::{self, ProxyScheme, ProxySpec, Request, Route, SafeHttp};
+use crate::store::feeds::{self, FetchState, ProxyMode};
+use crate::store::settings::Settings;
+use crate::store::{self, Store, entries, maintenance};
+use reqwest::StatusCode;
+use reqwest::header::{ACCEPT, ETAG, HeaderName, HeaderValue, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::{Notify, Semaphore};
+use url::Url;
+
+const DUE_BATCH: usize = 64;
+const TICK: Duration = Duration::from_secs(30);
+const MAINTENANCE_EVERY: Duration = Duration::from_secs(24 * 3600);
+const DAY: i64 = 86_400;
+/// Auto-pause after this many consecutive failures ...
+const PAUSE_AFTER_ERRORS: i64 = 10;
+/// ... if the last success (or creation) is older than this.
+const PAUSE_AFTER_SECS: i64 = 7 * DAY;
+const MAX_ERROR_LEN: usize = 300;
+
+const ACCEPT_FEEDS: &str = "application/atom+xml, application/rss+xml, application/feed+json, \
+                            application/xml;q=0.9, text/xml;q=0.9, application/json;q=0.8, */*;q=0.5";
+
+pub struct Fetcher {
+    store: Store,
+    http: Arc<SafeHttp>,
+    wake: Notify,
+    inflight: Mutex<HashSet<i64>>,
+    global: Arc<Semaphore>,
+    per_host: usize,
+    hosts: Mutex<HashMap<String, Arc<Semaphore>>>,
+}
+
+/// What happened to one feed (for logs, tests and the refresh API).
+#[cfg_attr(not(test), allow(dead_code, reason = "returned by the refresh API (M4)"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    NotModified,
+    Updated(entries::UpsertStats),
+    Failed(String),
+    /// Feed vanished or was disabled meanwhile.
+    Skipped,
+}
+
+impl Fetcher {
+    pub fn new(store: Store, http: Arc<SafeHttp>, concurrency: usize, per_host: usize) -> Arc<Self> {
+        Arc::new(Self {
+            store,
+            http,
+            wake: Notify::new(),
+            inflight: Mutex::default(),
+            global: Arc::new(Semaphore::new(concurrency.max(1))),
+            per_host: per_host.max(1),
+            hosts: Mutex::default(),
+        })
+    }
+
+    /// Start the scheduler and the daily maintenance task.
+    pub fn spawn(self: &Arc<Self>) {
+        let this = self.clone();
+        tokio::spawn(async move {
+            loop {
+                if let Err(e) = this.dispatch_due().await {
+                    tracing::warn!(error = %format!("{e:#}"), "scheduling failed");
+                }
+                tokio::select! {
+                    () = tokio::time::sleep(TICK) => {}
+                    () = this.wake.notified() => {}
+                }
+            }
+        });
+        let this = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            loop {
+                if let Err(e) = this.maintain(store::now()).await {
+                    tracing::warn!(error = %format!("{e:#}"), "maintenance failed");
+                }
+                tokio::time::sleep(MAINTENANCE_EVERY).await;
+            }
+        });
+    }
+
+    async fn dispatch_due(self: &Arc<Self>) -> anyhow::Result<()> {
+        let now = store::now();
+        let due = self.store.read(move |c| feeds::due(c, now, DUE_BATCH)).await?;
+        for (id, url) in due {
+            if !lock(&self.inflight).insert(id) {
+                continue;
+            }
+            let host = Url::parse(&url).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default();
+            let this = self.clone();
+            tokio::spawn(async move {
+                let global_permit = this.global.clone().acquire_owned().await;
+                let host_permit = this.host_slot(&host).acquire_owned().await;
+                if let Err(e) = this.fetch_one(id).await {
+                    tracing::warn!(feed = id, error = %format!("{e:#}"), "fetch bookkeeping failed");
+                }
+                lock(&this.inflight).remove(&id);
+                drop((host_permit, global_permit));
+                this.prune_hosts();
+                // Drain backlogs without waiting for the next tick.
+                this.wake.notify_one();
+            });
+        }
+        Ok(())
+    }
+
+    fn host_slot(&self, host: &str) -> Arc<Semaphore> {
+        lock(&self.hosts).entry(host.to_owned()).or_insert_with(|| Arc::new(Semaphore::new(self.per_host))).clone()
+    }
+
+    fn prune_hosts(&self) {
+        lock(&self.hosts).retain(|_, s| Arc::strong_count(s) > 1);
+    }
+
+    /// Fetch one feed now and record the result. `Err` only for storage
+    /// problems; network and parse failures are recorded on the feed.
+    pub async fn fetch_one(&self, id: i64) -> anyhow::Result<Outcome> {
+        let now = store::now();
+        let Some(ctx) = self.store.read(move |c| load_context(c, id, now)).await? else {
+            return Ok(Outcome::Skipped);
+        };
+        let state = ctx.state.clone();
+
+        let result = match self.prepare(&ctx) {
+            Ok((spec, req)) => {
+                let route = spec.as_ref().map_or(Route::Direct, Route::Proxy);
+                self.http.get(route, req).await.map_err(|e| Failure::new(e.to_string(), None))
+            }
+            Err(f) => Err(f),
+        };
+
+        let fetched = match result {
+            Ok(f) => f,
+            Err(f) => return self.fail(&ctx, f, now).await,
+        };
+        let cache_floor = schedule::cache_floor(&fetched.headers, now).unwrap_or(0);
+        let plan = schedule::Plan {
+            interval_override: state.interval_override,
+            default_interval: ctx.settings.default_interval,
+            observed_gap: ctx.observed_gap,
+            // A 304 keeps the floor learnt from the last full response.
+            floor: cache_floor.max(state.ttl_floor.unwrap_or(0)),
+            skip_hours: state.skip_hours,
+            skip_days: state.skip_days,
+        };
+        let permanent_redirect = fetched.permanent_redirect.then(|| fetched.url.to_string());
+
+        if fetched.status == StatusCode::NOT_MODIFIED {
+            let ok = feeds::Success {
+                permanent_redirect,
+                next_fetch_at: schedule::after_success(now, &plan, jitter()),
+                ..Default::default()
+            };
+            self.store.write(move |tx| feeds::record_success(tx, &state, &ok, now)).await?;
+            tracing::debug!(feed = id, "not modified");
+            return Ok(Outcome::NotModified);
+        }
+        if !fetched.status.is_success() {
+            let retry = if matches!(fetched.status.as_u16(), 429 | 503) {
+                schedule::retry_after(&fetched.headers, now)
+            } else {
+                None
+            };
+            let msg = format!("HTTP {}", fetched.status);
+            return self.fail(&ctx, Failure::new(msg, retry), now).await;
+        }
+
+        let header = |name: HeaderName| fetched.headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
+        let etag = header(ETAG);
+        let last_modified = header(LAST_MODIFIED);
+        let final_url = fetched.url.clone();
+        let body = fetched.body;
+        let parsed = tokio::task::spawn_blocking(move || feed::parse(&body, &final_url)).await?;
+        let parsed = match parsed {
+            Ok(p) => p,
+            Err(e) => return self.fail(&ctx, Failure::new(e.to_string(), None), now).await,
+        };
+
+        // A full response re-learns the floor (the feed may have dropped its ttl).
+        let floor = cache_floor.max(parsed.ttl.unwrap_or(0)).min(schedule::MAX_WAIT);
+        let ok = feeds::Success {
+            meta: Some(parsed.meta),
+            etag,
+            last_modified,
+            ttl_floor: (floor > 0).then_some(floor),
+            permanent_redirect,
+            next_fetch_at: schedule::after_success(now, &schedule::Plan { floor, ..plan }, jitter()),
+        };
+        let oldest_allowed = now - ctx.settings.retain_unread_days * DAY;
+        let new_entries = parsed.entries;
+        let stats = self
+            .store
+            .write(move |tx| {
+                let stats = entries::upsert(tx, id, &new_entries, now, oldest_allowed)?;
+                feeds::record_success(tx, &state, &ok, now)?;
+                Ok(stats)
+            })
+            .await?;
+        tracing::info!(
+            feed = id,
+            url = %Url::parse(&ctx.state.url).map(|u| safehttp::redact(&u)).unwrap_or_default(),
+            inserted = stats.inserted,
+            updated = stats.updated,
+            "fetched"
+        );
+        Ok(Outcome::Updated(stats))
+    }
+
+    /// Resolve the route and build the conditional request. Misconfiguration
+    /// fails closed (never falls back to a direct connection).
+    fn prepare(&self, ctx: &Context) -> Result<(Option<ProxySpec>, Request), Failure> {
+        let url = Url::parse(&ctx.state.url).map_err(|e| Failure::new(format!("invalid URL: {e}"), None))?;
+        let spec = match (ctx.proxy_id, &ctx.proxy) {
+            (None, _) => None,
+            (Some(pid), None) => return Err(Failure::new(format!("proxy {pid} does not exist"), None)),
+            (Some(_), Some(row)) => {
+                let scheme = row.scheme.parse::<ProxyScheme>().map_err(|e| Failure::new(e, None))?;
+                if row.password_enc.is_some() {
+                    // TODO(M3): decrypt with the keyring once secrets land.
+                    return Err(Failure::new("proxy password cannot be decrypted yet".into(), None));
+                }
+                Some(ProxySpec {
+                    id: row.id,
+                    updated_at: row.updated_at,
+                    scheme,
+                    host: row.host.clone(),
+                    port: row.port,
+                    username: row.username.clone(),
+                    password: None,
+                })
+            }
+        };
+        let mut req = Request::get(url);
+        req.headers.insert(ACCEPT, HeaderValue::from_static(ACCEPT_FEEDS));
+        let validator = |v: &Option<String>| v.as_deref().and_then(|s| HeaderValue::from_str(s).ok());
+        if let Some(v) = validator(&ctx.state.etag) {
+            req.headers.insert(IF_NONE_MATCH, v);
+        }
+        if let Some(v) = validator(&ctx.state.last_modified) {
+            req.headers.insert(IF_MODIFIED_SINCE, v);
+        }
+        Ok((spec, req))
+    }
+
+    async fn fail(&self, ctx: &Context, f: Failure, now: i64) -> anyhow::Result<Outcome> {
+        let state = &ctx.state;
+        let errors = state.error_count + 1;
+        let healthy_since = state.last_success_at.unwrap_or(state.created_at);
+        let pause = (errors >= PAUSE_AFTER_ERRORS && healthy_since < now - PAUSE_AFTER_SECS)
+            .then(|| format!("paused after {errors} consecutive failures"));
+        let mut error: String = f.message.chars().take(MAX_ERROR_LEN).collect();
+        if error.is_empty() {
+            error = "unknown error".into();
+        }
+        let next = schedule::after_failure(now, errors, f.retry_at);
+        let id = state.id;
+        let (err, pause_c) = (error.clone(), pause.clone());
+        self.store
+            .write(move |tx| {
+                let fail = feeds::Failure { error: &err, next_fetch_at: next, pause: pause_c.as_deref() };
+                feeds::record_failure(tx, id, &fail, now)
+            })
+            .await?;
+        tracing::info!(feed = id, error = %error, errors, next_fetch_at = next, paused = pause.is_some(), "fetch failed");
+        Ok(Outcome::Failed(error))
+    }
+
+    /// Retention purge and database housekeeping.
+    pub async fn maintain(&self, now: i64) -> anyhow::Result<maintenance::Purged> {
+        let purged = self
+            .store
+            .write(move |tx| {
+                let settings = Settings::load(tx)?;
+                maintenance::purge(tx, &settings, now)
+            })
+            .await?;
+        self.store.write_untransacted(maintenance::optimize).await?;
+        tracing::info!(entries = purged.entries, tombstones = purged.tombstones, "maintenance done");
+        Ok(purged)
+    }
+}
+
+struct Context {
+    state: FetchState,
+    settings: Settings,
+    observed_gap: Option<i64>,
+    /// Effective proxy after resolving `inherit`.
+    proxy_id: Option<i64>,
+    proxy: Option<feeds::ProxyRow>,
+}
+
+fn load_context(c: &rusqlite::Connection, id: i64, now: i64) -> anyhow::Result<Option<Context>> {
+    let Some(state) = feeds::fetch_state(c, id)? else { return Ok(None) };
+    let settings = Settings::load(c)?;
+    let observed_gap = feeds::observed_gap(c, id, now)?;
+    let proxy_id = match state.proxy_mode {
+        ProxyMode::Direct => None,
+        ProxyMode::Proxy => state.proxy_id,
+        ProxyMode::Inherit => settings.default_proxy_id,
+    };
+    let proxy = proxy_id.map(|pid| feeds::proxy(c, pid)).transpose()?.flatten();
+    Ok(Some(Context { state, settings, observed_gap, proxy_id, proxy }))
+}
+
+struct Failure {
+    message: String,
+    retry_at: Option<i64>,
+}
+
+impl Failure {
+    fn new(message: String, retry_at: Option<i64>) -> Self {
+        Self { message, retry_at }
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Uniform-ish value in [-1, 1] without a RNG dependency.
+fn jitter() -> f64 {
+    use std::hash::{BuildHasher, RandomState};
+    let n = RandomState::new().hash_one(std::time::Instant::now());
+    (n % 2001) as f64 / 1000.0 - 1.0
+}

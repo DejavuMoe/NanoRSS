@@ -21,6 +21,8 @@ allow = [
   "Unicode-3.0",
   "Zlib",
   "CDLA-Permissive-2.0",
+  # File-level copyleft only; used unmodified (cssparser and dtoa-short via ammonia).
+  "MPL-2.0",
 ]
 
 [bans]

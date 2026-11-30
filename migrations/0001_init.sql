@@ -81,6 +81,8 @@ CREATE TABLE feeds (
   last_success_at  INTEGER,
   etag             TEXT,
   last_modified    TEXT,
+  redirect_to      TEXT,                      -- 永久重定向目标（待确认）
+  redirect_count   INTEGER NOT NULL DEFAULT 0,-- 连续指向 redirect_to 的次数
   ttl_floor        INTEGER,                   -- 来自 RSS ttl / Cache-Control，秒
   skip_hours       INTEGER NOT NULL DEFAULT 0,-- 位图 bit0..23
   skip_days        INTEGER NOT NULL DEFAULT 0,-- 位图 bit0..6（周日=0）

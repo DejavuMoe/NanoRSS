@@ -21,6 +21,16 @@ pub(super) enum Lookup {
 }
 
 impl Lookup {
+    /// Static DNS: `("host", "ip[,ip...]")`.
+    #[cfg(test)]
+    pub(super) fn from_pairs(pairs: &[(&str, &str)]) -> Self {
+        let map = pairs
+            .iter()
+            .map(|(host, ips)| (host.to_string(), ips.split(',').map(|ip| ip.parse::<IpAddr>().unwrap()).collect()))
+            .collect();
+        Self::Static(Arc::new(map))
+    }
+
     async fn ips(&self, host: &str) -> std::io::Result<Vec<IpAddr>> {
         match self {
             Self::System => Ok(tokio::net::lookup_host((host, 0)).await?.map(|a| a.ip()).collect()),

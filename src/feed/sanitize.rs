@@ -1,0 +1,223 @@
+//! HTML sanitising (docs/design.md §5.5) and plain-text extraction.
+
+use ammonia::{Builder, UrlRelative};
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+use url::Url;
+
+const TAGS: &[&str] = &[
+    "p",
+    "br",
+    "hr",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "blockquote",
+    "pre",
+    "code",
+    "em",
+    "strong",
+    "b",
+    "i",
+    "u",
+    "s",
+    "sub",
+    "sup",
+    "small",
+    "ul",
+    "ol",
+    "li",
+    "dl",
+    "dt",
+    "dd",
+    "a",
+    "img",
+    "figure",
+    "figcaption",
+    "table",
+    "thead",
+    "tbody",
+    "tfoot",
+    "tr",
+    "th",
+    "td",
+    "caption",
+    "picture",
+    "source",
+    "video",
+    "audio",
+    "details",
+    "summary",
+    "abbr",
+    "cite",
+    "q",
+    "time",
+    "mark",
+    "del",
+    "ins",
+];
+
+/// Elements removed together with their content.
+const DROP_WITH_CONTENT: &[&str] = &["script", "style", "template", "noscript", "iframe", "object", "svg", "math"];
+
+const TAG_ATTRIBUTES: &[(&str, &[&str])] = &[
+    ("a", &["href", "title"]),
+    ("img", &["src", "alt", "title", "width", "height"]),
+    // srcset is dropped in v0.1 (every candidate URL would need checking).
+    ("source", &["src", "type", "media"]),
+    ("video", &["src", "controls", "poster"]),
+    ("audio", &["src", "controls"]),
+    ("td", &["colspan", "rowspan"]),
+    ("th", &["colspan", "rowspan"]),
+    ("time", &["datetime"]),
+    ("abbr", &["title"]),
+    ("q", &["cite"]),
+];
+
+/// Sanitise untrusted feed HTML. Relative URLs are resolved against `base`;
+/// only http(s) URLs survive (plus `mailto:` on links).
+pub fn html(input: &str, base: &Url) -> String {
+    let tag_attributes: HashMap<&str, HashSet<&str>> =
+        TAG_ATTRIBUTES.iter().map(|(tag, attrs)| (*tag, attrs.iter().copied().collect())).collect();
+    Builder::empty()
+        .tags(TAGS.iter().copied().collect())
+        .clean_content_tags(DROP_WITH_CONTENT.iter().copied().collect())
+        .tag_attributes(tag_attributes)
+        .generic_attributes(HashSet::new())
+        .url_schemes(["http", "https", "mailto"].into_iter().collect())
+        .url_relative(UrlRelative::RewriteWithBase(base.clone()))
+        .link_rel(Some("noopener noreferrer nofollow"))
+        .set_tag_attribute_value("a", "target", "_blank")
+        .set_tag_attribute_value("img", "loading", "lazy")
+        .set_tag_attribute_value("img", "referrerpolicy", "no-referrer")
+        .attribute_filter(|element, attribute, value| {
+            let mailto = value.trim_start().get(..7).is_some_and(|p| p.eq_ignore_ascii_case("mailto:"));
+            if mailto && !(element == "a" && attribute == "href") { None } else { Some(Cow::Borrowed(value)) }
+        })
+        .strip_comments(true)
+        .clean(input)
+        .to_string()
+}
+
+/// Escape plain text for embedding in HTML, keeping paragraph breaks.
+pub fn text_to_html(text: &str) -> String {
+    let escaped = escape(text.trim());
+    escaped
+        .split("\n\n")
+        .filter(|p| !p.trim().is_empty())
+        .map(|p| format!("<p>{}</p>", p.trim().replace('\n', "<br>")))
+        .collect()
+}
+
+fn escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Plain text of an HTML fragment, whitespace collapsed, at most `max` chars.
+pub fn text(html: &str, max: usize) -> String {
+    let cleaned =
+        Builder::empty().clean_content_tags(DROP_WITH_CONTENT.iter().copied().collect()).clean(html).to_string();
+    let decoded = decode_entities(&cleaned);
+    let mut out = String::new();
+    for word in decoded.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+        if out.chars().count() > max {
+            break;
+        }
+    }
+    if out.chars().count() > max {
+        out = out.chars().take(max.saturating_sub(1)).collect::<String>().trim_end().to_owned();
+        out.push('…');
+    }
+    out
+}
+
+/// ammonia's serializer escapes only these entities in text nodes.
+fn decode_entities(s: &str) -> String {
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base() -> Url {
+        Url::parse("https://blog.example/posts/1").unwrap()
+    }
+
+    #[test]
+    fn strips_active_content() {
+        let dirty = r#"<p onclick="x()">Hi<script>alert(1)</script><style>p{}</style></p>
+            <iframe src="https://evil.example"></iframe><svg><script>1</script></svg>
+            <a href="javascript:alert(1)">js</a><img src="data:image/png;base64,AAAA">
+            <form><input></form><p style="color:red" class="c" id="i" data-x="1">ok</p><!-- c -->"#;
+        let out = html(dirty, &base());
+        for bad in [
+            "script",
+            "style",
+            "iframe",
+            "svg",
+            "onclick",
+            "javascript",
+            "data:",
+            "form",
+            "input",
+            "class=",
+            "id=",
+            "data-x",
+            "<!--",
+        ] {
+            assert!(!out.contains(bad), "{bad} survived: {out}");
+        }
+        assert!(out.contains("<p>Hi</p>"), "{out}");
+        assert!(out.contains("<p>ok</p>"), "{out}");
+    }
+
+    #[test]
+    fn rewrites_links_and_images() {
+        let out = html(r#"<a href="../2">next</a> <img src="/i.png" alt="x"> <a href="mailto:a@b.c">m</a>"#, &base());
+        assert!(out.contains(r#"href="https://blog.example/2""#), "{out}");
+        assert!(out.contains(r#"rel="noopener noreferrer nofollow""#), "{out}");
+        assert!(out.contains(r#"target="_blank""#), "{out}");
+        assert!(out.contains(r#"src="https://blog.example/i.png""#), "{out}");
+        assert!(out.contains(r#"loading="lazy""#) && out.contains(r#"referrerpolicy="no-referrer""#), "{out}");
+        assert!(out.contains(r#"href="mailto:a@b.c""#), "{out}");
+        let img = html(r#"<img src="mailto:a@b.c">"#, &base());
+        assert!(!img.contains("mailto"), "{img}");
+        let srcset = html(r#"<picture><source srcset="https://x/a.png 2x"></picture>"#, &base());
+        assert!(!srcset.contains("srcset"), "{srcset}");
+    }
+
+    #[test]
+    fn plain_text() {
+        assert_eq!(
+            text("<p>Hello&nbsp;<b>world</b> &amp; <i>more</i></p><script>x</script>", 100),
+            "Hello world & more"
+        );
+        assert_eq!(text("<p>a b c d e f</p>", 5), "a b…");
+        assert_eq!(text("<p>a b c</p>", 5), "a b c");
+        assert_eq!(text_to_html("a < b\n\nsecond\nline"), "<p>a &lt; b</p><p>second<br>line</p>");
+    }
+}

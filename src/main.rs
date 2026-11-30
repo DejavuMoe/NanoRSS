@@ -1,7 +1,11 @@
 mod cli;
 mod config;
+mod feed;
+mod fetch;
 mod safehttp;
 mod store;
+#[cfg(test)]
+mod testutil;
 mod web;
 
 use std::process::ExitCode;
@@ -50,15 +54,15 @@ fn serve() -> anyhow::Result<()> {
         let store = store::Store::open(&config.data_dir)?;
         tracing::info!(version = VERSION, data_dir = %config.data_dir.display(), "store ready");
 
-        // TODO(M2): hand this to the fetch scheduler. Built now so a bad fetch
-        // configuration fails at startup.
         let fetch_policy = config.fetch.policy();
         tracing::info!(
             allow_cidrs = ?fetch_policy.allow_cidrs.iter().map(ToString::to_string).collect::<Vec<_>>(),
             allow_ports = ?fetch_policy.allow_ports,
             "fetch policy"
         );
-        let _http = safehttp::SafeHttp::new(fetch_policy, config.fetch.options())?;
+        let http = std::sync::Arc::new(safehttp::SafeHttp::new(fetch_policy, config.fetch.options())?);
+        let fetcher = fetch::Fetcher::new(store.clone(), http, config.fetch.concurrency, config.fetch.per_host);
+        fetcher.spawn();
 
         let state = web::AppState::new(config.clone(), store);
         let listener = tokio::net::TcpListener::bind(config.listen).await?;
