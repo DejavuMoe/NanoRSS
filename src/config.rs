@@ -1,5 +1,6 @@
 //! Process configuration from `NANORSS_*` environment variables.
 
+use crate::auth::HashStrength;
 use crate::safehttp;
 use anyhow::{Context, bail};
 use std::net::SocketAddr;
@@ -29,6 +30,7 @@ pub struct Config {
     pub kek_file_explicit: bool,
     /// Reverse proxies whose `X-Forwarded-For` is trusted.
     pub trusted_proxies: Vec<safehttp::Cidr>,
+    pub password_hash: HashStrength,
 }
 
 #[derive(Debug, Clone)]
@@ -122,7 +124,27 @@ impl Config {
             .collect::<anyhow::Result<_>>()
             .context("NANORSS_TRUSTED_PROXIES")?;
 
-        Ok(Self { listen, data_dir, base_url, log, log_format, fetch, kek_file, kek_file_explicit, trusted_proxies })
+        let password_hash = match var("PASSWORD_HASH") {
+            None => HashStrength::default(),
+            Some(v) => v
+                .trim()
+                .parse()
+                .ok()
+                .with_context(|| format!("NANORSS_PASSWORD_HASH must be `standard` or `strong`, got `{v}`"))?,
+        };
+
+        Ok(Self {
+            listen,
+            data_dir,
+            base_url,
+            log,
+            log_format,
+            fetch,
+            kek_file,
+            kek_file_explicit,
+            trusted_proxies,
+            password_hash,
+        })
     }
 
     /// Defaults plus the given `NANORSS_*` variables.
@@ -214,6 +236,8 @@ mod tests {
         assert_eq!(c.base_url, "http://localhost:8080");
         assert!(!c.is_https());
         assert_eq!(c.log_format, LogFormat::Text);
+        assert_eq!(c.password_hash, HashStrength::Standard);
+        assert_eq!(cfg(&[("NANORSS_PASSWORD_HASH", "strong")]).unwrap().password_hash, HashStrength::Strong);
     }
 
     #[test]
@@ -240,6 +264,7 @@ mod tests {
         assert!(cfg(&[("NANORSS_FETCH_CONCURRENCY", "0")]).is_err());
         assert!(cfg(&[("NANORSS_FETCH_PER_HOST", "lots")]).is_err());
         assert!(cfg(&[("NANORSS_TRUSTED_PROXIES", "proxy")]).is_err());
+        assert!(cfg(&[("NANORSS_PASSWORD_HASH", "weak")]).is_err());
     }
 
     #[test]

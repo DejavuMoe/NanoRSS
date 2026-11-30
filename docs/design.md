@@ -94,6 +94,7 @@
 | `BASE_URL` | 必填（开发可省略=`http://localhost:8080`） | 外部访问地址；用于 Origin 校验、公开 Feed 绝对链接、cookie 策略 |
 | `KEK_FILE` | `/run/secrets/nanorss_kek` | 32 字节 KEK（原始或 base64）。不存在时首启生成 `${DATA_DIR}/kek` 并告警 |
 | `TRUSTED_PROXIES` | 空 | 可信反代 CIDR，逗号分隔；仅这些来源的 `X-Forwarded-For/Proto` 被采信 |
+| `PASSWORD_HASH` | `standard` | 密码哈希强度：`standard` / `strong`（§8.1） |
 | `FETCH_CONCURRENCY` | `8` | 全局并发抓取 |
 | `FETCH_PER_HOST` | `2` | 单主机并发 |
 | `FETCH_TIMEOUT` | `20s` | 单请求总超时 |
@@ -447,7 +448,11 @@ safehttp.get(url, proxy, {If-None-Match, If-Modified-Since})
 ## 8. 认证、会话与机密
 
 ### 8.1 密码
-- argon2id，m=64 MiB、t=3、p=1（启动时若机器内存 < 256 MiB 降为 m=19 MiB、t=2），PHC 字符串存储；参数升级后登录时透明重哈希。
+- argon2id，PHC 字符串存储。强度由 `NANORSS_PASSWORD_HASH` 选择：
+  - `standard`（默认）：m=19 MiB、t=2、p=1，即 OWASP Password Storage Cheat Sheet 推荐配置之一；
+  - `strong`：m=64 MiB、t=3、p=1，每次哈希的内存 × 轮数约为 `standard` 的 5 倍，登录瞬间多占约 45 MiB。
+- 默认用 `standard` 的理由：单用户服务，哈希只在初始化、登录、改密码时计算；64 MiB 的瞬时峰值是进程其余内存的数倍，而密码已要求 ≥ 12 字符。不再按机器内存自动降档，强度只由配置决定。
+- 存储的哈希参数与当前配置不同时（升级或改配置，变强变弱都一样），下次登录成功后透明重哈希；该次登录的验证仍按旧参数计算。
 - 全局 Argon2 并发 = 1（Semaphore），防登录接口被用作内存 DoS。
 - 密码长度 12–1024；常见弱密码短表拒绝。
 - 修改密码需旧密码，成功后撤销其他全部会话。
