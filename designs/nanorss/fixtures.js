@@ -130,12 +130,9 @@
     2: { ok: false, status: null, elapsed_ms: 10003, error: 'connect timeout' }
   };
 
-  var collections = [
-    { id: 1, slug: 'rust-reads', title: '我在读的 Rust', description: '每周更新的 Rust 相关文章。', enabled: true, show_content: 'summary',
-      hide_source_urls: true, noindex: true, publish_opml: false, max_items: 50, feed_ids: [1, 2], folder_ids: [4], created_at: NOW - 30 * D, updated_at: NOW - 2 * D },
-    { id: 2, slug: 'k7q2m4x5t3b6w6r5n2cdvzpyha', title: '设计周选', description: null, enabled: false, show_content: 'title',
-      hide_source_urls: true, noindex: true, publish_opml: false, max_items: 30, feed_ids: [], folder_ids: [2], created_at: NOW - 3 * D, updated_at: NOW - 3 * D }
-  ];
+  // One public page per instance; feeds and folders are picked by the owner.
+  var publicPage = { slug: 'k7q2m4x5t3b6w6r5n2cdvzpyha', title: '公开阅读', description: '从我的订阅里挑出来的文章。', enabled: true, show_content: 'summary',
+    hide_source_urls: true, noindex: true, publish_opml: false, max_items: 50, feed_ids: [1, 2, 4], folder_ids: [4], updated_at: NOW - 2 * D };
 
   var githubToken = { configured: true, last4: 'a1F9', login: 'example-user', state: 'valid', validated_at: NOW - D,
     rate: { limit: 5000, remaining: 4987, reset_at: NOW + 42 * M }, cooldown_until: null };
@@ -153,7 +150,7 @@
 
   win.FIXTURES = {
     now: NOW, folders: folders, feeds: feeds, unread: unread, entries: entries, detail: detail,
-    proxies: proxies, proxyTests: proxyTests, collections: collections, githubToken: githubToken,
+    proxies: proxies, proxyTests: proxyTests, publicPage: publicPage, githubToken: githubToken,
     settings: settings, status: status, candidates: candidates, username: 'reader', starred: 37
   };
 })(window);

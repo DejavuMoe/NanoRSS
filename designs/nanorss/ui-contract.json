@@ -37,9 +37,9 @@
           "reader-loading",
           "reader-error",
           "reader-nav-open",
-          "help",
+          "reader-help",
           "reader-focus",
-          "command",
+          "reader-command",
           "add",
           "add-found",
           "add-github",
@@ -49,11 +49,12 @@
           "settings-feed-edit",
           "settings-folders",
           "settings-github",
-          "settings-collections",
-          "settings-collection-edit",
+          "settings-public",
+          "settings-public-off",
           "settings-proxies",
           "settings-opml",
           "settings-general",
+          "settings-general-menu",
           "settings-account",
           "login",
           "login-limited",
@@ -67,7 +68,7 @@
           "settings-feeds",
           "settings-folders",
           "settings-github",
-          "settings-collections",
+          "settings-public",
           "settings-proxies",
           "settings-opml",
           "settings-general",
@@ -106,7 +107,7 @@
       "status": "prototype"
     },
     {
-      "id": "public-collection",
+      "id": "public-page",
       "contentProfile": "operational-strict",
       "prototype": {
         "entry": "public.html",
@@ -122,7 +123,7 @@
           "public-empty"
         ],
         "stableIds": [
-          "public-collection"
+          "public-page"
         ]
       },
       "production": {
