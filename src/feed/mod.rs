@@ -54,12 +54,23 @@ pub struct Parsed {
 /// of the response and the base for relative links.
 pub fn parse(body: &[u8], feed_url: &Url) -> Result<Parsed, ParseError> {
     reject_entity_declarations(body)?;
-    let body = drop_empty_text_constructs(body);
     let parser = feed_rs::parser::Builder::new()
         .base_uri(Some(feed_url.as_str()))
         .id_generator(|_, _, _| GENERATED_ID.to_owned())
         .build();
-    let feed = parser.parse(&body[..]).map_err(|e| ParseError::Invalid(e.to_string()))?;
+    // Parse as is first; only a document feed-rs rejects for an empty text
+    // element is scrubbed and parsed again, so well-formed feeds never pay
+    // for (or are altered by) the scrub.
+    let feed = match parser.parse(body) {
+        Err(feed_rs::parser::ParseFeedError::ParseError(feed_rs::parser::ParseErrorKind::MissingContent {
+            ..
+        })) => match drop_empty_text_constructs(body) {
+            std::borrow::Cow::Owned(scrubbed) => parser.parse(&scrubbed[..]),
+            std::borrow::Cow::Borrowed(_) => parser.parse(body),
+        },
+        other => other,
+    }
+    .map_err(|e| ParseError::Invalid(e.to_string()))?;
 
     let site_url = pick_link(&feed.links, feed_url);
     let meta = FeedMeta {
@@ -244,14 +255,19 @@ fn reject_entity_declarations(body: &[u8]) -> Result<(), ParseError> {
 const TEXT_CONSTRUCTS: &[&[u8]] = &[b"content", b"summary", b"title", b"subtitle", b"rights"];
 
 /// Remove empty Atom text constructs (`<content></content>`, `<summary/>`,
-/// whitespace only) so feed-rs does not reject the whole document; GitHub's
-/// tags feeds, for one, always carry an empty `<content>`. Only unprefixed or
-/// `atom:` elements are touched (never `media:content`), an element with a
-/// `src` attribute (out-of-line content) is kept, and comments, CDATA and
-/// processing instructions are skipped. JSON Feed passes through unchanged.
+/// whitespace, comments or empty CDATA only) so feed-rs does not reject the
+/// whole document; GitHub's tags feeds, for one, always carry an empty
+/// `<content>`. Only unprefixed or `atom:` elements are touched (never
+/// `media:content`), an element with a `src` attribute (out-of-line content)
+/// is kept, and comments, CDATA and processing instructions are skipped.
+/// JSON Feed passes through unchanged.
+///
+/// Runs in linear time: the cursor only moves forward past every construct
+/// it inspects, so hostile input cannot make it rescan the body.
 fn drop_empty_text_constructs(body: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     use std::borrow::Cow;
-    if body.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') {
+    let text = body.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(body);
+    if text.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') {
         return Cow::Borrowed(body);
     }
     let mut drops: Vec<(usize, usize)> = Vec::new();
@@ -259,15 +275,8 @@ fn drop_empty_text_constructs(body: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     while let Some(off) = body[i..].iter().position(|&b| b == b'<') {
         let start = i + off;
         let rest = &body[start..];
-        // Skip markup whose content is not element syntax.
-        let skip = [(&b"<!--"[..], &b"-->"[..]), (b"<![CDATA[", b"]]>"), (b"<?", b"?>"), (b"<!", b">")]
-            .into_iter()
-            .find(|(open, _)| rest.starts_with(open));
-        if let Some((open, close)) = skip {
-            i = match find(&rest[open.len()..], close) {
-                Some(p) => start + open.len() + p + close.len(),
-                None => body.len(),
-            };
+        if let Some(len) = skip_non_element(rest) {
+            i = start + len;
             continue;
         }
         let name_len = rest[1..]
@@ -276,8 +285,8 @@ fn drop_empty_text_constructs(body: &[u8]) -> std::borrow::Cow<'_, [u8]> {
             .unwrap_or(rest.len() - 1);
         let name = &rest[1..1 + name_len];
         let local = name.strip_prefix(b"atom:").unwrap_or(name);
-        i = start + 1;
         if name.is_empty() || !TEXT_CONSTRUCTS.contains(&local) {
+            i = start + 1 + name_len;
             continue;
         }
         // Find the end of the start tag, honouring quoted attribute values.
@@ -293,26 +302,23 @@ fn drop_empty_text_constructs(body: &[u8]) -> std::borrow::Cow<'_, [u8]> {
         }) else {
             break;
         };
+        i = start + gt + 1;
         let attrs = &rest[1 + name_len..gt];
-        let has_src = attrs.split(|b| b.is_ascii_whitespace()).any(|a| a.starts_with(b"src=") || a == b"src");
-        if has_src {
+        if attrs.split(|b| b.is_ascii_whitespace()).any(|a| a.starts_with(b"src=") || a == b"src") {
             continue;
         }
         if attrs.ends_with(b"/") {
-            drops.push((start, start + gt + 1));
-            i = start + gt + 1;
+            drops.push((start, i));
             continue;
         }
-        let after = &rest[gt + 1..];
-        let ws = after.iter().take_while(|b| b.is_ascii_whitespace()).count();
-        let close = &after[ws..];
+        let blank = blank_prefix(&rest[gt + 1..]);
+        let close = &rest[gt + 1 + blank..];
         if close.starts_with(b"</") && close[2..].starts_with(name) {
             let tail = &close[2 + name.len()..];
             let tws = tail.iter().take_while(|b| b.is_ascii_whitespace()).count();
             if tail.get(tws) == Some(&b'>') {
-                let end = start + gt + 1 + ws + 2 + name.len() + tws + 1;
-                drops.push((start, end));
-                i = end;
+                i = start + gt + 1 + blank + 2 + name.len() + tws + 1;
+                drops.push((start, i));
             }
         }
     }
@@ -327,6 +333,42 @@ fn drop_empty_text_constructs(body: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     }
     out.extend_from_slice(&body[last..]);
     Cow::Owned(out)
+}
+
+/// Length of the comment, CDATA section, processing instruction or
+/// declaration `rest` starts with (to the end of input if unterminated).
+fn skip_non_element(rest: &[u8]) -> Option<usize> {
+    let (open, close) = [(&b"<!--"[..], &b"-->"[..]), (b"<![CDATA[", b"]]>"), (b"<?", b"?>"), (b"<!", b">")]
+        .into_iter()
+        .find(|(open, _)| rest.starts_with(open))?;
+    Some(find(&rest[open.len()..], close).map_or(rest.len(), |p| open.len() + p + close.len()))
+}
+
+/// Length of the leading run of whitespace, comments and whitespace-only
+/// CDATA sections: content feed-rs reads as empty text.
+fn blank_prefix(s: &[u8]) -> usize {
+    let mut n = 0;
+    loop {
+        let rest = &s[n..];
+        let ws = rest.iter().take_while(|b| b.is_ascii_whitespace()).count();
+        if ws > 0 {
+            n += ws;
+            continue;
+        }
+        let (open, close): (&[u8], &[u8]) = if rest.starts_with(b"<!--") {
+            (b"<!--", b"-->")
+        } else if rest.starts_with(b"<![CDATA[") {
+            (b"<![CDATA[", b"]]>")
+        } else {
+            return n;
+        };
+        let Some(p) = find(&rest[open.len()..], close) else { return n };
+        let inner = &rest[open.len()..open.len() + p];
+        if open == b"<![CDATA[" && !inner.iter().all(u8::is_ascii_whitespace) {
+            return n;
+        }
+        n += open.len() + p + close.len();
+    }
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {

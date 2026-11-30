@@ -155,6 +155,30 @@ async fn socks5h_leaves_resolution_to_the_proxy() {
 }
 
 #[tokio::test]
+async fn proxy_host_exemption_never_covers_targets() {
+    let (proxy, mut seen) = socks5_server().await;
+    let http = SafeHttp::with_lookup(
+        Policy::default(),
+        opts(),
+        lookup(&[("sidecar.test", "127.0.0.1"), ("feed.test", "93.184.215.14")]),
+    )
+    .unwrap();
+    let spec = ProxySpec { host: "sidecar.test".into(), ..socks_proxy(ProxyScheme::Socks5, proxy) };
+    // The private proxy itself is reachable ...
+    http.get(Route::Proxy(&spec), Request::get(url("http://feed.test/rss"))).await.unwrap();
+    assert_eq!(seen.recv().await.unwrap(), Target::Ip("93.184.215.14:80".parse().unwrap()));
+    // ... but its exempt name is not a fetchable target, on any scheme.
+    for scheme in [ProxyScheme::Socks5, ProxyScheme::Socks5h] {
+        let spec = ProxySpec { scheme, ..spec.clone() };
+        for target in ["http://sidecar.test/", "https://SIDECAR.test./x"] {
+            let err = http.get(Route::Proxy(&spec), Request::get(url(target))).await.unwrap_err();
+            assert!(matches!(err, Error::Denied(Denied::ProxyHost)), "{target}: {err:?}");
+        }
+    }
+    assert!(seen.try_recv().is_err(), "no CONNECT may reach the proxy");
+}
+
+#[tokio::test]
 async fn proxy_failure_is_an_error_not_a_direct_fallback() {
     // Bind and drop to get a port with nothing listening.
     let dead = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();

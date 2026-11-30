@@ -180,4 +180,43 @@ fn empty_construct_scrub_is_targeted() {
     keep("<e><![CDATA[<content></content>]]><!-- <summary/> --></e>");
     keep(r#"<e><title a=">">x</title><title a="/">x</title></e>"#);
     keep(r#"{"version":"https://jsonfeed.org/version/1.1","items":[]}"#);
+    keep("\u{feff}{\"items\":[{\"content_html\":\"<title></title>\"}]}");
+    // Empty CDATA and comments count as empty text; CDATA with text does not.
+    drop("<e><summary type='html'><![CDATA[]]></summary></e>", "<e></e>");
+    drop("<e><content> <!-- none --> <![CDATA[ \n ]]> </content></e>", "<e></e>");
+    keep("<e><summary><![CDATA[ x ]]></summary><content><!-- a -->b</content></e>");
+}
+
+#[test]
+fn empty_cdata_summary_is_accepted() {
+    let doc = GITHUB_TAGS.replace("<summary/>", "<summary type=\"html\"><![CDATA[]]></summary>");
+    let p = parse(doc.as_bytes(), &url()).unwrap();
+    assert_eq!(p.entries.len(), 2);
+}
+
+#[test]
+fn well_formed_feeds_are_not_scrubbed() {
+    // Parsed as is: an empty <summary> inside inline XHTML is the entry's
+    // markup, not an Atom text construct, and must not be cut out.
+    let doc = r#"<feed xmlns="http://www.w3.org/2005/Atom"><title>t</title><entry><id>1</id><title>x</title>
+<content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><p>a</p><summary></summary></div></content></entry></feed>"#;
+    let p = parse(doc.as_bytes(), &url()).unwrap();
+    assert_eq!(p.entries.len(), 1);
+}
+
+#[test]
+fn empty_construct_scrub_is_linear() {
+    // Every `<title` sits inside one quoted attribute value; a scanner that
+    // restarts after each tag would be quadratic (hours at the body cap).
+    let n = 400_000;
+    let mut hostile = b"<title a=\"".to_vec();
+    hostile.extend(b"<title ".repeat(n));
+    hostile.extend(b"\">\">");
+    let mut many = Vec::new();
+    many.extend(b"<content><![CDATA[x]]><title></title ".repeat(n));
+    for body in [hostile, many] {
+        let started = std::time::Instant::now();
+        let _ = drop_empty_text_constructs(&body);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+    }
 }
