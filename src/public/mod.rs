@@ -1,0 +1,409 @@
+//! Public collection renderers (docs/design.md §7): HTML (no scripts),
+//! RSS 2.0, Atom 1.0, JSON Feed 1.1 and OPML.
+//!
+//! Everything here works on [`PublicEntry`] / [`PublicFeed`] projections, so
+//! read state, stars, internal ids, errors and proxy settings cannot leak.
+
+#[cfg(test)]
+mod tests;
+
+use crate::store::collections::{Collection, PublicEntry, PublicFeed, ShowContent};
+use quick_xml::escape::escape;
+use std::fmt::Write as _;
+
+/// Entries per HTML page.
+pub const HTML_PAGE: usize = 30;
+
+/// The stylesheet of the HTML page, served at `/p/style.css`.
+pub const STYLE: &str = include_str!("style.css");
+
+/// One rendered view of a collection.
+pub struct View<'a> {
+    pub collection: &'a Collection,
+    /// `BASE_URL` without a trailing slash.
+    pub base: &'a str,
+    pub entries: &'a [PublicEntry],
+    /// Cursor of the following (older) page, HTML only.
+    pub next: Option<String>,
+}
+
+impl View<'_> {
+    fn home(&self) -> String {
+        format!("{}/p/{}", self.base, self.collection.slug)
+    }
+
+    fn show(&self) -> ShowContent {
+        self.collection.settings.show_content
+    }
+
+    /// Newest change: the latest entry, else the collection's own update.
+    fn updated(&self) -> i64 {
+        self.entries.iter().map(entry_updated).max().unwrap_or(self.collection.updated_at)
+    }
+
+    fn site_url<'f>(&self, f: &'f PublicFeed) -> Option<&'f str> {
+        if self.collection.settings.hide_source_urls { None } else { f.site_url.as_deref().filter(|u| is_web(u)) }
+    }
+}
+
+fn entry_updated(e: &PublicEntry) -> i64 {
+    e.updated_at.or(e.published_at).unwrap_or(e.sort_at)
+}
+
+fn is_web(url: &str) -> bool {
+    let lower = url.get(..8).unwrap_or(url).to_ascii_lowercase();
+    lower.starts_with("https://") || lower.starts_with("http://")
+}
+
+/// Link of an entry, only if it is a plain web URL.
+fn link(e: &PublicEntry) -> Option<&str> {
+    e.url.as_deref().filter(|u| is_web(u))
+}
+
+/// Stable, opaque item id.
+fn item_id(e: &PublicEntry) -> String {
+    format!("tag:nanorss,2026:{}", e.identity)
+}
+
+// ---- slugs ----
+
+/// Words that would read like site sections rather than collections.
+const RESERVED: &[&str] = &[
+    "admin", "api", "assets", "atom", "feed", "feeds", "json", "login", "new", "opml", "rss", "settings", "static",
+    "style",
+];
+
+/// Default slug: 128 random bits, lowercase base32 without padding (26 chars).
+pub fn random_slug() -> String {
+    const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+    let bytes = crate::secret::random_bytes::<16>();
+    let (mut out, mut acc, mut bits) = (String::with_capacity(26), 0u32, 0u32);
+    for b in bytes {
+        acc = (acc << 8) | u32::from(b);
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            out.push(char::from(ALPHABET[((acc >> bits) & 31) as usize]));
+        }
+    }
+    if bits > 0 {
+        out.push(char::from(ALPHABET[((acc << (5 - bits)) & 31) as usize]));
+    }
+    out
+}
+
+/// `[a-z0-9-]{3,64}`, not starting or ending with `-`, not reserved.
+pub fn slug_problem(slug: &str) -> Option<&'static str> {
+    if !(3..=64).contains(&slug.len()) {
+        return Some("the slug must be 3-64 characters long");
+    }
+    if !slug.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-')) {
+        return Some("the slug may only contain a-z, 0-9 and -");
+    }
+    if slug.starts_with('-') || slug.ends_with('-') {
+        return Some("the slug must not start or end with -");
+    }
+    if RESERVED.contains(&slug) {
+        return Some("this slug is reserved");
+    }
+    None
+}
+
+// ---- cursors ----
+
+/// `before` cursor of the page that follows `last`.
+pub fn cursor(last: &PublicEntry) -> String {
+    format!("{}.{}", last.sort_at, last.identity)
+}
+
+pub fn parse_cursor(s: &str) -> Option<(i64, &str)> {
+    let (at, ident) = s.split_once('.')?;
+    let ok = ident.len() == 32 && ident.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    Some((at.parse().ok()?, ident)).filter(|_| ok)
+}
+
+// ---- time ----
+
+/// `YYYY-MM-DDTHH:MM:SSZ`.
+pub fn rfc3339(secs: i64) -> String {
+    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Civil from days (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem / 60 % 60, rem % 60)
+}
+
+fn rfc822(secs: i64) -> String {
+    httpdate::fmt_http_date(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs.max(0) as u64))
+}
+
+// ---- HTML ----
+
+pub fn html(v: &View<'_>) -> String {
+    let c = &v.collection.settings;
+    let title = escape(c.title.as_str());
+    let home = v.home();
+    let mut out = String::with_capacity(16 * 1024);
+    out.push_str("<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n");
+    out.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
+    out.push_str("<meta name=\"referrer\" content=\"no-referrer\">\n");
+    if c.noindex {
+        out.push_str("<meta name=\"robots\" content=\"noindex, nofollow\">\n");
+    }
+    let _ = writeln!(out, "<title>{title}</title>");
+    if let Some(d) = &c.description {
+        let _ = writeln!(out, "<meta name=\"description\" content=\"{}\">", escape(d.as_str()));
+    }
+    out.push_str("<link rel=\"stylesheet\" href=\"/p/style.css\">\n");
+    for (ty, file) in [
+        ("application/rss+xml", "feed.xml"),
+        ("application/atom+xml", "feed.atom"),
+        ("application/feed+json", "feed.json"),
+    ] {
+        let _ = writeln!(out, "<link rel=\"alternate\" type=\"{ty}\" title=\"{title}\" href=\"{home}/{file}\">");
+    }
+    out.push_str("</head>\n<body>\n<header>\n");
+    let _ = writeln!(out, "<h1><a href=\"{home}\">{title}</a></h1>");
+    if let Some(d) = &c.description {
+        let _ = writeln!(out, "<p class=\"desc\">{}</p>", escape(d.as_str()));
+    }
+    let _ = write!(
+        out,
+        "<nav class=\"feeds\">订阅：<a href=\"{home}/feed.xml\">RSS</a> · <a href=\"{home}/feed.atom\">Atom</a> · \
+         <a href=\"{home}/feed.json\">JSON Feed</a>"
+    );
+    if c.publish_opml {
+        let _ = write!(out, " · <a href=\"{home}/subscriptions.opml\">OPML</a>");
+    }
+    out.push_str("</nav>\n</header>\n<main>\n");
+    if v.entries.is_empty() {
+        out.push_str("<p class=\"empty\">暂无内容。</p>\n");
+    }
+    for e in v.entries {
+        out.push_str("<article>\n<h2>");
+        let et = escape(e.title.as_str());
+        match link(e) {
+            Some(u) => {
+                let _ = write!(out, "<a href=\"{}\" rel=\"noopener noreferrer nofollow\">{et}</a>", escape(u));
+            }
+            None => out.push_str(&et),
+        }
+        out.push_str("</h2>\n<p class=\"meta\">");
+        let src = escape(e.source.title.as_str());
+        match v.site_url(&e.source) {
+            Some(u) => {
+                let _ = write!(out, "<a href=\"{}\" rel=\"noopener noreferrer nofollow\">{src}</a>", escape(u));
+            }
+            None => out.push_str(&src),
+        }
+        let at = e.published_at.unwrap_or(e.sort_at);
+        let stamp = rfc3339(at);
+        let _ = write!(out, " · <time datetime=\"{stamp}\">{}</time>", &stamp[..10]);
+        if let Some(a) = &e.author {
+            let _ = write!(out, " · {}", escape(a.as_str()));
+        }
+        out.push_str("</p>\n");
+        match v.show() {
+            ShowContent::Title => {}
+            ShowContent::Summary => {
+                if let Some(s) = &e.summary_text {
+                    let _ = writeln!(out, "<p class=\"summary\">{}</p>", escape(s.as_str()));
+                }
+            }
+            ShowContent::Full => match (&e.content_html, &e.summary_text) {
+                // Sanitized with ammonia before storage (docs/design.md §5.4).
+                (Some(h), _) => {
+                    let _ = writeln!(out, "<div class=\"content\">{h}</div>");
+                }
+                (None, Some(s)) => {
+                    let _ = writeln!(out, "<p class=\"summary\">{}</p>", escape(s.as_str()));
+                }
+                (None, None) => {}
+            },
+        }
+        out.push_str("</article>\n");
+    }
+    out.push_str("</main>\n");
+    if let Some(next) = &v.next {
+        let _ =
+            writeln!(out, "<nav class=\"pager\"><a href=\"{home}?before={}\">更早 →</a></nav>", escape(next.as_str()));
+    }
+    out.push_str("<footer>由 NanoRSS 生成</footer>\n</body>\n</html>\n");
+    out
+}
+
+// ---- RSS 2.0 ----
+
+pub fn rss(v: &View<'_>) -> String {
+    let c = &v.collection.settings;
+    let home = v.home();
+    let mut out = String::with_capacity(16 * 1024);
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    out.push_str("<rss version=\"2.0\" xmlns:atom=\"http://www.w3.org/2005/Atom\">\n<channel>\n");
+    let _ = writeln!(out, "<title>{}</title>", escape(c.title.as_str()));
+    let _ = writeln!(out, "<link>{home}</link>");
+    let _ = writeln!(out, "<atom:link href=\"{home}/feed.xml\" rel=\"self\" type=\"application/rss+xml\"/>");
+    let _ = writeln!(out, "<description>{}</description>", escape(c.description.as_deref().unwrap_or(&c.title)));
+    let _ = writeln!(out, "<lastBuildDate>{}</lastBuildDate>", rfc822(v.updated()));
+    out.push_str("<generator>NanoRSS</generator>\n");
+    for e in v.entries {
+        out.push_str("<item>\n");
+        let _ = writeln!(out, "<title>{}</title>", escape(e.title.as_str()));
+        if let Some(u) = link(e) {
+            let _ = writeln!(out, "<link>{}</link>", escape(u));
+        }
+        let _ = writeln!(out, "<guid isPermaLink=\"false\">{}</guid>", item_id(e));
+        if let Some(at) = e.published_at {
+            let _ = writeln!(out, "<pubDate>{}</pubDate>", rfc822(at));
+        }
+        if let Some(text) = description(v.show(), e) {
+            let _ = writeln!(out, "<description>{}</description>", escape(text));
+        }
+        if let Some(site) = v.site_url(&e.source) {
+            let _ = writeln!(out, "<source url=\"{}\">{}</source>", escape(site), escape(e.source.title.as_str()));
+        }
+        out.push_str("</item>\n");
+    }
+    out.push_str("</channel>\n</rss>\n");
+    out
+}
+
+/// RSS `<description>`: plain summary or sanitized HTML, by `show_content`.
+fn description(show: ShowContent, e: &PublicEntry) -> Option<&str> {
+    match show {
+        ShowContent::Title => None,
+        ShowContent::Summary => e.summary_text.as_deref(),
+        ShowContent::Full => e.content_html.as_deref().or(e.summary_text.as_deref()),
+    }
+}
+
+// ---- Atom 1.0 ----
+
+pub fn atom(v: &View<'_>) -> String {
+    let c = &v.collection.settings;
+    let home = v.home();
+    let title = escape(c.title.as_str());
+    let mut out = String::with_capacity(16 * 1024);
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<feed xmlns=\"http://www.w3.org/2005/Atom\">\n");
+    let _ = writeln!(out, "<id>{home}</id>\n<title>{title}</title>");
+    if let Some(d) = &c.description {
+        let _ = writeln!(out, "<subtitle>{}</subtitle>", escape(d.as_str()));
+    }
+    let _ = writeln!(out, "<updated>{}</updated>", rfc3339(v.updated()));
+    let _ = writeln!(out, "<link rel=\"alternate\" type=\"text/html\" href=\"{home}\"/>");
+    let _ = writeln!(out, "<link rel=\"self\" type=\"application/atom+xml\" href=\"{home}/feed.atom\"/>");
+    let _ = writeln!(out, "<author><name>{title}</name></author>");
+    out.push_str("<generator>NanoRSS</generator>\n");
+    for e in v.entries {
+        out.push_str("<entry>\n");
+        let _ = writeln!(out, "<id>{}</id>", item_id(e));
+        let _ = writeln!(out, "<title type=\"text\">{}</title>", escape(e.title.as_str()));
+        if let Some(u) = link(e) {
+            let _ = writeln!(out, "<link rel=\"alternate\" href=\"{}\"/>", escape(u));
+        }
+        let _ = writeln!(out, "<updated>{}</updated>", rfc3339(entry_updated(e)));
+        if let Some(at) = e.published_at {
+            let _ = writeln!(out, "<published>{}</published>", rfc3339(at));
+        }
+        if let Some(a) = &e.author {
+            let _ = writeln!(out, "<author><name>{}</name></author>", escape(a.as_str()));
+        }
+        match (v.show(), &e.content_html, &e.summary_text) {
+            (ShowContent::Full, Some(h), _) => {
+                let _ = writeln!(out, "<content type=\"html\">{}</content>", escape(h.as_str()));
+            }
+            (ShowContent::Summary | ShowContent::Full, _, Some(s)) => {
+                let _ = writeln!(out, "<summary type=\"text\">{}</summary>", escape(s.as_str()));
+            }
+            _ => {}
+        }
+        out.push_str("<source>");
+        let _ = write!(out, "<title>{}</title>", escape(e.source.title.as_str()));
+        if let Some(site) = v.site_url(&e.source) {
+            let _ = write!(out, "<link rel=\"alternate\" href=\"{}\"/>", escape(site));
+        }
+        out.push_str("</source>\n</entry>\n");
+    }
+    out.push_str("</feed>\n");
+    out
+}
+
+// ---- JSON Feed 1.1 ----
+
+pub fn json(v: &View<'_>) -> String {
+    let c = &v.collection.settings;
+    let home = v.home();
+    let items: Vec<serde_json::Value> = v
+        .entries
+        .iter()
+        .map(|e| {
+            let mut item = serde_json::json!({ "id": item_id(e), "title": e.title });
+            let obj = item.as_object_mut().expect("json object");
+            if let Some(u) = link(e) {
+                obj.insert("url".into(), u.into());
+            }
+            // One of content_html / content_text is required.
+            match (v.show(), &e.content_html, &e.summary_text) {
+                (ShowContent::Full, Some(h), _) => obj.insert("content_html".into(), h.as_str().into()),
+                (ShowContent::Summary | ShowContent::Full, _, Some(s)) => {
+                    obj.insert("content_text".into(), s.as_str().into())
+                }
+                _ => obj.insert("content_text".into(), e.title.as_str().into()),
+            };
+            if let Some(at) = e.published_at {
+                obj.insert("date_published".into(), rfc3339(at).into());
+            }
+            if let Some(at) = e.updated_at {
+                obj.insert("date_modified".into(), rfc3339(at).into());
+            }
+            if let Some(a) = &e.author {
+                obj.insert("authors".into(), serde_json::json!([{ "name": a }]));
+            }
+            let mut source = serde_json::json!({ "title": e.source.title });
+            if let Some(site) = v.site_url(&e.source) {
+                source["home_page_url"] = site.into();
+            }
+            obj.insert("_nanorss".into(), serde_json::json!({ "source": source }));
+            item
+        })
+        .collect();
+    let mut feed = serde_json::json!({
+        "version": "https://jsonfeed.org/version/1.1",
+        "title": c.title,
+        "home_page_url": home,
+        "feed_url": format!("{home}/feed.json"),
+        "items": items,
+    });
+    if let Some(d) = &c.description {
+        feed["description"] = d.as_str().into();
+    }
+    feed.to_string()
+}
+
+// ---- OPML ----
+
+/// Member feeds with their URLs (only served when `publish_opml` is on).
+pub fn opml(v: &View<'_>, feeds: &[PublicFeed]) -> String {
+    let c = &v.collection.settings;
+    let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\">\n<head>\n");
+    let _ = writeln!(out, "<title>{}</title>", escape(c.title.as_str()));
+    let _ = writeln!(out, "<dateCreated>{}</dateCreated>", rfc822(v.updated()));
+    out.push_str("</head>\n<body>\n");
+    for f in feeds.iter().filter(|f| is_web(&f.url)) {
+        let t = escape(f.title.as_str());
+        let _ = write!(out, "<outline type=\"rss\" text=\"{t}\" title=\"{t}\" xmlUrl=\"{}\"", escape(f.url.as_str()));
+        if let Some(site) = f.site_url.as_deref().filter(|u| is_web(u)) {
+            let _ = write!(out, " htmlUrl=\"{}\"", escape(site));
+        }
+        out.push_str("/>\n");
+    }
+    out.push_str("</body>\n</opml>\n");
+    out
+}

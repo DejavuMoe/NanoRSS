@@ -179,7 +179,8 @@ impl Api {
 async fn everything_requires_a_session() {
     let mut anon = Api::new().await;
     anon.cookie.clear();
-    for path in ["/feeds", "/folders", "/entries", "/counters", "/proxies", "/settings", "/opml/export"] {
+    for path in ["/feeds", "/folders", "/entries", "/counters", "/proxies", "/settings", "/opml/export", "/collections"]
+    {
         assert_eq!(anon.get(path).await.status, StatusCode::UNAUTHORIZED, "{path}");
     }
     assert_eq!(anon.post("/feeds", json!({"url": "x"})).await.status, StatusCode::UNAUTHORIZED);
@@ -660,4 +661,188 @@ async fn github_with_token_backfills_and_tracks_metadata() {
 
     assert_eq!(api.delete("/github/token").await.status, StatusCode::NO_CONTENT);
     assert_eq!(api.get("/github/token").await.body["configured"], false);
+}
+
+// ---- collections ----
+
+struct Page {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: String,
+}
+
+impl Api {
+    /// Anonymous `GET` of a public page.
+    async fn public(&self, path: &str, if_none_match: Option<&str>) -> Page {
+        let mut req = Request::get(path).header(header::ACCEPT, "text/html");
+        if let Some(tag) = if_none_match {
+            req = req.header(header::IF_NONE_MATCH, tag);
+        }
+        let res = self.router.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+        let (status, headers) = (res.status(), res.headers().clone());
+        let raw = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        Page { status, headers, body: String::from_utf8(raw.to_vec()).unwrap() }
+    }
+
+    async fn sql_owned(&self, sql: String) {
+        self.state.inner.store.write(move |tx| Ok(tx.execute_batch(&sql)?)).await.unwrap();
+    }
+}
+
+fn titles(feed: &[u8]) -> Vec<String> {
+    let parsed = feed_rs::parser::parse(feed).unwrap();
+    let mut t: Vec<String> = parsed.entries.into_iter().map(|e| e.title.unwrap().content).collect();
+    t.sort();
+    t
+}
+
+#[tokio::test]
+async fn collections_publish_only_what_they_should() {
+    let api = Api::new().await;
+    let folder = api.post("/folders", json!({"name": "Tech"})).await.body["id"].as_i64().unwrap();
+    let a = api.subscribe("/feed-a.xml", &["a1", "a2"]).await;
+    api.patch(&format!("/feeds/{a}"), json!({"folder_id": folder})).await;
+    let b = api.subscribe("/feed-b.xml", &["b1"]).await;
+    let _c = api.subscribe("/feed-c.xml", &["c1"]).await;
+    // Reader state must never show up publicly.
+    api.sql("UPDATE entries SET read_at = 1, starred_at = 1").await;
+
+    let r = api.post("/collections", json!({"title": " Picks "})).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    let id = r.body["id"].as_i64().unwrap();
+    let slug = r.body["slug"].as_str().unwrap().to_owned();
+    assert_eq!(slug.len(), 26);
+    assert_eq!(r.body["title"], "Picks");
+    assert_eq!((r.body["enabled"].as_bool(), r.body["hide_source_urls"].as_bool()), (Some(false), Some(true)));
+    assert_eq!((r.body["noindex"].as_bool(), r.body["show_content"].as_str()), (Some(true), Some("summary")));
+
+    let home = format!("/p/{slug}");
+    assert_eq!(api.public(&home, None).await.status, StatusCode::NOT_FOUND, "disabled looks like missing");
+
+    let body = json!({"enabled": true, "feed_ids": [b], "folder_ids": [folder]});
+    let r = api.patch(&format!("/collections/{id}"), body).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!((r.body["feed_ids"].clone(), r.body["folder_ids"].clone()), (json!([b]), json!([folder])));
+
+    let page = api.public(&home, None).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert_eq!(page.headers[header::CONTENT_TYPE], "text/html; charset=utf-8");
+    assert_eq!(page.headers[header::CACHE_CONTROL], "public, max-age=60, stale-while-revalidate=300");
+    assert_eq!(page.headers["x-robots-tag"], "noindex, nofollow");
+    assert!(page.headers["content-security-policy"].to_str().unwrap().starts_with("default-src 'none'"));
+    assert!(page.headers.get(header::SET_COOKIE).is_none());
+    for t in ["a1", "a2", "b1", "a1 body"] {
+        assert!(page.body.contains(t), "{t}");
+    }
+    assert!(!page.body.contains("c1"));
+    let etag = page.headers[header::ETAG].to_str().unwrap().to_owned();
+    let again = api.public(&home, Some(&etag)).await;
+    assert_eq!((again.status, again.body.as_str()), (StatusCode::NOT_MODIFIED, ""));
+
+    for file in ["feed.xml", "feed.atom", "feed.json"] {
+        let page = api.public(&format!("{home}/{file}"), None).await;
+        assert_eq!(page.status, StatusCode::OK, "{file}");
+        assert_eq!(titles(page.body.as_bytes()), ["a1", "a2", "b1"], "{file}");
+        // Source URLs are hidden by default; nothing internal leaks.
+        for secret in ["feed-a.xml", "feed-b.xml", "site.test", "read_at", "starred", "proxy", "error"] {
+            assert!(!page.body.contains(secret), "{file} leaks {secret}");
+        }
+    }
+    assert!(!page.body.contains("feed-a.xml") && !page.body.contains("site.test"));
+
+    // OPML is opt-in and does list feed URLs.
+    let opml_path = format!("{home}/subscriptions.opml");
+    assert_eq!(api.public(&opml_path, None).await.status, StatusCode::NOT_FOUND);
+    api.patch(&format!("/collections/{id}"), json!({"publish_opml": true, "hide_source_urls": false})).await;
+    let opml = api.public(&opml_path, None).await;
+    assert_eq!(opml.status, StatusCode::OK);
+    assert!(opml.body.contains("feed-a.xml") && opml.body.contains("feed-b.xml") && !opml.body.contains("feed-c.xml"));
+    assert!(api.public(&home, None).await.body.contains("href=\"https://site.test/\""));
+
+    // Disabled feeds and sources of repositories gone private drop out.
+    api.patch(&format!("/feeds/{b}"), json!({"enabled": false})).await;
+    assert!(!api.public(&home, None).await.body.contains("b1"));
+    api.sql_owned(format!(
+        "INSERT INTO github_repos (id, owner, name, is_private, created_at) VALUES (1, 'o', 'r', 1, 0);
+         INSERT INTO github_sources (feed_id, repo_id, kind) VALUES ({a}, 1, 'releases');"
+    ))
+    .await;
+    assert!(!api.public(&home, None).await.body.contains("a1"));
+    let r = api.patch(&format!("/collections/{id}"), json!({"feed_ids": [a]})).await;
+    assert_eq!(r.code(), "private_feed");
+
+    // Unknown files and malformed cursors are plain 404s.
+    for path in [format!("{home}/nope"), format!("{home}?before=x"), format!("{home}?page=2")] {
+        assert_eq!(api.public(&path, None).await.status, StatusCode::NOT_FOUND, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn collection_slugs_validation_and_paging() {
+    let api = Api::new().await;
+    let items: Vec<String> = (0..35).map(|i| format!("item{i:02}")).collect();
+    let feed = api.subscribe("/many", &items.iter().map(String::as_str).collect::<Vec<_>>()).await;
+
+    let body = json!({"title": "One", "slug": "My-Picks", "enabled": true, "feed_ids": [feed]});
+    let r = api.post("/collections", body).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    assert_eq!(r.body["slug"], "my-picks");
+    let id = r.body["id"].as_i64().unwrap();
+    assert_eq!(api.post("/collections", json!({"title": "Two", "slug": "my-picks"})).await.code(), "slug_taken");
+    for (body, code) in [
+        (json!({"title": "x", "slug": "api"}), "invalid_slug"),
+        (json!({"title": "x", "slug": "a_b"}), "invalid_slug"),
+        (json!({"title": "  "}), "invalid_title"),
+        (json!({}), "invalid_title"),
+        (json!({"title": "x", "max_items": 0}), "invalid_max_items"),
+        (json!({"title": "x", "feed_ids": [999]}), "invalid_feed"),
+        (json!({"title": "x", "folder_ids": [999]}), "invalid_folder"),
+        (json!({"title": "x", "rotate_slug": true}), "invalid_slug"),
+    ] {
+        assert_eq!(api.post("/collections", body.clone()).await.code(), code, "{body}");
+    }
+    assert_eq!(api.post("/collections", json!({"title": "x", "bogus": 1})).await.code(), "bad_request");
+
+    // All entries share one sort_at; paging must still visit each once.
+    let mut seen = Vec::new();
+    let mut path = "/p/my-picks".to_owned();
+    for _ in 0..2 {
+        let page = api.public(&path, None).await;
+        assert_eq!(page.status, StatusCode::OK, "{path}");
+        seen.extend(items.iter().filter(|i| page.body.contains(&format!(">{i}<"))).cloned());
+        match page.body.split("?before=").nth(1) {
+            Some(rest) => path = format!("/p/my-picks?before={}", &rest[..rest.find('"').unwrap()]),
+            None => path.clear(),
+        }
+    }
+    assert!(path.is_empty(), "two pages only");
+    seen.sort();
+    assert_eq!(seen, items);
+
+    // Feeds honour max_items.
+    api.patch(&format!("/collections/{id}"), json!({"max_items": 5})).await;
+    assert_eq!(titles(api.public("/p/my-picks/feed.atom", None).await.body.as_bytes()).len(), 5);
+
+    // Rotating the slug retires the old address.
+    let r = api.patch(&format!("/collections/{id}"), json!({"rotate_slug": true})).await;
+    let slug = r.body["slug"].as_str().unwrap().to_owned();
+    assert_ne!(slug, "my-picks");
+    assert_eq!(api.public("/p/my-picks", None).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(api.public(&format!("/p/{slug}"), None).await.status, StatusCode::OK);
+
+    assert_eq!(api.get("/collections").await.body.as_array().unwrap().len(), 1);
+    assert_eq!(api.delete(&format!("/collections/{id}")).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(api.public(&format!("/p/{slug}"), None).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(api.get(&format!("/collections/{id}")).await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn public_pages_are_rate_limited() {
+    let api = Api::new().await;
+    for _ in 0..120 {
+        assert_eq!(api.public("/p/style.css", None).await.status, StatusCode::OK);
+    }
+    let page = api.public("/p/style.css", None).await;
+    assert_eq!(page.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(page.headers[header::RETRY_AFTER], "1");
 }
