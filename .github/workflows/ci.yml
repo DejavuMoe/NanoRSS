@@ -111,6 +111,27 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: cargo test --locked
 
+  scale:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
+        with:
+          install_args: rust
+          cache_key_prefix: mise-rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: release-tests
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - name: Scale budget - 500 feeds / 500k entries, timeline p95 < 50 ms
+        run: |
+          set -o pipefail
+          cargo test --release --locked -- --ignored --nocapture scale_ | tee scale.log
+          { echo '```'; grep -A20 '^seeded' scale.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
   deny:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -229,7 +250,7 @@ jobs:
   # Single required status check for branch protection.
   ci-ok:
     if: always()
-    needs: [web, fmt, clippy, test, deny, build, image]
+    needs: [web, fmt, clippy, test, scale, deny, build, image]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -279,5 +300,8 @@ jobs:
           platforms: linux/amd64,linux/arm64
           build-args: BINARY_SOURCE=prebuilt
           push: true
+          # SBOM and SLSA provenance attestations attached to the image index.
+          sbom: true
+          provenance: mode=max
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
