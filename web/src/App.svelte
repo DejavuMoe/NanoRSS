@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { errorMessage } from './lib/api/client';
+  import { errorText } from './lib/errors';
+  import { tr } from './lib/i18n.svelte';
   import { router } from './lib/router.svelte';
   import { data } from './lib/stores/data.svelte';
   import { session } from './lib/stores/session.svelte';
@@ -8,6 +9,13 @@
   import Reader from './routes/Reader.svelte';
   import Settings from './routes/Settings.svelte';
   import Setup from './routes/Setup.svelte';
+  import AddDialog from './dialogs/AddDialog.svelte';
+  import HelpDialog from './dialogs/HelpDialog.svelte';
+  import Palette from './dialogs/Palette.svelte';
+  import ConfirmPop from './ui/ConfirmPop.svelte';
+  import Icon from './ui/Icon.svelte';
+  import Notice from './ui/Notice.svelte';
+  import Toasts from './ui/Toasts.svelte';
 
   let error = $state<string | null>(null);
   let ready = $state(false);
@@ -16,7 +24,7 @@
     try {
       await session.load();
     } catch (e) {
-      error = errorMessage(e);
+      error = errorText(e);
     }
   });
 
@@ -30,51 +38,43 @@
       data
         .loadAll()
         .then(() => (ready = true))
-        .catch((e: unknown) => (error = errorMessage(e)));
+        .catch((e: unknown) => (error = errorText(e)));
     });
   });
 
   const inSettings = $derived(router.path === '/settings' || router.path.startsWith('/settings/'));
+
+  $effect(() => {
+    if (session.loaded && !session.authenticated) document.title = `${session.needsSetup ? tr('初始化') : tr('登录')} · NanoRSS`;
+  });
 </script>
 
 {#if error}
   <main class="auth">
-    <div class="card">
-      <h1>NanoRSS</h1>
-      <p class="banner error" role="alert">{error}</p>
-      <button onclick={() => location.reload()}>重试</button>
+    <div class="auth__card">
+      <div class="auth__head">
+        <span class="auth__mark"><Icon id="logo" /></span>
+        <h1>NanoRSS</h1>
+      </div>
+      <Notice kind="danger" role="alert" body={error} />
+      <button type="button" class="btn btn--primary btn--block btn--lg" onclick={() => location.reload()}>{tr('重试')}</button>
     </div>
   </main>
 {:else if !session.loaded}
-  <p class="muted center">加载中…</p>
+  <p class="sr" role="status">{tr('加载中…')}</p>
 {:else if session.needsSetup}
   <Setup />
 {:else if !session.authenticated}
   <Login />
 {:else if !ready}
-  <p class="muted center">加载中…</p>
+  <p class="sr" role="status">{tr('加载中…')}</p>
 {:else}
-  {#if !session.https}
-    <p class="banner warn https">未启用 HTTPS：会话 Cookie 不带 Secure 标志。公网部署请使用 HTTPS 反向代理。</p>
-  {/if}
-  {#if inSettings}
-    <Settings />
-  {:else}
-    <Reader />
-  {/if}
+  {#if inSettings}<Settings />{:else}<Reader />{/if}
+  <!-- the palette first: switching from it to another dialog closes it before the next one opens -->
+  <Palette />
+  <AddDialog />
+  <HelpDialog />
 {/if}
 
-<style>
-  .center {
-    text-align: center;
-    padding-top: 30vh;
-  }
-  .https {
-    position: fixed;
-    bottom: 0.75rem;
-    right: 0.75rem;
-    max-width: 22rem;
-    z-index: 40;
-    font-size: 0.85rem;
-  }
-</style>
+<ConfirmPop />
+<Toasts />

@@ -1,87 +1,102 @@
 <script lang="ts">
+  /*
+   * Wide screens: side nav + page. Phones: a two-level stack. /settings is the index (the nav drawn as a
+   * grouped list with chevrons); a section replaces it and carries a back button. The level that is not
+   * current is hidden, so it can't take focus. Moving between levels slides (router view transition).
+   */
+  import { tick, untrack, type Component } from 'svelte';
+  import { MediaQuery } from 'svelte/reactivity';
+  import { tr } from '../lib/i18n.svelte';
   import { router } from '../lib/router.svelte';
+  import { shell } from '../lib/stores/shell.svelte';
+  import { MOD } from '../lib/ui.svelte';
+  import Icon from '../ui/Icon.svelte';
+  import IconButton from '../ui/IconButton.svelte';
   import Account from './settings/Account.svelte';
-  import Collections from './settings/Collections.svelte';
   import Feeds from './settings/Feeds.svelte';
   import Folders from './settings/Folders.svelte';
   import General from './settings/General.svelte';
   import Github from './settings/Github.svelte';
   import Opml from './settings/Opml.svelte';
   import Proxies from './settings/Proxies.svelte';
+  import Public from './settings/Public.svelte';
 
-  const sections = [
-    { slug: 'feeds', label: '订阅', page: Feeds },
-    { slug: 'folders', label: '文件夹', page: Folders },
-    { slug: 'github', label: 'GitHub', page: Github },
-    { slug: 'collections', label: '公开集合', page: Collections },
-    { slug: 'proxies', label: '代理', page: Proxies },
-    { slug: 'opml', label: 'OPML', page: Opml },
-    { slug: 'general', label: '通用', page: General },
-    { slug: 'account', label: '账户', page: Account },
-  ] as const;
+  type Sec = [id: string, label: string, icon: string, page: Component];
+  const SECTIONS: [string, Sec[]][] = [
+    ['内容', [['feeds', '订阅', 'rss', Feeds], ['folders', '文件夹', 'folder', Folders], ['github', 'GitHub', 'branch', Github], ['opml', 'OPML', 'file-up', Opml]]],
+    ['分享', [['public', '公开页面', 'share', Public]]],
+    ['系统', [['proxies', '代理', 'globe', Proxies], ['general', '通用', 'settings', General], ['account', '账户', 'user', Account]]],
+  ];
+  const ALL = SECTIONS.flatMap((g) => g[1]);
 
+  const narrow = new MediaQuery('(width < 48em)');
+  const phone = $derived(narrow.current);
   const slug = $derived(router.path.split('/')[2] ?? '');
-  const section = $derived(sections.find((s) => s.slug === slug));
-  const Page = $derived(section?.page);
+  const found = $derived(ALL.find((s) => s[0] === slug));
+  // /settings opens the first section on a wide screen; on a phone it is the index of the stack.
+  const section = $derived(found ?? (phone || slug ? undefined : ALL[0]));
 
   $effect(() => {
-    if (!section) router.navigate('/settings/feeds', { replace: true });
+    if (slug && !found) untrack(() => router.navigate('/settings', { replace: true }));
+  });
+  $effect(() => {
+    document.title = `${section ? `${tr(section[1])} · ` : ''}${tr('设置')} · NanoRSS`;
+  });
+
+  // Where focus lands after a move between levels: the new view's heading going in, the row we came from going back.
+  $effect(() => {
+    const to = router.path;
+    untrack(() => {
+      const from = router.from;
+      window.scrollTo(0, 0);
+      if (!phone) return;
+      const sel =
+        to.startsWith('/settings/') && !from.startsWith('/settings/')
+          ? '.settings__main h1'
+          : to === '/settings' && from.startsWith('/settings/')
+            ? `.settings__nav a[href="${from}"]`
+            : to === '/settings'
+              ? '.settings__title'
+              : null;
+      if (sel) void tick().then(() => document.querySelector<HTMLElement>(sel)?.focus({ preventScroll: true }));
+    });
   });
 </script>
 
-<div class="settings">
-  <header class="top">
-    <a href="/unread" class="back">← 返回阅读</a>
-    <h1>设置</h1>
-  </header>
-  <nav class="tabs" aria-label="设置分区">
-    {#each sections as s (s.slug)}
-      <a href="/settings/{s.slug}" class:active={s.slug === slug} aria-current={s.slug === slug ? 'page' : undefined}
-        >{s.label}</a
-      >
+<div class="settings" class:settings--stack={phone}>
+  <nav class="settings__nav" aria-label={tr('设置分区')} hidden={phone && !!section}>
+    <div class="settings__navhead">
+      <a class="act settings__back" href="/unread"><Icon id="arrow-left" /><span class="btn__label">{tr('返回阅读')}</span></a>
+      <IconButton icon="search" label={tr('搜索或跳转')} key="{MOD}+K" onclick={() => shell.open('command')} />
+    </div>
+    {#if phone}<h1 class="settings__title" tabindex="-1">{tr('设置')}</h1>{/if}
+    {#each SECTIONS as [group, items] (group)}
+      <div class="navgroup">
+        <h2 class="navgroup__label">{tr(group)}</h2>
+        <ul class="navlist">
+          {#each items as [id, label, icon] (id)}
+            <li>
+              <a class="navitem" href="/settings/{id}" aria-current={section?.[0] === id && !phone ? 'page' : undefined}
+                ><span class="navitem__slot"><Icon id={icon} cls="navitem__icon" /></span><span class="navitem__name">{tr(label)}</span
+                >{#if phone}<Icon id="chevron-right" cls="navitem__chev" />{/if}</a
+              >
+            </li>
+          {/each}
+        </ul>
+      </div>
     {/each}
   </nav>
-  <main class="page">
-    {#if Page}
-      <Page />
-    {/if}
+  {#if phone && section}
+    <header class="settings__bar">
+      <a class="act settings__up" href="/settings"><Icon id="chevron-left" /><span class="btn__label">{tr('设置')}</span></a>
+    </header>
+  {/if}
+  <main class="settings__main" id="main" hidden={!section}>
+    <div class="settings__inner">
+      {#if section}
+        {@const Page = section[3]}
+        <Page />
+      {/if}
+    </div>
   </main>
 </div>
-
-<style>
-  .settings {
-    max-width: 60rem;
-    margin: 0 auto;
-    padding: 1rem 1rem 4rem;
-  }
-  .top {
-    display: flex;
-    align-items: baseline;
-    gap: 1rem;
-  }
-  .top h1 {
-    margin: 0.5rem 0;
-    font-size: 1.4rem;
-  }
-  .back {
-    text-decoration: none;
-  }
-  .tabs {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.25rem;
-    border-bottom: 1px solid var(--border);
-    margin-bottom: 1.25rem;
-  }
-  .tabs a {
-    padding: 0.45rem 0.8rem;
-    color: var(--muted);
-    text-decoration: none;
-    border-bottom: 2px solid transparent;
-    margin-bottom: -1px;
-  }
-  .tabs a.active {
-    color: var(--text);
-    border-bottom-color: var(--accent);
-  }
-</style>

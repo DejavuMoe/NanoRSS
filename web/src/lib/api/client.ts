@@ -38,7 +38,7 @@ async function request<T>(method: Method, path: string, body?: BodyInit, content
   try {
     res = await fetch(`/api/v1${path}`, { method, headers, credentials: 'same-origin', body });
   } catch {
-    throw new ApiError(0, 'network', '无法连接服务器');
+    throw new ApiError(0, 'network', 'network');
   }
 
   if (!res.ok) {

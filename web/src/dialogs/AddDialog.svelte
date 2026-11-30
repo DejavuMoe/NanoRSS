@@ -1,0 +1,186 @@
+<script lang="ts">
+  // Add a subscription: a feed URL or site (discovery, then pick a candidate), or a GitHub repository
+  // (detected as you type, with its sub-feeds). One <form> per step; Enter submits.
+  import { api } from '../lib/api/client';
+  import type { Candidate, Feed } from '../lib/api/types';
+  import { errorText } from '../lib/errors';
+  import { tr, trc } from '../lib/i18n.svelte';
+  import { folderId, folderOptions, network, networkOptions } from '../lib/options';
+  import { router } from '../lib/router.svelte';
+  import { data } from '../lib/stores/data.svelte';
+  import { shell } from '../lib/stores/shell.svelte';
+  import { toast } from '../lib/ui.svelte';
+  import { Validator } from '../lib/validate.svelte';
+  import Dropdown from '../ui/Dropdown.svelte';
+  import Field from '../ui/Field.svelte';
+  import Icon from '../ui/Icon.svelte';
+  import IconButton from '../ui/IconButton.svelte';
+  import Modal from '../ui/Modal.svelte';
+
+  const GITHUB_RE = /^(?:https?:\/\/github\.com\/)?([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/;
+  const KINDS = [
+    ['releases', 'Releases'],
+    ['commits', 'Commits'],
+    ['tags', 'Tags'],
+  ] as const;
+
+  const v = new Validator();
+  let form = $state<HTMLFormElement>();
+  let step = $state<'input' | 'found'>('input');
+  let value = $state('');
+  let netOpen = $state(false);
+  let candidates = $state<Candidate[]>([]);
+  let chosen = $state('');
+  let kinds = $state<string[]>(['releases']);
+  let folder = $state('');
+  let net = $state('inherit');
+  let busy = $state(false);
+
+  // every open starts fresh
+  $effect(() => {
+    void shell.addSeq;
+    step = 'input';
+    value = '';
+    netOpen = false;
+    kinds = ['releases'];
+    folder = '';
+    net = 'inherit';
+    busy = false;
+    v.reset();
+  });
+
+  const gh = $derived(step === 'input' ? GITHUB_RE.exec(value.trim()) : null);
+  const open = $derived(shell.dialog === 'add');
+
+  function done(feed: Feed, name: string): void {
+    shell.close();
+    void Promise.all([data.loadFeeds(), data.loadCounters()]);
+    toast(name, { label: tr('查看'), run: () => router.navigate(`/feed/${feed.id}`) });
+  }
+
+  async function submit(ev: SubmitEvent): Promise<void> {
+    ev.preventDefault();
+    if (busy || !v.check(form)) return;
+    busy = true;
+    const where = { folder_id: folderId(folder), ...network(net) };
+    try {
+      if (gh) {
+        const repo = `${gh[1]}/${gh[2]}`;
+        const feeds = await api<Feed[]>('POST', '/github/repos', { repo, sources: kinds.map((kind) => ({ kind })), ...where });
+        done(feeds[0]!, tr('已订阅 {repo} 的 {kinds}', { repo, kinds: KINDS.filter((k) => kinds.includes(k[0])).map((k) => k[1]).join(', ') }));
+      } else if (step === 'input') {
+        const r = await api<{ candidates: Candidate[] }>('POST', '/feeds/discover', { url: value.trim(), ...network(net) });
+        candidates = r.candidates;
+        chosen = r.candidates[0]?.url ?? '';
+        step = 'found';
+      } else {
+        const feed = await api<Feed>('POST', '/feeds', { url: chosen, ...where });
+        done(feed, tr('已订阅 {name}', { name: feed.title }));
+      }
+    } catch (e) {
+      step = 'input';
+      v.fail('add-url', errorText(e));
+    } finally {
+      busy = false;
+    }
+  }
+</script>
+
+{#snippet place()}
+  <div class="grid2">
+    <Field id="add-folder" label={trc('field', '文件夹')}><Dropdown id="add-folder" options={folderOptions()} bind:value={folder} /></Field>
+    <Field id="add-net" label={tr('网络')}><Dropdown id="add-net" options={networkOptions()} bind:value={net} /></Field>
+  </div>
+{/snippet}
+{#snippet primary(label: string)}
+  <button class="btn btn--primary" class:is-busy={busy} aria-busy={busy || undefined} aria-disabled={busy || undefined}>{label}</button>
+{/snippet}
+
+<Modal
+  {open}
+  labelledby="add-title"
+  dismissable={!value.trim() && step === 'input'}
+  onclose={() => shell.close()}
+  onopen={(d) => d.querySelector<HTMLElement>('#add-url')?.focus()}
+>
+  <form method="post" novalidate class="dialog__form" bind:this={form} use:v.attach onsubmit={submit}>
+    <div class="dialog__head">
+      <h1 id="add-title">{tr('添加订阅')}</h1>
+      <IconButton icon="x" label={tr('关闭')} key="Esc" onclick={() => shell.close()} />
+    </div>
+    <div class="dialog__body">
+      <Field id="add-url" label={tr('网址或 GitHub 仓库')} error={v.errors['add-url']}>
+        {#snippet hint()}{#each tr('Feed 地址、网站首页，或 {example}').split('{example}') as part, i (i)}{#if i}<code>owner/repo</code>{/if}{part}{/each}{/snippet}
+        <input
+          class="input"
+          id="add-url"
+          name="url"
+          type="text"
+          inputmode="url"
+          enterkeyhint="go"
+          autocomplete="off"
+          autocorrect="off"
+          autocapitalize="none"
+          spellcheck="false"
+          required
+          bind:value
+          oninput={() => (step = 'input')}
+        />
+      </Field>
+      {#if gh}
+        <p class="detected">
+          <Icon id="branch" /><span
+            >{#each tr('GitHub 仓库 {repo}').split('{repo}') as part, i (i)}{#if i}<strong>{gh[1]}/{gh[2]}</strong>{/if}{part}{/each}</span
+          >
+        </p>
+        <fieldset>
+          <legend class="legend">{tr('子源')}</legend>
+          <div class="checks-inline">
+            {#each KINDS as [k, label] (k)}
+              <label class="pill"
+                ><input type="checkbox" name="kinds" value={k} bind:group={kinds} /><span
+                  ><Icon id="check" cls="pill__on" /><Icon id="plus" cls="pill__off" />{label}</span
+                ></label
+              >
+            {/each}
+          </div>
+        </fieldset>
+        {@render place()}
+      {:else if step === 'found'}
+        <fieldset>
+          <legend class="legend">{tr('找到 {n} 个订阅源', { n: candidates.length })}</legend>
+          <div class="choices">
+            {#each candidates as c (c.url)}
+              <label class="choice"
+                ><input type="radio" name="candidate" value={c.url} bind:group={chosen} /><span class="choice__text"
+                  ><span>{c.title || c.url}</span><small>{c.url}</small></span
+                ></label
+              >
+            {/each}
+          </div>
+        </fieldset>
+        {@render place()}
+      {:else}
+        <div class="disclose">
+          <button type="button" class="disclose__toggle" aria-expanded={netOpen} aria-controls="add-net-panel" onclick={() => (netOpen = !netOpen)}
+            ><Icon id="chevron-right" /><span class="btn__label">{tr('网络设置')}</span></button
+          >
+          {#if netOpen}
+            <div class="disclose__panel" id="add-net-panel">
+              <Field id="add-net" label={tr('网络')}><Dropdown id="add-net" options={networkOptions()} bind:value={net} /></Field>
+            </div>
+          {/if}
+        </div>
+      {/if}
+    </div>
+    <div class="dialog__foot">
+      {#if step === 'found' && !gh}
+        <button type="button" class="btn" onclick={() => (step = 'input')}>{tr('返回')}</button>{@render primary(trc('verb', '订阅'))}
+      {:else}
+        <button type="button" class="btn" onclick={() => shell.close()}>{tr('取消')}</button>{@render primary(
+          gh ? trc('verb', '订阅') : tr('查找订阅源'),
+        )}
+      {/if}
+    </div>
+  </form>
+</Modal>

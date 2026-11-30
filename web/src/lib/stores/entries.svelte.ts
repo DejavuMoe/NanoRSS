@@ -1,8 +1,9 @@
 // Entry list of the current reader scope: cursor paging, selection, the
 // open entry, and optimistic read/star updates with rollback.
 
-import { api, errorMessage } from '../api/client';
+import { api } from '../api/client';
 import type { EntryDetail, EntryPage, EntrySummary, View } from '../api/types';
+import { errorText } from '../errors';
 import { data } from './data.svelte';
 
 export interface Scope {
@@ -33,13 +34,16 @@ class Entries {
 
   private generation = 0;
 
-  async load(scope: Scope): Promise<void> {
+  /** Load the first page of a scope; `keep` leaves the current list visible until the new one arrives. */
+  async load(scope: Scope, keep = false): Promise<void> {
     const gen = ++this.generation;
     this.scope = scope;
-    this.items = [];
-    this.next = null;
-    this.newest = null;
-    this.selectedId = null;
+    if (!keep) {
+      this.items = [];
+      this.next = null;
+      this.newest = null;
+      this.selectedId = null;
+    }
     this.error = null;
     this.loading = true;
     try {
@@ -49,7 +53,7 @@ class Entries {
       this.next = page.next_cursor;
       this.newest = page.newest_cursor;
     } catch (e) {
-      if (gen === this.generation) this.error = errorMessage(e);
+      if (gen === this.generation) this.error = errorText(e);
     } finally {
       if (gen === this.generation) this.loading = false;
     }
@@ -68,7 +72,7 @@ class Entries {
       this.items.push(...page.items.filter((e) => !seen.has(e.id)));
       this.next = page.next_cursor;
     } catch (e) {
-      if (gen === this.generation) this.error = errorMessage(e);
+      if (gen === this.generation) this.error = errorText(e);
     } finally {
       if (gen === this.generation) this.loading = false;
     }
@@ -89,7 +93,7 @@ class Entries {
       this.detail = detail;
       if (!detail.read && (data.settings?.mark_read_on_open ?? true)) await this.setRead(id, true);
     } catch (e) {
-      this.detailError = errorMessage(e);
+      this.detailError = errorText(e);
     }
   }
 

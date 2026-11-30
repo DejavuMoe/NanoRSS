@@ -1,0 +1,286 @@
+// Page-wide interaction helpers: announcements, toasts, the anchored confirm popover,
+// tooltips (replacing native title) and transient scrollbars.
+
+import { tr } from './i18n.svelte';
+
+export const POPOVER = typeof HTMLElement !== 'undefined' && Object.hasOwn(HTMLElement.prototype, 'popover');
+export const MOD = /Mac|iPhone|iPad/.test(navigator.platform || '') ? '⌘' : 'Ctrl';
+
+/** Show or hide a popover="manual" element in the top layer (no-op without the API). */
+export function topLayer(el: HTMLElement | null | undefined, on: boolean): void {
+  if (!POPOVER || !el?.hasAttribute('popover')) return;
+  try {
+    if (on && !el.matches(':popover-open')) el.showPopover();
+    if (!on && el.matches(':popover-open')) el.hidePopover();
+  } catch {
+    // detached
+  }
+}
+
+/** One polite live region exists from page load; ariaNotify() where available. */
+export function announce(text: string, delay = 30): void {
+  const a = document.getElementById('announcer');
+  if (!a) return;
+  a.textContent = '';
+  setTimeout(() => {
+    const d = document as Document & { ariaNotify?: (t: string) => void };
+    if (typeof d.ariaNotify === 'function') d.ariaNotify(text);
+    else a.textContent = text;
+  }, delay);
+}
+
+/* ---------- toasts ---------- */
+
+export interface Toast {
+  id: number;
+  text: string;
+  action?: { label: string; run: () => void };
+  leaving?: boolean;
+}
+let seq = 0;
+export const toasts = $state<Toast[]>([]);
+export function toast(text: string, action?: Toast['action']): void {
+  toasts.push({ id: ++seq, text, action });
+  announce(text);
+}
+export function dropToast(id: number): void {
+  const t = toasts.find((x) => x.id === id);
+  if (t) t.leaving = true;
+}
+export function removeToast(id: number): void {
+  const i = toasts.findIndex((x) => x.id === id);
+  if (i >= 0) toasts.splice(i, 1);
+}
+
+/* ---------- confirm popover (destructive and bulk actions) ---------- */
+
+export interface Confirm {
+  key: string;
+  title: string;
+  body?: string;
+  confirm: string;
+  safe?: boolean;
+  run: () => unknown;
+}
+class ConfirmState {
+  current = $state<Confirm | null>(null);
+  /** Trigger element, for placement and returning focus. */
+  anchor: HTMLElement | null = null;
+  ask(el: HTMLElement, c: Confirm): void {
+    if (this.current?.key === c.key) return this.close(true);
+    this.anchor = el;
+    this.current = c;
+  }
+  close(refocus = false): void {
+    const a = this.anchor;
+    this.current = null;
+    if (refocus && a?.isConnected) a.focus();
+  }
+  open(key: string): boolean {
+    return this.current?.key === key;
+  }
+}
+export const confirmer = new ConfirmState();
+
+/* ---------- placement ---------- */
+
+/** Place a fixed popover under (or, without room, above) its anchor; right-aligned unless `left`. */
+export function place(pop: HTMLElement, anchor: Element, opts: { left?: boolean; gap?: number; minWidth?: boolean } = {}): boolean {
+  const r = anchor.getBoundingClientRect();
+  const vw = document.documentElement.clientWidth;
+  const vh = document.documentElement.clientHeight;
+  const gap = opts.gap ?? 6;
+  const edge = 8;
+  if (opts.minWidth) pop.style.minWidth = `${r.width}px`;
+  const below = vh - r.bottom - gap - edge;
+  const above = r.top - gap - edge;
+  const up = pop.scrollHeight > below && above > below;
+  if (opts.minWidth) pop.style.maxHeight = `${Math.max(120, up ? above : below)}px`;
+  const h = pop.offsetHeight;
+  const w = pop.offsetWidth;
+  pop.style.top = `${up ? r.top - gap - h : r.bottom + gap}px`;
+  const x = opts.left ? r.left : r.right - w;
+  pop.style.left = `${Math.max(edge, Math.min(x, vw - w - edge))}px`;
+  pop.classList.toggle('is-up', up);
+  return up;
+}
+
+/* ---------- tooltips: replace native title; show the name and the shortcut ---------- */
+
+let tipEl: HTMLDivElement | null = null;
+let tipTimer = 0;
+let tipOut = 0;
+let tipFor: Element | null = null;
+
+function keysHtml(k: string): string {
+  const esc = (s: string): string => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+  return (k === '?' ? ['?'] : k.split('+')).map((x) => `<kbd>${esc(x)}</kbd>`).join('');
+}
+function tipShow(el: HTMLElement): void {
+  if (!el.isConnected) return;
+  if (!tipEl) {
+    tipEl = document.createElement('div');
+    tipEl.className = 'tip';
+    tipEl.setAttribute('aria-hidden', 'true');
+    if (POPOVER) tipEl.setAttribute('popover', 'manual');
+    tipEl.addEventListener('pointerenter', () => clearTimeout(tipOut));
+    tipEl.addEventListener('pointerleave', (ev) => {
+      if (!tipFor?.contains(ev.relatedTarget as Node)) tipSoon();
+    });
+  }
+  if (tipEl.parentNode !== document.body) document.body.appendChild(tipEl);
+  const k = el.dataset.tipKey;
+  tipEl.textContent = '';
+  const name = document.createElement('span');
+  name.textContent = el.dataset.tip ?? '';
+  tipEl.append(name);
+  if (k) {
+    const keys = document.createElement('span');
+    keys.className = 'tip__keys';
+    keys.innerHTML = keysHtml(k);
+    tipEl.append(keys);
+  }
+  tipEl.hidden = false;
+  topLayer(tipEl, false);
+  topLayer(tipEl, true);
+  const r = el.getBoundingClientRect();
+  const w = tipEl.offsetWidth;
+  const h = tipEl.offsetHeight;
+  let top = r.bottom + 6;
+  if (top + h > document.documentElement.clientHeight - 4) top = r.top - 6 - h;
+  tipEl.style.top = `${top}px`;
+  tipEl.style.left = `${Math.max(6, Math.min(r.left + r.width / 2 - w / 2, document.documentElement.clientWidth - w - 6))}px`;
+  tipFor = el;
+}
+const tipOpen = (): boolean => !!tipEl && (POPOVER ? tipEl.matches(':popover-open') : !tipEl.hidden);
+function tipSoon(): void {
+  clearTimeout(tipOut);
+  tipOut = window.setTimeout(tipHide, 300);
+}
+export function tipHide(): void {
+  clearTimeout(tipTimer);
+  clearTimeout(tipOut);
+  tipFor = null;
+  if (tipEl) {
+    topLayer(tipEl, false);
+    if (!POPOVER) tipEl.hidden = true;
+  }
+}
+function tipLater(el: HTMLElement | null): void {
+  tipHide();
+  if (!el || (el as HTMLButtonElement).disabled || document.querySelector('.dd-menu:popover-open')) return;
+  tipTimer = window.setTimeout(() => tipShow(el), 450);
+  tipFor = el;
+}
+
+/* truncated single-line text gets its full text as a tooltip on the control that owns it */
+const TRUNC = '.navitem__name, .entry__feed, .pager__title, .srow__url, .dd__value, .palette__text, .dd-menu__label';
+function markTruncated(el: HTMLElement): void {
+  const t = el.closest<HTMLElement>(TRUNC);
+  if (!t) return;
+  const host = t.closest<HTMLElement>('a, button, [role="option"]') ?? t;
+  if (host.hasAttribute('data-tip') && !host.hasAttribute('data-tip-auto')) return;
+  if (t.scrollWidth > t.clientWidth + 1) {
+    host.dataset.tip = t.textContent?.trim() ?? '';
+    host.dataset.tipAuto = '';
+  } else if (host.hasAttribute('data-tip-auto')) {
+    delete host.dataset.tip;
+    delete host.dataset.tipAuto;
+  }
+}
+
+let installed = false;
+export function installUi(): void {
+  if (installed) return;
+  installed = true;
+  document.addEventListener('pointerover', (ev) => {
+    if (ev.pointerType === 'touch') return;
+    const target = ev.target as HTMLElement;
+    if (tipEl?.contains(target)) return;
+    if (target.closest) {
+      const t = target.closest<HTMLElement>(TRUNC);
+      if (t) markTruncated(t);
+    }
+    const el = target.closest?.<HTMLElement>('[data-tip]') ?? null;
+    if (el && el === tipFor) {
+      clearTimeout(tipOut);
+      return;
+    }
+    if (!el && tipOpen()) return tipSoon();
+    if (el !== tipFor) tipLater(el);
+  });
+  document.addEventListener('pointerout', (ev) => {
+    const el = (ev.target as HTMLElement).closest?.('[data-tip]');
+    if (!el || el.contains(ev.relatedTarget as Node)) return;
+    if (tipOpen() && tipEl!.contains(ev.relatedTarget as Node)) return;
+    if (tipOpen()) tipSoon();
+    else tipHide();
+  });
+  document.addEventListener('focusin', (ev) => {
+    const el = (ev.target as HTMLElement).closest?.<HTMLElement>('[data-tip]') ?? null;
+    if (el?.matches(':focus-visible')) tipLater(el);
+    else tipHide();
+  });
+  document.addEventListener('pointerdown', tipHide, true);
+  // A visible tooltip is dismissed by Esc without moving focus, and nothing else happens.
+  document.addEventListener(
+    'keydown',
+    (ev) => {
+      if (ev.key === 'Escape' && tipOpen()) {
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+        tipHide();
+      }
+    },
+    true,
+  );
+  // Overlay scrollbars: a pane shows its thumb while it scrolls.
+  window.addEventListener(
+    'scroll',
+    (ev) => {
+      const sc = (ev.target === document ? document.documentElement : ev.target) as HTMLElement & { sbTimer?: number };
+      if (sc?.classList) {
+        sc.classList.add('is-scrolling');
+        clearTimeout(sc.sbTimer);
+        sc.sbTimer = window.setTimeout(() => sc.classList.remove('is-scrolling'), 900);
+      }
+      tipHide();
+    },
+    true,
+  );
+  window.addEventListener('resize', tipHide);
+  const box = document.getElementById('announcer');
+  box?.setAttribute('aria-label', tr('通知'));
+}
+
+/** Does this browser transition display/overlay out of the top layer? Probed once. */
+let exitOK: boolean | null = null;
+export function topLayerExit(): boolean {
+  if (exitOK !== null) return exitOK;
+  exitOK = false;
+  if (!(CSS.supports('overlay', 'auto') && CSS.supports('transition-behavior', 'allow-discrete'))) return exitOK;
+  const p = document.createElement('div');
+  p.style.setProperty('transition', 'display 1s allow-discrete', 'important');
+  p.style.display = 'block';
+  document.body.appendChild(p);
+  void getComputedStyle(p).display;
+  p.style.display = 'none';
+  exitOK = getComputedStyle(p).display === 'block';
+  p.remove();
+  return exitOK;
+}
+
+/** Run done() once the element's transitions (backdrop included) finish, or after a cap. */
+export function settle(n: Element, done: () => void): void {
+  const list = n.getAnimations?.({ subtree: true }) ?? [];
+  let over = false;
+  const end = (): void => {
+    if (!over) {
+      over = true;
+      done();
+    }
+  };
+  if (!list.length) return end();
+  void Promise.all(list.map((a) => a.finished.catch(() => undefined))).then(end);
+  setTimeout(end, 600);
+}

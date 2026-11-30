@@ -1,40 +1,65 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
-  import EntryList from '../components/EntryList.svelte';
-  import EntryView from '../components/EntryView.svelte';
-  import Help from '../components/Help.svelte';
-  import Sidebar from '../components/Sidebar.svelte';
-  import { errorMessage } from '../lib/api/client';
+  // Three panes (nav, list, article). Below 64em the nav is a modal drawer; below 48em the list and
+  // the article take turns. The scope comes from the path, the open entry from ?entry=.
+  import { tick, untrack } from 'svelte';
+  import { MediaQuery } from 'svelte/reactivity';
   import type { View } from '../lib/api/types';
+  import { errorText } from '../lib/errors';
+  import { tr, trc } from '../lib/i18n.svelte';
   import { shortcuts, type Action } from '../lib/keyboard';
   import { match, router } from '../lib/router.svelte';
   import { data } from '../lib/stores/data.svelte';
   import { entries, type Scope } from '../lib/stores/entries.svelte';
+  import { shell } from '../lib/stores/shell.svelte';
+  import { announce, confirmer, toast } from '../lib/ui.svelte';
+  import Article from '../reader/Article.svelte';
+  import ListPane from '../reader/ListPane.svelte';
+  import Sidebar from '../reader/Sidebar.svelte';
 
+  const drawer = new MediaQuery('(width < 64em)');
   let navOpen = $state(false);
-  let showHelp = $state(false);
-  let confirming = $state(false);
-  let flash = $state<string | null>(null);
+  let zen = $state(false);
+  let reloading = $state(false);
+  let root = $state<HTMLElement>();
+  let markBtn = $state<HTMLButtonElement>();
+  let menuBtn = $state<HTMLButtonElement>();
+  let zenBtn = $state<HTMLButtonElement>();
 
+  // Feeds open on everything, folders and views on unread; ?view= overrides.
   const scope = $derived.by((): Scope | null => {
-    const path = router.path;
-    if (path === '/unread' || path === '/all' || path === '/starred') return { view: path.slice(1) as View };
-    const v: View = router.query.get('view') === 'all' ? 'all' : 'unread';
-    const feed = match('/feed/:id', path);
-    if (feed) return { view: v, feedId: Number(feed.id) };
-    const folder = match('/folder/:id', path);
-    if (folder) return { view: v, folderId: Number(folder.id) };
+    const p = router.path;
+    if (p === '/unread' || p === '/all' || p === '/starred') return { view: p.slice(1) as View };
+    const q = router.query.get('view');
+    const feed = match('/feed/:id', p);
+    if (feed) return { view: q === 'unread' ? 'unread' : 'all', feedId: Number(feed.id) };
+    const folder = match('/folder/:id', p);
+    if (folder) return { view: q === 'all' ? 'all' : 'unread', folderId: Number(folder.id) };
     return null;
   });
   const scopeKey = $derived(scope ? JSON.stringify(scope) : '');
   const entryId = $derived(Number(router.query.get('entry')) || null);
-
   const title = $derived.by(() => {
     const s = scope;
     if (!s) return '';
-    if (s.feedId != null) return data.feedById.get(s.feedId)?.title ?? '订阅';
-    if (s.folderId != null) return data.folderById.get(s.folderId)?.name ?? '文件夹';
-    return { unread: '未读', all: '全部', starred: '星标' }[s.view];
+    if (s.feedId != null) return data.feedById.get(s.feedId)?.title ?? tr('订阅');
+    if (s.folderId != null) return data.folderById.get(s.folderId)?.name ?? trc('field', '文件夹');
+    return tr({ unread: '未读', all: '全部', starred: '星标' }[s.view]);
+  });
+  const count = $derived(
+    !scope
+      ? 0
+      : scope.feedId != null
+        ? (data.feedUnread[scope.feedId] ?? 0)
+        : scope.folderId != null
+          ? (data.folderUnread[scope.folderId] ?? 0)
+          : data.unread,
+  );
+  const entry = $derived(entryId == null ? null : (entries.find(entryId) ?? (entries.detail?.id === entryId ? entries.detail : null)));
+  const idx = $derived(entry ? entries.items.findIndex((e) => e.id === entry.id) : -1);
+  const zenOn = $derived(zen && !!entry);
+
+  $effect(() => {
+    document.title = `${title} · NanoRSS`;
   });
 
   $effect(() => {
@@ -44,14 +69,39 @@
     }
     const s = JSON.parse(scopeKey) as Scope;
     untrack(() => {
-      confirming = false;
+      confirmer.close();
+      navOpen = false;
       void entries.load(s);
+      root?.querySelector('.pane--list')?.scrollTo(0, 0);
     });
   });
 
   $effect(() => {
     const id = entryId;
-    untrack(() => (id ? void entries.open(id) : entries.close()));
+    untrack(() => {
+      if (!id) {
+        entries.close();
+        zen = false;
+        return;
+      }
+      void entries.open(id);
+      void tick().then(() => {
+        document.getElementById(`entry-${id}`)?.scrollIntoView({ block: 'nearest' });
+        root?.querySelector('.pane--article')?.scrollTo(0, 0);
+      });
+    });
+  });
+
+  // The drawer is modal while open: the other panes are inert; focus moves in and back out.
+  let wasOpen = false;
+  $effect(() => {
+    const modal = navOpen && drawer.current;
+    for (const p of root?.querySelectorAll<HTMLElement>('.pane--list, .pane--article') ?? []) p.inert = modal;
+    untrack(() => {
+      if (modal && !wasOpen) root?.querySelector<HTMLElement>('#nav-pane [aria-current="page"], #nav-pane a')?.focus();
+      if (!navOpen && wasOpen && drawer.current) menuBtn?.focus();
+      wasOpen = modal;
+    });
   });
 
   function href(params: Record<string, string | null>): string {
@@ -63,192 +113,183 @@
     const s = q.toString();
     return s ? `${router.path}?${s}` : router.path;
   }
-
   const entryHref = (id: number): string => href({ entry: String(id) });
-  const viewHref = $derived(
-    scope && (scope.feedId != null || scope.folderId != null)
-      ? (view: View): string => href({ view: view === 'unread' ? null : view, entry: null })
-      : undefined,
-  );
 
-  function openEntry(id: number): void {
-    router.navigate(entryHref(id));
+  function setView(v: View): void {
+    const s = scope;
+    if (!s) return;
+    if (s.feedId == null && s.folderId == null) router.navigate(`/${v}`);
+    else router.navigate(href({ view: v, entry: null }));
   }
-
+  function open(id: number): void {
+    router.navigate(entryHref(id), { replace: entryId != null });
+  }
+  function step(d: 1 | -1): void {
+    const items = entries.items;
+    const i = items.findIndex((e) => e.id === (entryId ?? entries.selectedId));
+    const n = i < 0 ? (d > 0 ? items[0] : undefined) : items[i + d];
+    if (n) open(n.id);
+    else if (d > 0 && entries.next) void entries.more();
+  }
+  function select(d: 1 | -1): void {
+    const items = entries.items;
+    const i = items.findIndex((e) => e.id === (entries.selectedId ?? entryId));
+    const n = i < 0 ? items[0] : items[i + d];
+    if (!n) return;
+    entries.selectedId = n.id;
+    document.getElementById(`entry-${n.id}`)?.scrollIntoView({ block: 'nearest' });
+  }
   function closeEntry(): void {
-    if (entryId) router.navigate(href({ entry: null }));
+    const id = entryId;
+    if (!id) return;
+    router.navigate(href({ entry: null }));
+    void tick().then(() => document.querySelector<HTMLElement>(`#entry-${id} .entry__link`)?.focus());
   }
-
-  async function reload(): Promise<void> {
-    if (scope) await Promise.all([entries.load(scope), data.loadCounters()]);
-  }
-
   async function attempt(fn: () => Promise<unknown>): Promise<void> {
     try {
       await fn();
     } catch (e) {
-      flash = errorMessage(e);
+      toast(errorText(e));
     }
   }
-
-  function current(): number | null {
-    return entries.detail?.id ?? entries.selectedId;
+  function toggleRead(): void {
+    const e = entry;
+    if (e) void attempt(() => entries.setRead(e.id, !e.read).then(() => announce(e.read ? tr('已标为已读') : tr('已标为未读'))));
+  }
+  function toggleStar(): void {
+    const e = entry;
+    if (e) void attempt(() => entries.setStarred(e.id, !e.starred).then(() => announce(e.starred ? tr('已加星标') : tr('已取消星标'))));
+  }
+  function toggleZen(): void {
+    if (!entry) return;
+    zen = !zen;
+    announce(zen ? tr('已进入专注阅读') : tr('已退出专注阅读'));
+    void tick().then(() => zenBtn?.focus());
+  }
+  async function reload(): Promise<void> {
+    const s = scope;
+    if (!s || reloading) return;
+    reloading = true;
+    await attempt(() => Promise.all([entries.load(s, true), data.loadCounters(), data.loadFeeds()]));
+    reloading = false;
+  }
+  function markAll(): void {
+    const s = scope;
+    if (!s || s.view === 'starred' || !count || !markBtn) return;
+    confirmer.ask(markBtn, {
+      key: 'markall',
+      title: tr('全部标为已读？'),
+      body: tr('将「{scope}」中的 {n} 篇未读文章标为已读。', { scope: title, n: count }),
+      confirm: tr('全部标为已读'),
+      safe: true,
+      run: () =>
+        attempt(async () => {
+          const n = await entries.markAllRead();
+          if (entryId) router.navigate(href({ entry: null }), { replace: true });
+          if (s.view === 'unread') await entries.load(s, true);
+          toast(tr('已将 {n} 篇标为已读', { n }));
+        }),
+    });
   }
 
   function act(a: Action): void {
-    const id = current();
-    const entry = id != null ? (entries.find(id) ?? entries.detail) : null;
     switch (a) {
       case 'next':
-      case 'prev': {
-        const n = entries.neighbour(a === 'next' ? 1 : -1);
-        if (n) openEntry(n.id);
-        else if (a === 'next' && entries.next) void entries.more();
-        break;
-      }
+      case 'prev':
+        return step(a === 'next' ? 1 : -1);
       case 'select-next':
-      case 'select-prev': {
-        const n = entries.neighbour(a === 'select-next' ? 1 : -1);
-        if (n) entries.selectedId = n.id;
-        break;
-      }
+      case 'select-prev':
+        return select(a === 'select-next' ? 1 : -1);
       case 'open':
-        if (entries.selectedId != null) openEntry(entries.selectedId);
-        break;
+        if (entries.selectedId != null) open(entries.selectedId);
+        return;
       case 'open-original':
         if (entry?.url) window.open(entry.url, '_blank', 'noopener,noreferrer');
-        break;
+        return;
       case 'toggle-read':
-        if (entry) void attempt(() => entries.setRead(entry.id, !entry.read));
-        break;
+        return toggleRead();
       case 'toggle-star':
-        if (entry) void attempt(() => entries.setStarred(entry.id, !entry.starred));
-        break;
+        return toggleStar();
+      case 'zen':
+        return toggleZen();
       case 'mark-all-read':
-        if (scope?.view === 'starred') break;
-        if (confirming) {
-          confirming = false;
-          void attempt(() => entries.markAllRead());
-        } else confirming = true;
-        break;
+        return markAll();
       case 'reload':
-        void attempt(reload);
-        break;
+        return void reload();
       case 'go-unread':
       case 'go-all':
       case 'go-starred':
-        router.navigate({ 'go-unread': '/unread', 'go-all': '/all', 'go-starred': '/starred' }[a]);
-        break;
+        return router.navigate(`/${a.slice(3)}`);
       case 'help':
-        showHelp = !showHelp;
-        break;
+        return shell.open('help');
       case 'close':
-        if (showHelp) showHelp = false;
-        else if (confirming) confirming = false;
-        else if (navOpen) navOpen = false;
+        if (navOpen) navOpen = false;
+        else if (zen && entry) toggleZen();
         else closeEntry();
-        break;
     }
   }
 
   $effect(() => shortcuts(() => data.settings?.keyboard_shortcuts ?? true, act));
-
   $effect(() => {
-    if (!flash) return;
-    const t = setTimeout(() => (flash = null), 5000);
-    return () => clearTimeout(t);
+    shell.reader = {
+      canMarkAll: () => scope?.view !== 'starred',
+      markAll,
+      reload: () => void reload(),
+      hasEntry: () => !!entry,
+      zen: () => zenOn,
+      toggleZen,
+    };
+    return () => (shell.reader = null);
   });
 </script>
 
-<div class="reader" class:has-entry={entryId != null} class:nav-open={navOpen}>
-  <div class="col nav">
-    <Sidebar onnavigate={() => (navOpen = false)} />
+<div class="reader" class:has-entry={!!entry} class:nav-open={navOpen} class:is-zen={zenOn} bind:this={root}>
+  <!-- a click on any link in the drawer navigates, so the drawer closes -->
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+  <div
+    class="pane pane--nav"
+    id="nav-pane"
+    role={navOpen && drawer.current ? 'dialog' : undefined}
+    aria-modal={navOpen && drawer.current ? 'true' : undefined}
+    aria-label={navOpen && drawer.current ? tr('导航') : undefined}
+    inert={!navOpen && drawer.current}
+    onclick={(ev) => {
+      if ((ev.target as Element).closest('a')) navOpen = false;
+    }}
+  >
+    {#if scope}<Sidebar {scope} />{/if}
   </div>
-  {#if navOpen}
-    <button class="scrim" aria-label="关闭导航" onclick={() => (navOpen = false)}></button>
+  <button type="button" class="scrim" aria-label={tr('关闭导航')} tabindex="-1" onclick={() => (navOpen = false)}></button>
+  {#if scope}
+    <ListPane
+      {scope}
+      {title}
+      {count}
+      {entryId}
+      {navOpen}
+      {reloading}
+      bind:markBtn
+      bind:menuBtn
+      onmenu={() => (navOpen = true)}
+      onreload={() => void reload()}
+      onmarkall={markAll}
+      {setView}
+      {entryHref}
+    />
   {/if}
-  <div class="col entries">
-    <EntryList {title} {entryHref} {viewHref} onreload={() => attempt(reload)} onmenu={() => (navOpen = true)} bind:confirming />
-  </div>
-  <div class="col article">
-    <EntryView onclose={closeEntry} />
-  </div>
+  <Article
+    {entry}
+    detail={entries.detail?.id === entryId ? entries.detail : null}
+    prev={idx > 0 ? entries.items[idx - 1] : undefined}
+    next={idx >= 0 ? entries.items[idx + 1] : undefined}
+    pos={idx + 1}
+    total={entries.items.length}
+    zen={zenOn}
+    bind:zenBtn
+    onstep={step}
+    onclose={closeEntry}
+    onread={toggleRead}
+    onstar={toggleStar}
+    onzen={toggleZen}
+  />
 </div>
-
-{#if flash}<p class="toast banner error" role="alert">{flash}</p>{/if}
-{#if showHelp}<Help onclose={() => (showHelp = false)} />{/if}
-
-<style>
-  .reader {
-    display: grid;
-    grid-template-columns: 15rem minmax(18rem, 26rem) 1fr;
-    height: 100dvh;
-  }
-  .col {
-    min-width: 0;
-    height: 100dvh;
-    overflow: hidden;
-  }
-  .nav {
-    background: var(--surface);
-    border-right: 1px solid var(--border);
-  }
-  .entries {
-    border-right: 1px solid var(--border);
-  }
-  .scrim {
-    display: none;
-  }
-  .toast {
-    position: fixed;
-    bottom: 1rem;
-    left: 50%;
-    transform: translateX(-50%);
-    z-index: 30;
-  }
-
-  /* Two columns: the sidebar becomes a drawer. */
-  @media (max-width: 1023px) {
-    .reader {
-      grid-template-columns: minmax(16rem, 22rem) 1fr;
-    }
-    .nav {
-      position: fixed;
-      inset: 0 auto 0 0;
-      width: 16rem;
-      z-index: 20;
-      transform: translateX(-100%);
-      transition: transform 0.15s ease-out;
-    }
-    .nav-open .nav {
-      transform: none;
-    }
-    .scrim {
-      display: block;
-      position: fixed;
-      inset: 0;
-      z-index: 10;
-      border: 0;
-      background: rgb(0 0 0 / 0.35);
-    }
-  }
-
-  /* One column: list, or the open entry. */
-  @media (max-width: 767px) {
-    .reader {
-      grid-template-columns: 1fr;
-    }
-    .entries {
-      border-right: 0;
-    }
-    .article {
-      display: none;
-    }
-    .has-entry .article {
-      display: block;
-    }
-    .has-entry .entries {
-      display: none;
-    }
-  }
-</style>

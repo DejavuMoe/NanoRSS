@@ -1,0 +1,56 @@
+// Feed health as shown in the sidebar, the list header and the feeds table.
+
+import { api } from '../lib/api/client';
+import type { Feed, RefreshResult } from '../lib/api/types';
+import { errorText } from '../lib/errors';
+import { relative } from '../lib/format';
+import { tr } from '../lib/i18n.svelte';
+import { data } from '../lib/stores/data.svelte';
+import { toast } from '../lib/ui.svelte';
+
+export type StatusKind = 'paused' | 'error' | 'pending' | 'ok';
+
+// The server's pause reason is a fixed English string: map the known form, show anything else verbatim.
+function pausedText(reason: string | null): string {
+  if (!reason) return tr('已停用');
+  const m = /^paused after (\d+) consecutive failures$/.exec(reason);
+  return m ? tr('已暂停：连续失败 {n} 次后自动暂停', { n: Number(m[1]) }) : tr('已暂停：{reason}', { reason });
+}
+
+export function feedStatus(f: Feed): { kind: StatusKind; text: string } {
+  if (!f.enabled) return { kind: 'paused', text: pausedText(f.paused_reason) };
+  if (f.error_count > 0) return { kind: 'error', text: tr('出错 {n} 次：{error}', { n: f.error_count, error: f.last_error ?? '' }) };
+  if (f.last_success_at == null) return { kind: 'pending', text: tr('等待首次抓取') };
+  return { kind: 'ok', text: tr('正常，{time}更新', { time: relative(f.last_success_at) }) };
+}
+
+export const STATUS_CLASS: Record<StatusKind, string> = {
+  paused: 'status status--warn',
+  error: 'status status--danger',
+  pending: 'status',
+  ok: 'status status--ok',
+};
+
+export function proxyLabel(f: Feed): string {
+  if (f.proxy_mode === 'direct') return tr('直连');
+  if (f.proxy_mode === 'proxy') return tr('代理 {name}', { name: data.proxies.find((p) => p.id === f.proxy_id)?.name ?? '' });
+  return tr('跟随默认设置');
+}
+
+/** Fetch one feed now (resuming it first when asked); toasts the outcome, returns new entries. */
+export async function refreshFeed(f: Feed, resume = false): Promise<number> {
+  try {
+    if (resume) data.putFeed(await api<Feed>('PATCH', `/feeds/${f.id}`, { enabled: true }));
+    const r = await api<RefreshResult>('POST', `/feeds/${f.id}/refresh`);
+    data.putFeed(r.feed);
+    if (r.outcome === 'failed') toast(tr('抓取失败：{error}', { error: r.error ?? '' }));
+    else if (r.inserted) {
+      toast(tr('已更新，新增 {n} 篇', { n: r.inserted }));
+      void data.loadCounters();
+    } else toast(resume ? tr('已恢复抓取') : tr('没有新文章'));
+    return r.inserted;
+  } catch (e) {
+    toast(errorText(e));
+    return 0;
+  }
+}

@@ -1,12 +1,13 @@
 // Subscriptions, folders, unread counters and settings shared by all views.
 
 import { api } from '../api/client';
-import type { Counters, Feed, Folder, Settings } from '../api/types';
+import type { Counters, Feed, Folder, Proxy, Settings } from '../api/types';
 
 class Data {
   folders = $state<Folder[]>([]);
   feeds = $state<Feed[]>([]);
   settings = $state<Settings | null>(null);
+  proxies = $state<Proxy[]>([]);
   unread = $state(0);
   starred = $state(0);
   feedUnread = $state<Record<number, number>>({});
@@ -14,9 +15,22 @@ class Data {
 
   feedById = $derived(new Map(this.feeds.map((f) => [f.id, f])));
   folderById = $derived(new Map(this.folders.map((f) => [f.id, f])));
+  /** Feeds that failed their last fetch or were paused. */
+  problems = $derived(this.feeds.filter((f) => !f.enabled || f.error_count > 0));
 
   async loadAll(): Promise<void> {
-    await Promise.all([this.loadFolders(), this.loadFeeds(), this.loadCounters(), this.loadSettings()]);
+    await Promise.all([this.loadFolders(), this.loadFeeds(), this.loadCounters(), this.loadSettings(), this.loadProxies()]);
+  }
+
+  async loadProxies(): Promise<void> {
+    this.proxies = await api<Proxy[]>('GET', '/proxies');
+  }
+
+  /** Replace one feed in place (after an edit or a refresh). */
+  putFeed(f: Feed): void {
+    const i = this.feeds.findIndex((x) => x.id === f.id);
+    if (i >= 0) this.feeds[i] = f;
+    else this.feeds.push(f);
   }
 
   async loadFolders(): Promise<void> {
