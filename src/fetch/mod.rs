@@ -10,7 +10,7 @@ use crate::secret::Keyring;
 use crate::store::feeds::{self, FetchState, ProxyMode};
 use crate::store::settings::Settings;
 use crate::store::{self, Store, entries, maintenance};
-use crate::{auth, feed};
+use crate::{auth, feed, github};
 use reqwest::StatusCode;
 use reqwest::header::{ACCEPT, ETAG, HeaderName, HeaderValue, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED};
 use std::collections::{HashMap, HashSet};
@@ -300,10 +300,15 @@ impl Fetcher {
         let final_url = fetched.url.clone();
         let body = fetched.body;
         let parsed = tokio::task::spawn_blocking(move || feed::parse(&body, &final_url)).await?;
-        let parsed = match parsed {
+        let mut parsed = match parsed {
             Ok(p) => p,
             Err(e) => return self.fail(&ctx, Failure::new(e.to_string(), None), now).await,
         };
+        if ctx.state.kind == "github" {
+            // Keys shared with the REST backfill; our "owner/repo · Kind" title stays.
+            github::canonicalize(&mut parsed.entries);
+            parsed.meta.title = None;
+        }
 
         // A full response re-learns the floor (the feed may have dropped its ttl).
         let floor = cache_floor.max(parsed.ttl.unwrap_or(0)).min(schedule::MAX_WAIT);

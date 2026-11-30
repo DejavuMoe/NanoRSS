@@ -62,7 +62,7 @@ fn clean_title(raw: &str) -> Result<Option<String>, ApiError> {
 }
 
 /// Check a proxy choice against the database (inside the write transaction).
-fn check_proxy(
+pub(super) fn check_proxy(
     c: &rusqlite::Connection,
     mode: ProxyMode,
     proxy_id: Option<i64>,
@@ -76,7 +76,7 @@ fn check_proxy(
     })
 }
 
-fn check_folder(c: &rusqlite::Connection, folder_id: Option<i64>) -> anyhow::Result<Result<(), ApiError>> {
+pub(super) fn check_folder(c: &rusqlite::Connection, folder_id: Option<i64>) -> anyhow::Result<Result<(), ApiError>> {
     Ok(match folder_id {
         Some(id) if folders::get(c, id)?.is_none() => Err(ApiError::invalid("invalid_folder", "no such folder")),
         _ => Ok(()),

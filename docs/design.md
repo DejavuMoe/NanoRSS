@@ -389,15 +389,17 @@ safehttp.get(url, proxy, {If-None-Match, If-Modified-Since})
 
 ### 6.1 添加流程
 1. 输入 `owner/repo` 或 GitHub URL → 规范化。
-2. 有 Token：`GET https://api.github.com/repos/{owner}/{repo}` 取 `id`、`default_branch`、`private`；无 Token：抓取 `releases.atom` 验证存在性，`default_branch` 留空（commits 子源用 `commits.atom` 默认分支）。
+2. 有 Token：`GET https://api.github.com/repos/{owner}/{repo}` 取 `id`、规范大小写的 `full_name`、`default_branch`、`private`（私有仓库直接拒绝，404 → `repo_not_found`）；REST 不可用（无 Token、失效、限流、网络错误）时退化为无 Token 路径：`default_branch` 留空（commits 子源用 `commits.atom` 默认分支）。
 3. 用户勾选子源：`releases`（默认✓）、`commits`（默认✓，默认分支或指定分支）、`tags`（默认✗）。
-4. 每个子源建一条 `feeds(kind='github')` + `github_sources`；同一仓库共享 `github_repos` 行。
-5. 首次回填：有 Token 时用 REST（releases 30、commits 50、tags 50 条），否则只取 Atom 窗口。
+4. 每个子源建一条 `feeds(kind='github')` + `github_sources`；同一仓库共享 `github_repos` 行。标题固定为 `owner/repo · Releases|Commits (branch)|Tags`（抓取时不被 Atom 标题覆盖）。
+5. 每个子源立即抓取一次 Atom 以验证存在性；任一失败则整体回滚（`fetch_failed`），不留残余。
+6. 首次回填：有 Token 时用 REST（releases 30 条、commits 50 条），只补充 Atom 窗口中没有的条目；**tags 不回填**（REST tag 列表没有日期，会打乱排序）。无 Token 只取 Atom 窗口。
+7. 去重键由条目链接推导，Atom 与 REST 一致：`gh:commit:<sha>`、`gh:tag:<tag>`（`/releases/tag/<tag>`）；仓库改名不影响去重。
 
 ### 6.2 抓取
 - 快路径：`https://github.com/{o}/{r}/releases.atom`、`/tags.atom`、`/commits/{branch}.atom`（或 `/commits.atom`），条件 GET，走 safehttp（同普通 Feed，**不带 Token**，不消耗 API 额度）。
-- REST 仅用于：添加时校验、首次回填、每 24 h 刷新仓库元数据（改名/转私有/默认分支变化）。
-- 仓库转为私有 → 子源自动退出所有公开集合并在 UI 提示。
+- REST 仅用于：添加时校验、首次回填、每 24 h 刷新仓库元数据（改名/转私有/默认分支变化）。改名或默认分支变化 → 更新子源 Atom URL、标题与分支（清空条件请求缓存）；无 Token 时添加的仓库在配置 Token 后的首次刷新中补全 `gh_id` 与默认分支。
+- 仓库转为私有（或元数据接口 404，无法区分时按不再公开处理）→ 子源自动退出所有公开集合并在 UI 提示。
 
 ### 6.3 Token（单个全局）
 - 设置页粘贴 → `GET /user` 校验 → 存 `token_enc`、`last4`、`login`；之后界面只显示 `****last4`。
@@ -488,7 +490,7 @@ Cache-Control: no-store                        (/api/v1/*)
 | POST | `/folders` | `{ name }` |
 | PATCH | `/folders/{id}` | `{ name?, position? }` |
 | DELETE | `/folders/{id}` | 其下 feed 变为未分类 |
-| GET | `/feeds` | 列表（含状态、错误、下次抓取时间） |
+| GET | `/feeds` | 列表（含状态、错误、下次抓取时间；GitHub 子源附 `github: {owner,name,kind,branch,private}`） |
 | POST | `/feeds/discover` | `{ url, proxy_mode?, proxy_id? }` → `{ candidates: [{url,title}] }`；本身是 feed 则返回自身，HTML 页面则解析 `<link rel=alternate>` |
 | POST | `/feeds` | `{ url, folder_id?, proxy_mode, proxy_id?, title? }`；同步抓取一次，失败则不保留并返回 422 `fetch_failed`；重复 URL → 409 |
 | GET | `/feeds/{id}` | |
@@ -501,9 +503,9 @@ Cache-Control: no-store                        (/api/v1/*)
 | PATCH | `/entries/{id}` | `{ read?, starred? }` → 204 |
 | POST | `/entries/mark-read` | `{ ids: [] }`（≤ 1000）或 `{ scope: {view,feed_id?,folder_id?}, before?: cursor }`；`before` 含该位置及更旧的条目，客户端传列表的 `newest_cursor`，之后到达的新条目保持未读 |
 | GET | `/github/token` | `{ configured, last4, login, state, rate }` |
-| PUT | `/github/token` | `{ token }` → 校验并保存 |
-| DELETE | `/github/token` | |
-| POST | `/github/repos` | `{ repo, sources: [{kind, branch?}], folder_id?, proxy_mode, proxy_id? }` |
+| PUT | `/github/token` | `{ token }` → `GET /user` 校验并保存；被拒 → 422 `invalid_token`，GitHub 不可达 → 502 `github_unreachable` |
+| DELETE | `/github/token` | 204 |
+| POST | `/github/repos` | `{ repo, sources: [{kind, branch?}], folder_id?, proxy_mode, proxy_id? }` → 201 子源 Feed 数组；`repo` 为 `owner/repo` 或 github.com URL；重复 → 409 |
 | GET/POST | `/proxies` | `{ name, scheme, host, port, username?, password? }`；密码只写不读（响应仅含 `has_password`） |
 | PATCH/DELETE | `/proxies/{id}` | 删除被 feed 引用或为默认代理 → 409 `in_use` |
 | POST | `/proxies/{id}/test` | 经代理 GET `https://github.com/robots.txt`，返回 `{ ok, status, elapsed_ms, error }` |

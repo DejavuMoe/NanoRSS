@@ -254,6 +254,16 @@ label.check {
   font-size: 0.85rem;
 }
 
+.tag {
+  margin-left: 0.4rem;
+  padding: 0 0.35rem;
+  border-radius: 4px;
+  background: var(--hover);
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 400;
+}
+
 .error-text {
   color: #dc2626;
 }

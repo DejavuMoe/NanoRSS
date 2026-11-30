@@ -14,7 +14,7 @@ pub const MAX_ENTRIES: usize = 1000;
 /// Larger bodies are not stored as HTML; only the text summary is kept.
 pub const MAX_CONTENT_BYTES: usize = 1 << 20;
 pub const SUMMARY_CHARS: usize = 500;
-const TITLE_CHARS: usize = 300;
+pub const TITLE_CHARS: usize = 300;
 
 /// Returned by our feed-rs id generator so we can tell real ids from
 /// synthesised ones (the NUL byte cannot occur in XML text).
@@ -131,15 +131,7 @@ fn entry(e: &model::Entry, feed_url: &Url) -> NewEntry {
         format!("hash:{}", hex(&sha256(&[title.as_bytes(), published_at.unwrap_or(0).to_string().as_bytes()])))
     };
 
-    let content_hash = sha256(&[
-        title.as_bytes(),
-        url.as_deref().unwrap_or_default().as_bytes(),
-        content_html.as_deref().unwrap_or_default().as_bytes(),
-        summary_text.as_deref().unwrap_or_default().as_bytes(),
-        enclosures.as_deref().unwrap_or_default().as_bytes(),
-    ]);
-
-    NewEntry {
+    let mut e = NewEntry {
         dedupe_key,
         url,
         title,
@@ -147,10 +139,23 @@ fn entry(e: &model::Entry, feed_url: &Url) -> NewEntry {
         content_html,
         summary_text,
         enclosures,
-        content_hash,
+        content_hash: [0; 32],
         published_at,
         updated_at,
-    }
+    };
+    e.content_hash = content_hash(&e);
+    e
+}
+
+/// Hash over the fields whose change makes an entry "updated".
+pub fn content_hash(e: &NewEntry) -> [u8; 32] {
+    sha256(&[
+        e.title.as_bytes(),
+        e.url.as_deref().unwrap_or_default().as_bytes(),
+        e.content_html.as_deref().unwrap_or_default().as_bytes(),
+        e.summary_text.as_deref().unwrap_or_default().as_bytes(),
+        e.enclosures.as_deref().unwrap_or_default().as_bytes(),
+    ])
 }
 
 /// Preferred human-facing link (`alternate` or no rel), resolved against
@@ -180,7 +185,7 @@ fn text_of(t: &model::Text, max: usize) -> String {
 }
 
 /// Collapse whitespace and cut to `max` chars with an ellipsis.
-fn truncate(text: &str, max: usize) -> String {
+pub fn truncate(text: &str, max: usize) -> String {
     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if collapsed.chars().count() > max {
         let mut s: String = collapsed.chars().take(max.saturating_sub(1)).collect();

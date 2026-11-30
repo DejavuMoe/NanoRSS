@@ -8,6 +8,7 @@
 pub mod entries;
 pub mod feeds;
 pub mod folders;
+pub mod github;
 pub mod maintenance;
 mod migrate;
 pub mod proxies;
