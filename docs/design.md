@@ -205,6 +205,8 @@ CREATE TABLE feeds (
   last_success_at  INTEGER,
   etag             TEXT,
   last_modified    TEXT,
+  redirect_to      TEXT,                      -- 永久重定向目标（待确认）
+  redirect_count   INTEGER NOT NULL DEFAULT 0,-- 连续指向 redirect_to 的次数
   ttl_floor        INTEGER,                   -- 来自 RSS ttl / Cache-Control，秒
   skip_hours       INTEGER NOT NULL DEFAULT 0,-- 位图 bit0..23
   skip_days        INTEGER NOT NULL DEFAULT 0,-- 位图 bit0..6（周日=0）
@@ -329,7 +331,7 @@ CREATE TABLE collection_folders (
 ### 5.1 调度器
 - 单个 tokio 任务，每 30 s（或被“立即刷新”唤醒）查询 `feeds_due`：`enabled=1 AND next_fetch_at <= now ORDER BY next_fetch_at LIMIT 64`。
 - 已在途的 feed 记于内存 `HashSet` 防重复派发。
-- 并发：全局 `Semaphore(FETCH_CONCURRENCY)` + 每主机 `Semaphore(FETCH_PER_HOST)`（`DashMap<host, Arc<Semaphore>>`，空闲回收）。
+- 并发：全局 `Semaphore(FETCH_CONCURRENCY)` + 每主机 `Semaphore(FETCH_PER_HOST)`（`Mutex<HashMap<host, Arc<Semaphore>>>`，无人持有时回收）；同一订阅在途时不会重复派发。调度循环每 30 s 或任一抓取完成后取出最多 64 个到期订阅。
 - 手动刷新：单 feed 60 s 内最多一次；“全部刷新”只是把 `next_fetch_at` 置为 now。
 
 ### 5.2 下一次抓取时间
@@ -349,7 +351,7 @@ safehttp.get(url, proxy, {If-None-Match, If-Modified-Since})
   304 → 更新 last_fetched_at / next_fetch_at，结束
   200 → 读取 body（解压后 ≤ FETCH_MAX_BODY）
       → 编码：HTTP charset > XML 声明 > BOM > UTF-8（feed-rs 内部处理 + 预检）
-      → feed-rs 解析（拒绝 DOCTYPE；条目上限 1000）
+      → feed-rs 解析（拒绝带内部子集 `[` 或 `<!ENTITY` 的 DOCTYPE，放行 RSS 0.91 的纯 `PUBLIC` DOCTYPE；条目上限 1000）
       → 每条：规范化 → 相对链接以 entry/feed base 解析 → ammonia 清洗 → 纯文本摘要
       → Writer 事务：upsert entries、更新 feed 元数据与 ETag/Last-Modified
   永久重定向(301/308) → 连续 3 次一致后更新 feeds.url
@@ -642,7 +644,7 @@ v0.1 单 crate；超过约 15k 行再拆 workspace。
 | 项 | 处理 |
 |---|---|
 | reqwest `socks5` 是否走自定义 resolver | ✅ M1 已验证：会走（见 §5.4），升级 reqwest 时由测试兜底 |
-| feed-rs 对 DOCTYPE/实体的处理 | M2 用语料验证；必要时解析前预扫描拒绝 `<!DOCTYPE` |
+| feed-rs 对 DOCTYPE/实体的处理 | **已处理（M2）**：解析前预扫描前 64 KiB，拒绝内部子集与 `<!ENTITY`（防实体膨胀/XXE）；纯 `PUBLIC` DOCTYPE 放行以兼容 RSS 0.91 |
 | musl 下默认分配器性能 | 采用 `mimalloc`（仅 musl 目标），M8 对比内存预算 |
 | zig 0.17 与 cargo-zigbuild 0.24 兼容性 | M0 验证，不兼容则回退 zig 版本 |
 | 镜像 12 MB 预算 | M0 起每个里程碑测量 |

@@ -33,6 +33,9 @@ pub struct FetchConfig {
     pub allow_cidrs: Vec<safehttp::Cidr>,
     /// Ports allowed in addition to 80 and 443.
     pub extra_ports: Vec<u16>,
+    /// Feeds fetched at the same time, overall and per host.
+    pub concurrency: usize,
+    pub per_host: usize,
 }
 
 impl FetchConfig {
@@ -93,7 +96,17 @@ impl Config {
             .map(|p| p.parse::<u16>().ok().filter(|p| *p != 0).with_context(|| format!("invalid port `{p}`")))
             .collect::<anyhow::Result<_>>()
             .context("NANORSS_FETCH_ALLOW_PORTS")?;
-        let fetch = FetchConfig { timeout, max_body, allow_cidrs, extra_ports };
+        let count = |name: &str, default: usize, max: usize| -> anyhow::Result<usize> {
+            let Some(v) = var(name) else { return Ok(default) };
+            v.trim()
+                .parse::<usize>()
+                .ok()
+                .filter(|n| (1..=max).contains(n))
+                .with_context(|| format!("NANORSS_{name} must be a number between 1 and {max}, got `{v}`"))
+        };
+        let concurrency = count("FETCH_CONCURRENCY", 8, 64)?;
+        let per_host = count("FETCH_PER_HOST", 2, 16)?;
+        let fetch = FetchConfig { timeout, max_body, allow_cidrs, extra_ports, concurrency, per_host };
 
         Ok(Self { listen, data_dir, base_url, log, log_format, fetch })
     }
@@ -199,6 +212,8 @@ mod tests {
         assert!(cfg(&[("NANORSS_FETCH_ALLOW_CIDRS", "10.0.0.0/40")]).is_err());
         assert!(cfg(&[("NANORSS_FETCH_ALLOW_PORTS", "0")]).is_err());
         assert!(cfg(&[("NANORSS_FETCH_ALLOW_PORTS", "70000")]).is_err());
+        assert!(cfg(&[("NANORSS_FETCH_CONCURRENCY", "0")]).is_err());
+        assert!(cfg(&[("NANORSS_FETCH_PER_HOST", "lots")]).is_err());
     }
 
     #[test]
@@ -208,18 +223,22 @@ mod tests {
         assert_eq!(c.fetch.max_body, 15 << 20);
         assert_eq!(c.fetch.policy().allow_ports, vec![80, 443]);
         assert!(c.fetch.policy().allow_cidrs.is_empty());
+        assert_eq!((c.fetch.concurrency, c.fetch.per_host), (8, 2));
 
         let c = cfg(&[
             ("NANORSS_FETCH_TIMEOUT", "1500ms"),
             ("NANORSS_FETCH_MAX_BODY", "512KiB"),
             ("NANORSS_FETCH_ALLOW_CIDRS", " 192.168.1.0/24, fd00::/8 "),
             ("NANORSS_FETCH_ALLOW_PORTS", "8080,443"),
+            ("NANORSS_FETCH_CONCURRENCY", "16"),
+            ("NANORSS_FETCH_PER_HOST", "1"),
         ])
         .unwrap();
         assert_eq!(c.fetch.timeout, Duration::from_millis(1500));
         assert_eq!(c.fetch.max_body, 512 << 10);
         assert_eq!(c.fetch.allow_cidrs.len(), 2);
         assert_eq!(c.fetch.policy().allow_ports, vec![80, 443, 8080]);
+        assert_eq!((c.fetch.concurrency, c.fetch.per_host), (16, 1));
         assert_eq!(parse_duration("2m").unwrap(), Duration::from_secs(120));
         assert_eq!(parse_size("15MB").unwrap(), 15 << 20);
     }

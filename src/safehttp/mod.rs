@@ -12,7 +12,7 @@
 //! * Redirects are followed manually (at most [`MAX_REDIRECTS`]); request
 //!   headers are dropped once a hop leaves the original origin. The
 //!   decompressed body is capped while streaming.
-#![cfg_attr(not(test), allow(dead_code, reason = "the fetcher (M2) is the first caller"))]
+#![cfg_attr(not(test), allow(dead_code, reason = "parts are first used by the management API (M4)"))]
 
 mod addr;
 mod resolver;
@@ -201,6 +201,12 @@ impl SafeHttp {
         let policy = Arc::new(policy);
         let direct = build_client(&policy, &opts, &lookup, None)?;
         Ok(Self { policy, opts, lookup, direct, proxied: Mutex::default() })
+    }
+
+    /// Client with static DNS (`("host", "ip[,ip...]")`) for tests.
+    #[cfg(test)]
+    pub fn for_tests(policy: Policy, opts: Options, hosts: &[(&str, &str)]) -> Self {
+        Self::with_lookup(policy, opts, Lookup::from_pairs(hosts)).unwrap()
     }
 
     /// Drop the cached client of a deleted proxy.
