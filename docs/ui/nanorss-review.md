@@ -137,12 +137,12 @@ python .agents/skills/prototype-first-ui/scripts/pfui.py serve designs/nanorss -
 
 ### 按平台原语重做的部分
 
-- **对话框**：添加订阅、快捷键、命令面板改为原生 `<dialog>` + `showModal()`。焦点约束、背景不可交互、Esc 都由浏览器处理；`dialog:modal` 和 `::backdrop` 设 `overscroll-behavior: contain`，背后页面不再跟着滚。点击遮罩关闭只用于没有输入的对话框；添加订阅里已经输入内容时点遮罩不会关闭，避免误丢。
+- **对话框**：添加订阅、快捷键、命令面板改为原生 `<dialog>` + `showModal()`。焦点约束、背景不可交互、Esc 都由浏览器处理；`dialog:modal` 和 `::backdrop` 设 `overscroll-behavior: contain`（`::backdrop` 同时 `overflow: hidden` 才成为滚动容器），背后页面不再跟着滚。点击遮罩关闭用声明式的 `closedby="any"`；添加订阅里已经输入内容时切换为 `closedby="closerequest"`（只能 Esc 或按钮关闭），避免误丢。Safari 不支持 `closedby`，由脚本补上同样的规则。连续按 Esc 时浏览器可能不允许拦截 `cancel`，此时对话框原生关闭，状态随之同步，不会再被重新打开。
 - **浮层**：确认浮层、下拉列表、提示气泡用 `popover="manual"` 放到顶层，不会被模糊背景或对话框裁切；确认浮层的 DOM 紧跟在触发按钮之后，读屏顺序正确。
 - **单选**：主题、公开页「每篇文章显示」、代理协议改为原生单选组（视觉仍是分段控件），方向键和读屏行为由浏览器提供。
 - **工具栏**：文章工具栏 `role="toolbar"`，只占一个 Tab 位，←→/Home/End 在按钮间移动（RTL 下方向相反）。「专注阅读」的名称固定，状态用 `aria-pressed`。
 - **抽屉**：窄屏侧栏打开时是模态（`role="dialog"`，列表和正文 `inert`），焦点移入；关闭后回到菜单按钮。
-- **通知**：通知区放在顶层，可手动关闭；鼠标悬停或聚焦时暂停计时；内容通过读屏播报。
+- **通知**：通知区放在顶层，可手动关闭；鼠标悬停或聚焦时暂停计时；内容用 `document.ariaNotify()` 播报，不支持时回退到页面的礼貌型实时区域。
 - **复制按钮**：复制成功后图标短暂变为对勾；复制失败给出提示，不再静默。
 
 ### 表单
@@ -298,7 +298,7 @@ python .agents/skills/prototype-first-ui/scripts/pfui.py serve designs/nanorss -
 - `content_audit.py check`：通过，752 条已分类字符串（35 个状态在 1440×900 下从渲染后的 DOM 采集）。
 - **功能脚本**（ego-browser，真实点击和键盘）全部通过：
   - 添加订阅：模态 `<dialog>`、POST 表单；空提交显示字段错误并聚焦；输入后错误消失；查找失败显示字段错误、焦点留在输入框并播报；重绘后对话框不关闭、输入保留；已输入时点遮罩不关闭；Esc 关闭、焦点回到 `+`。
-  - 快捷键对话框点遮罩关闭；命令面板为模态。
+  - 快捷键对话框、命令面板点遮罩关闭（原生 `closedby`）；添加订阅为空时点遮罩关闭，输入后 `closedby` 变为 `closerequest`，点遮罩不关闭、Esc 关闭；连按两次 Esc 后状态与对话框一致，可再次打开；`::backdrop` 计算样式为 `overflow: hidden` + `overscroll-behavior: contain`。
   - 文章工具栏只有一个 Tab 位，方向键/End 移动；「专注阅读」名称固定、`aria-pressed` 切换。
   - 提示气泡在顶层、鼠标可移入、Esc 关闭；确认浮层紧跟触发按钮、在顶层、位于按钮下方 6px 右对齐；下拉列表在顶层、有标签、Tab 确认选择并标记未保存。
   - 主题单选切换；数字框离开后校验；保存条拦下无效保存并聚焦字段，放弃修改清除错误。

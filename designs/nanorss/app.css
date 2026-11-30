@@ -625,7 +625,8 @@ dialog.dialog, dialog.palette {
 dialog.dialog:not([open]), dialog.palette:not([open]) { display: none; }
 dialog:modal { overscroll-behavior: contain; }
 dialog::backdrop {
-  background: var(--scrim); overscroll-behavior: contain;
+  /* a scroll container, so overscroll-behavior applies and the page behind never scrolls */
+  background: var(--scrim); overflow: hidden; overscroll-behavior: contain;
   animation: fade var(--t-med, 200ms) cubic-bezier(0.2, 0, 0, 1);
 }
 @keyframes fade { from { opacity: 0; } }

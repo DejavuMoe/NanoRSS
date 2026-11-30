@@ -575,7 +575,8 @@
   function sheet(id, title, body, foot, cls, form) {
     var inner = '<div class="dialog__head"><h1 id="' + id + '">' + title + '</h1>' + closeBtn() + '</div>' +
       '<div class="dialog__body">' + body + '</div><div class="dialog__foot">' + foot + '</div>';
-    return '<dialog class="dialog' + (cls ? ' ' + cls : '') + '" id="dlg" aria-labelledby="' + id + '">' +
+    // closedby="any" adds click-outside dismissal; a dialog holding typed input keeps Esc only
+    return '<dialog class="dialog' + (cls ? ' ' + cls : '') + '" id="dlg" closedby="' + (dismissable() ? 'any' : 'closerequest') + '" aria-labelledby="' + id + '">' +
       (form ? '<form method="post" novalidate class="dialog__form" method="post" novalidate data-act-submit="' + form + '">' + inner + '</form>' : inner) + '</dialog>';
   }
   // Busy buttons keep their label (a spinner is drawn over it), so the footer never changes width. Never disabled to block validation.
@@ -673,7 +674,7 @@
         (c.meta ? '<span class="palette__meta">' + esc(c.meta) + '</span>' : '') + (c.keys ? '<span class="palette__keys">' + keys(c.keys) + '</span>' : '') + '</div>';
     });
     if (last) html += '</div>';
-    return '<dialog class="palette" id="dlg" aria-label="搜索或跳转">' +
+    return '<dialog class="palette" id="dlg" closedby="any" aria-label="搜索或跳转">' +
       '<div class="palette__search">' + icon('search') + '<input id="cmd-input" class="palette__input" type="text" role="combobox" aria-expanded="true" aria-controls="cmd-list" aria-autocomplete="list"' +
       (items.length ? ' aria-activedescendant="cmd-opt-' + ui.cmd.active + '"' : '') + ' placeholder="搜索订阅、文件夹或命令" autocomplete="off" spellcheck="false" value="' + esc(ui.cmd.q) + '" data-act-input="cmd"><kbd>Esc</kbd></div>' +
       '<div class="palette__list" id="cmd-list" role="listbox" aria-label="结果">' + (html || '<p class="palette__empty">没有匹配的订阅或命令</p>') + '</div>' +
@@ -1195,7 +1196,10 @@
   function announce(text, delay) {
     var a = doc.getElementById('announcer');
     a.textContent = '';
-    win.setTimeout(function () { a.textContent = text; }, delay || 30);
+    // ariaNotify() announces without a live region; the polite live region is the fallback.
+    win.setTimeout(function () {
+      if (typeof doc.ariaNotify === 'function') { a.dataset.last = text; doc.ariaNotify(text); } else a.textContent = text;
+    }, delay || 30);
   }
 
   /*
@@ -1236,21 +1240,32 @@
     if (d && !d.open) { try { d.showModal(); } catch (e) { d.setAttribute('open', ''); } }
   }
   function dismissable() { return ui.dialog !== 'add' || (!ui.add.value.trim() && ui.add.step === 'input'); }
+  // Fallback light dismiss where <dialog closedby> is unsupported (Safari).
+  var CLOSEDBY = typeof HTMLDialogElement !== 'undefined' && 'closedBy' in HTMLDialogElement.prototype;
   var downOnBackdrop = false;
-  doc.addEventListener('pointerdown', function (ev) { downOnBackdrop = isBackdrop(ev); }, true);
+  doc.addEventListener('pointerdown', function (ev) { downOnBackdrop = !CLOSEDBY && isBackdrop(ev); }, true);
   function isBackdrop(ev) {
     var d = ev.target;
     if (!d || d.id !== 'dlg' || d.tagName !== 'DIALOG') return false;
     var r = d.getBoundingClientRect();
     return ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom;
   }
-  // Esc and the Android back gesture arrive as a cancel event; the state, not the platform, closes the dialog.
+  // Esc, the Android back gesture and closedby light dismiss arrive as a cancel event; the state, not the
+  // platform, closes the dialog. A repeated Esc without user activation is not cancelable: the dialog closes
+  // natively, so drop every layer from the state too.
   doc.addEventListener('cancel', function (ev) {
     if (ev.target.id !== 'dlg') return;
+    if (!ev.cancelable) { ui.dd.open = null; ui.dd.active = -1; ui.confirmKey = null; ui.dialog = null; render(); return; }
     ev.preventDefault();
     if (ui.dd.open) { ddClose(true); return; }
     if (ui.confirmKey) { ACT.ask({ dataset: { key: '' } }); return; }
     ui.dialog = null; render();
+  }, true);
+
+  // Any other native close (a still-connected dialog that the state thinks is open) syncs the state.
+  doc.addEventListener('close', function (ev) {
+    var d = ev.target;
+    if (d.id === 'dlg' && d.tagName === 'DIALOG' && d.isConnected && ui.dialog) { ui.dialog = null; render(); }
   }, true);
 
   /* drawer (narrow screens): modal while open */
