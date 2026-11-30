@@ -365,9 +365,7 @@ pub async fn discover(
     let s = &state.inner;
     let url = feed_url(&body.url, s.fetcher.http()).map_err(|m| ApiError::invalid("invalid_url", m))?;
     let (mode, proxy_id) = (body.proxy_mode, body.proxy_id);
-    if let Err(e) = s.store.read(move |c| check_proxy(c, mode, proxy_id)).await? {
-        return Err(e);
-    }
+    s.store.read(move |c| check_proxy(c, mode, proxy_id)).await??;
     let mut req = safehttp::Request::get(url.clone());
     req.headers.insert(header::ACCEPT, HeaderValue::from_static(ACCEPT_ANY_FEED));
     let fetched = s.fetcher.get_via(req, mode, proxy_id).await?.map_err(|e| ApiError::invalid("fetch_failed", e))?;
