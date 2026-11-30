@@ -44,10 +44,15 @@ impl ProxyMode {
 }
 
 pub fn insert(conn: &Connection, feed: &NewFeed, now: i64) -> anyhow::Result<i64> {
+    insert_kind(conn, "feed", feed, now)
+}
+
+/// Insert a feed of `kind` (`feed` or `github`).
+pub fn insert_kind(conn: &Connection, kind: &str, feed: &NewFeed, now: i64) -> anyhow::Result<i64> {
     conn.execute(
         "INSERT INTO feeds (kind, url, title, folder_id, proxy_mode, proxy_id, next_fetch_at, created_at, updated_at)
-         VALUES ('feed', ?1, ?2, ?3, ?4, ?5, ?6, ?6, ?6)",
-        params![feed.url, feed.title, feed.folder_id, feed.proxy_mode.as_str(), feed.proxy_id, now],
+         VALUES (?7, ?1, ?2, ?3, ?4, ?5, ?6, ?6, ?6)",
+        params![feed.url, feed.title, feed.folder_id, feed.proxy_mode.as_str(), feed.proxy_id, now, kind],
     )?;
     Ok(conn.last_insert_rowid())
 }
@@ -78,11 +83,25 @@ pub struct FeedInfo {
     /// Pending permanent-redirect target (not yet confirmed).
     pub redirect_to: Option<String>,
     pub created_at: i64,
+    /// Repository and sub-source for `kind = "github"`.
+    pub github: Option<GithubRef>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GithubRef {
+    pub owner: String,
+    pub name: String,
+    pub kind: String,
+    pub branch: Option<String>,
+    pub private: bool,
 }
 
 const INFO_SELECT: &str = "SELECT id, kind, url, site_url, COALESCE(user_title, title), title, user_title, description,
         folder_id, proxy_mode, proxy_id, enabled, interval_override, next_fetch_at, last_fetched_at,
-        last_success_at, error_count, last_error, paused_reason, redirect_to, created_at
+        last_success_at, error_count, last_error, paused_reason, redirect_to, created_at,
+        (SELECT json_object('owner', r.owner, 'name', r.name, 'kind', s.kind, 'branch', s.branch,
+                            'private', json(CASE r.is_private WHEN 0 THEN 'false' ELSE 'true' END))
+         FROM github_sources s JOIN github_repos r ON r.id = s.repo_id WHERE s.feed_id = feeds.id)
      FROM feeds";
 
 fn info(r: &rusqlite::Row<'_>) -> rusqlite::Result<FeedInfo> {
@@ -108,6 +127,7 @@ fn info(r: &rusqlite::Row<'_>) -> rusqlite::Result<FeedInfo> {
         paused_reason: r.get(18)?,
         redirect_to: r.get(19)?,
         created_at: r.get(20)?,
+        github: r.get::<_, Option<String>>(21)?.and_then(|j| serde_json::from_str(&j).ok()),
     })
 }
 
@@ -203,6 +223,7 @@ pub fn is_due(conn: &Connection, id: i64, now: i64) -> anyhow::Result<bool> {
 #[derive(Debug, Clone)]
 pub struct FetchState {
     pub id: i64,
+    pub kind: String,
     pub url: String,
     pub etag: Option<String>,
     pub last_modified: Option<String>,
@@ -223,7 +244,8 @@ pub fn fetch_state(conn: &Connection, id: i64) -> anyhow::Result<Option<FetchSta
     let row = conn
         .query_row(
             "SELECT id, url, etag, last_modified, proxy_mode, proxy_id, interval_override, ttl_floor,
-                    skip_hours, skip_days, error_count, last_success_at, created_at, redirect_to, redirect_count
+                    skip_hours, skip_days, error_count, last_success_at, created_at, redirect_to, redirect_count,
+                    kind
              FROM feeds WHERE id = ?1 AND enabled = 1",
             [id],
             |r| {
@@ -243,6 +265,7 @@ pub fn fetch_state(conn: &Connection, id: i64) -> anyhow::Result<Option<FetchSta
                     created_at: r.get(12)?,
                     redirect_to: r.get(13)?,
                     redirect_count: r.get(14)?,
+                    kind: r.get(15)?,
                 })
             },
         )

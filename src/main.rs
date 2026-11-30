@@ -3,6 +3,7 @@ mod cli;
 mod config;
 mod feed;
 mod fetch;
+mod github;
 mod opml;
 mod safehttp;
 mod secret;
@@ -78,9 +79,11 @@ fn serve() -> anyhow::Result<()> {
         let fetcher =
             fetch::Fetcher::new(store.clone(), http, keyring, config.fetch.concurrency, config.fetch.per_host);
         fetcher.spawn();
+        let github = github::GitHub::new(store.clone(), fetcher.clone(), github::Endpoints::default());
+        github.spawn();
 
         let hasher = auth::Hasher::for_this_machine();
-        let state = web::AppState::new(config.clone(), store, fetcher, hasher, kek_source, setup_token);
+        let state = web::AppState::new(config.clone(), store, fetcher, github, hasher, kek_source, setup_token);
         let listener = tokio::net::TcpListener::bind(config.listen).await?;
         tracing::info!(listen = %config.listen, base_url = %config.base_url, "listening");
 
