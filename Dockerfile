@@ -6,13 +6,13 @@
 # the target platform; no QEMU emulation is needed.
 #
 # Runtime: distroless static (Debian 13), nonroot, no shell.
-# TODO(M8): pin both base images by digest before the first release.
+# Both base images are pinned by digest; Dependabot proposes updates.
 #
 # BINARY_SOURCE=prebuilt skips compilation and packages binaries that CI
 # already built (dist/<arch>/nanorss plus an empty dist/<arch>/data/).
 
-ARG MISE_IMAGE=jdxcode/mise:2026.11.15-debian
-ARG RUNTIME_IMAGE=gcr.io/distroless/static-debian13:nonroot
+ARG MISE_IMAGE=jdxcode/mise:2026.11.15-debian@sha256:4b05b10dd18507d895a0e8eb6db1a0bd160809dbb288b04914ce1b22dbdd40a9
+ARG RUNTIME_IMAGE=gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 ARG BINARY_SOURCE=build
 
 FROM --platform=$BUILDPLATFORM ${MISE_IMAGE} AS build
