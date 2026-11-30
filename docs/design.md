@@ -713,6 +713,7 @@ v0.1 单 crate；超过约 15k 行再拆 workspace。
 | 容器非 root、只读 rootfs、`cap_drop: ALL`、`no-new-privileges`、默认 seccomp | ✅ | `compose.yaml`；CI `image` 任务加固冒烟测试 |
 | `/tmp` tmpfs、资源限制、日志轮转、无 shell 健康检查 | ✅ | `compose.yaml`（json-file 10m×3）；`HEALTHCHECK ["/nanorss","healthcheck"]` |
 | SBOM + provenance；镜像签名；compose digest 固定 | 🟡 | 发布镜像附 SBOM 与 provenance（buildx attestations）；cosign 签名 ⏭ v0.3；README 建议生产环境按 digest 固定 |
-| 依赖漏洞扫描、锁文件、Actions 最小权限与 SHA 固定 | ✅ | cargo-deny（advisories）、`Cargo.lock`/`pnpm-lock.yaml`、全部 Action 按 SHA 固定，`permissions: contents: read` |
+| 依赖漏洞扫描、锁文件、Actions 最小权限与 SHA 固定 | ✅ | cargo-deny（advisories）、`pnpm audit`、Dependabot 告警与安全更新、`Cargo.lock`/`pnpm-lock.yaml`、全部 Action 按 SHA 固定，`permissions: contents: read` |
+| 代码扫描、密钥扫描、私密漏洞报告 | ✅ | `codeql.yml`（Rust、TypeScript、workflow；PR、`master` 推送、每周）；GitHub 密钥扫描与推送保护；`SECURITY.md` |
 | SSRF/XSS/认证/资源限制/公开页泄露测试 | ✅ | 各模块测试；规模预算另有 `scale` 任务（§1.3） |
 
