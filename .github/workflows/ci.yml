@@ -57,7 +57,7 @@ jobs:
             [ -e "$f" ] || continue
             n=$(gzip -9c "$f" | wc -c); total=$((total + n)); echo "$f: $n"
           done
-          echo "Frontend JS+CSS: **${total} B** gzip (budget 61440)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Frontend JS+CSS: **${total} B** gzip (budget 61440)" | tee -a "$GITHUB_STEP_SUMMARY"
           test "$total" -le 61440
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -154,7 +154,7 @@ jobs:
         run: |
           install -D -m 0755 target/${{ matrix.target }}/release/nanorss dist/nanorss
           file dist/nanorss
-          echo "nanorss-${{ matrix.arch }}: **$(stat -c %s dist/nanorss) B**" >> "$GITHUB_STEP_SUMMARY"
+          echo "nanorss-${{ matrix.arch }}: **$(stat -c %s dist/nanorss) B**" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nanorss-${{ matrix.arch }}
@@ -190,7 +190,7 @@ jobs:
           sleep 2
           rss=$(awk '/VmRSS/ {print $2}' "/proc/$pid/status")
           kill -TERM "$pid"; wait "$pid"
-          echo "Cold start **${ms} ms**, idle RSS **${rss} KiB**" >> "$GITHUB_STEP_SUMMARY"
+          echo "Cold start **${ms} ms**, idle RSS **${rss} KiB**" | tee -a "$GITHUB_STEP_SUMMARY"
           test "$ms" -le 300 && test "$rss" -le 25600
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build images and check size (gzip <= 12 MiB per arch)
@@ -199,7 +199,7 @@ jobs:
             docker buildx build --platform "linux/$a" --build-arg BINARY_SOURCE=prebuilt \
               --output "type=docker,dest=image-$a.tar" -t "nanorss:ci-$a" .
             gz=$(gzip -9c "image-$a.tar" | wc -c)
-            echo "Image $a: **${gz} B** gzip (budget 12582912)" >> "$GITHUB_STEP_SUMMARY"
+            echo "Image $a: **${gz} B** gzip (budget 12582912)" | tee -a "$GITHUB_STEP_SUMMARY"
             test "$gz" -le 12582912
           done
           docker load -i image-amd64.tar

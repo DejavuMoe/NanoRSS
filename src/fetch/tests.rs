@@ -1,0 +1,347 @@
+//! Fetch pipeline against an in-process HTTP server and a real database.
+
+use super::*;
+use crate::safehttp::{Options, Policy};
+use crate::store::feeds::NewFeed;
+use crate::store::settings;
+use crate::testutil::{header, http_server, path, resp};
+use rusqlite::OptionalExtension;
+
+const DAY_SECS: i64 = 86_400;
+
+fn rss(items: &[(&str, &str)]) -> String {
+    let items: String = items
+        .iter()
+        .map(|(guid, body)| {
+            format!("<item><title>{guid}</title><guid>{guid}</guid><description>{body}</description></item>")
+        })
+        .collect();
+    format!(
+        r#"<rss version="2.0"><channel><title>Test feed</title><link>https://site.test/</link>{items}</channel></rss>"#
+    )
+}
+
+/// Mutable server behaviour shared with the test.
+#[derive(Default)]
+struct Server {
+    /// path -> full response
+    routes: Mutex<HashMap<String, Vec<u8>>>,
+    /// Request heads seen, in order.
+    seen: Mutex<Vec<String>>,
+}
+
+impl Server {
+    fn set(&self, path: &str, response: Vec<u8>) {
+        lock(&self.routes).insert(path.to_owned(), response);
+    }
+
+    fn last_head(&self) -> String {
+        lock(&self.seen).last().cloned().unwrap_or_default()
+    }
+
+    fn hits(&self) -> usize {
+        lock(&self.seen).len()
+    }
+}
+
+struct Env {
+    _dir: tempfile::TempDir,
+    store: Store,
+    fetcher: Arc<Fetcher>,
+    server: Arc<Server>,
+    base: String,
+}
+
+impl Env {
+    async fn new() -> Self {
+        let server = Arc::new(Server::default());
+        let s = server.clone();
+        let addr = http_server(move |head| {
+            lock(&s.seen).push(head.to_owned());
+            let p = path(head);
+            // RFC 9110: a matching If-None-Match yields 304.
+            if p == "/etag" && header(head, "if-none-match") == Some("\"v1\"") {
+                return Some(resp("304 Not Modified", "ETag: \"v1\"\r\n", b""));
+            }
+            Some(lock(&s.routes).get(p).cloned().unwrap_or_else(|| resp("404 Not Found", "", b"")))
+        })
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let policy = Policy { allow_cidrs: vec!["127.0.0.0/8".parse().unwrap()], allow_ports: vec![addr.port()] };
+        let opts = Options {
+            connect_timeout: Duration::from_secs(2),
+            timeout: Duration::from_secs(3),
+            max_body: 64 * 1024,
+            ..Default::default()
+        };
+        let http = Arc::new(SafeHttp::for_tests(policy, opts, &[("feeds.test", "127.0.0.1")]));
+        let fetcher = Fetcher::new(store.clone(), http, 4, 2);
+        Self { _dir: dir, store, fetcher, server, base: format!("http://feeds.test:{}", addr.port()) }
+    }
+
+    async fn add_feed(&self, path: &str) -> i64 {
+        let feed = NewFeed {
+            url: format!("{}{path}", self.base),
+            title: path.to_owned(),
+            folder_id: None,
+            proxy_mode: ProxyMode::Inherit,
+            proxy_id: None,
+        };
+        self.store.write(move |tx| feeds::insert(tx, &feed, store::now())).await.unwrap()
+    }
+
+    async fn sql(&self, sql: &'static str, id: i64) {
+        self.store.write(move |tx| Ok(tx.execute(sql, [id])?)).await.unwrap();
+    }
+
+    async fn feed_row<T: rusqlite::types::FromSql + Send + 'static>(&self, column: &'static str, id: i64) -> T {
+        self.store
+            .read(move |c| Ok(c.query_row(&format!("SELECT {column} FROM feeds WHERE id = ?1"), [id], |r| r.get(0))?))
+            .await
+            .unwrap()
+    }
+
+    async fn entries(&self, feed: i64) -> Vec<(String, Option<String>, Option<i64>)> {
+        self.store
+            .read(move |c| {
+                let mut st = c.prepare(
+                    "SELECT dedupe_key, summary_text, read_at FROM entries WHERE feed_id = ?1 ORDER BY dedupe_key",
+                )?;
+                let rows = st.query_map([feed], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+                Ok(rows.collect::<Result<_, _>>()?)
+            })
+            .await
+            .unwrap()
+    }
+}
+
+fn ok_feed(extra: &str, body: &str) -> Vec<u8> {
+    resp("200 OK", &format!("Content-Type: application/rss+xml\r\n{extra}"), body.as_bytes())
+}
+
+fn updated(o: Outcome) -> entries::UpsertStats {
+    match o {
+        Outcome::Updated(stats) => stats,
+        other => panic!("expected an update, got {other:?}"),
+    }
+}
+
+fn failed(o: Outcome) -> String {
+    match o {
+        Outcome::Failed(msg) => msg,
+        other => panic!("expected a failure, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn conditional_get_dedupe_and_content_updates() {
+    let env = Env::new().await;
+    env.server.set("/etag", ok_feed("ETag: \"v1\"\r\n", &rss(&[("a", "first"), ("b", "second")])));
+    let id = env.add_feed("/etag").await;
+
+    let stats = updated(env.fetcher.fetch_one(id).await.unwrap());
+    assert_eq!((stats.inserted, stats.updated), (2, 0));
+    assert_eq!(env.feed_row::<String>("title", id).await, "Test feed");
+    assert_eq!(env.feed_row::<Option<String>>("etag", id).await.as_deref(), Some("\"v1\""));
+    assert!(env.server.last_head().to_ascii_lowercase().contains("accept: application/atom+xml"));
+
+    // Second fetch sends the validator and gets a 304.
+    assert_eq!(env.fetcher.fetch_one(id).await.unwrap(), Outcome::NotModified);
+    assert_eq!(header(&env.server.last_head(), "if-none-match"), Some("\"v1\""));
+    assert_eq!(env.feed_row::<Option<String>>("etag", id).await.as_deref(), Some("\"v1\""), "304 keeps validators");
+
+    // The feed changes: entry `a` is edited, `c` is new. Read state survives.
+    env.sql("UPDATE entries SET read_at = 1 WHERE feed_id = ?1 AND dedupe_key = 'id:a'", id).await;
+    env.server.set("/etag", ok_feed("ETag: \"v2\"\r\n", &rss(&[("a", "edited"), ("b", "second"), ("c", "third")])));
+    // Drop our validator so the server answers 200 with the new document.
+    env.sql("UPDATE feeds SET etag = NULL WHERE id = ?1", id).await;
+    let stats = updated(env.fetcher.fetch_one(id).await.unwrap());
+    assert_eq!((stats.inserted, stats.updated, stats.unchanged), (1, 1, 1));
+    let rows = env.entries(id).await;
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0], ("id:a".into(), Some("edited".into()), Some(1)));
+    assert_eq!(env.feed_row::<i64>("error_count", id).await, 0);
+    assert!(env.feed_row::<i64>("next_fetch_at", id).await > store::now());
+}
+
+#[tokio::test]
+async fn tombstoned_and_too_old_entries_stay_dead() {
+    let env = Env::new().await;
+    let old = r#"<rss version="2.0"><channel><title>T</title>
+        <item><guid>gone</guid><title>gone</title></item>
+        <item><guid>ancient</guid><title>ancient</title><pubDate>Mon, 01 Jan 2001 00:00:00 GMT</pubDate></item>
+        <item><guid>fresh</guid><title>fresh</title></item></channel></rss>"#;
+    env.server.set("/feed", ok_feed("", old));
+    let id = env.add_feed("/feed").await;
+    env.store
+        .write(move |tx| {
+            tx.execute(
+                "INSERT INTO entry_tombstones (feed_id, dedupe_key, deleted_at) VALUES (?1, 'id:gone', 1)",
+                [id],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let stats = updated(env.fetcher.fetch_one(id).await.unwrap());
+    assert_eq!((stats.inserted, stats.skipped), (1, 2));
+    assert_eq!(env.entries(id).await[0].0, "id:fresh");
+}
+
+#[tokio::test]
+async fn retry_after_backoff_and_auto_pause() {
+    let env = Env::new().await;
+    env.server.set("/busy", resp("429 Too Many Requests", "Retry-After: 7200\r\n", b""));
+    let id = env.add_feed("/busy").await;
+
+    let msg = failed(env.fetcher.fetch_one(id).await.unwrap());
+    assert!(msg.contains("429"), "{msg}");
+    let next = env.feed_row::<i64>("next_fetch_at", id).await - store::now();
+    assert!((7190..=7200).contains(&next), "Retry-After honoured: {next}");
+    assert_eq!(env.feed_row::<i64>("error_count", id).await, 1);
+    assert_eq!(env.feed_row::<Option<String>>("last_error", id).await.as_deref(), Some(msg.as_str()));
+
+    // Failing for over a week and the 10th error in a row: pause.
+    env.server.set("/busy", resp("500 Internal Server Error", "", b""));
+    env.sql("UPDATE feeds SET error_count = 8, created_at = created_at - 8 * 86400 WHERE id = ?1", id).await;
+    failed(env.fetcher.fetch_one(id).await.unwrap());
+    assert_eq!(env.feed_row::<i64>("enabled", id).await, 1, "9 errors: not yet");
+    failed(env.fetcher.fetch_one(id).await.unwrap());
+    assert_eq!(env.feed_row::<i64>("enabled", id).await, 0);
+    assert!(env.feed_row::<Option<String>>("paused_reason", id).await.is_some());
+    assert_eq!(env.fetcher.fetch_one(id).await.unwrap(), Outcome::Skipped);
+
+    // A feed that was healthy recently is never paused, whatever the count.
+    let id2 = env.add_feed("/missing").await;
+    env.sql("UPDATE feeds SET error_count = 50, last_success_at = unixepoch() - 3600 WHERE id = ?1", id2).await;
+    failed(env.fetcher.fetch_one(id2).await.unwrap());
+    assert_eq!(env.feed_row::<i64>("enabled", id2).await, 1);
+    let next = env.feed_row::<i64>("next_fetch_at", id2).await - store::now();
+    assert!((6 * 3600 - 10..=6 * 3600).contains(&next), "backoff capped at 6h: {next}");
+}
+
+#[tokio::test]
+async fn bad_bodies_are_recorded_failures() {
+    let env = Env::new().await;
+    env.server.set("/big", ok_feed("", &"x".repeat(128 * 1024)));
+    env.server.set("/html", resp("200 OK", "Content-Type: text/html\r\n", b"<html><body>hi</body></html>"));
+    let bomb = r#"<?xml version="1.0"?><!DOCTYPE r [<!ENTITY a "aaaa">]><rss version="2.0"><channel><title>&a;</title></channel></rss>"#;
+    env.server.set("/dtd", ok_feed("", bomb));
+    for (path, needle) in [("/big", "larger than"), ("/html", "not a valid feed"), ("/dtd", "document type")] {
+        let id = env.add_feed(path).await;
+        let msg = failed(env.fetcher.fetch_one(id).await.unwrap());
+        assert!(msg.contains(needle), "{path}: {msg}");
+        assert_eq!(env.feed_row::<i64>("error_count", id).await, 1);
+        assert!(env.entries(id).await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn permanent_redirects_move_the_subscription_after_confirmation() {
+    let env = Env::new().await;
+    env.server.set("/new", ok_feed("", &rss(&[("a", "x")])));
+    env.server.set("/old", resp("301 Moved Permanently", "Location: /new\r\n", b""));
+    env.server.set("/temp", resp("302 Found", "Location: /new\r\n", b""));
+    let id = env.add_feed("/old").await;
+    let tid = env.add_feed("/temp").await;
+    let new_url = format!("{}/new", env.base);
+
+    for round in 1..feeds::REDIRECT_CONFIRMATIONS {
+        updated(env.fetcher.fetch_one(id).await.unwrap());
+        assert_eq!(env.feed_row::<String>("url", id).await, format!("{}/old", env.base), "round {round}");
+        assert_eq!(env.feed_row::<i64>("redirect_count", id).await, round);
+    }
+    updated(env.fetcher.fetch_one(id).await.unwrap());
+    assert_eq!(env.feed_row::<String>("url", id).await, new_url);
+    assert_eq!(env.feed_row::<Option<String>>("redirect_to", id).await, None);
+
+    // Temporary redirects never rewrite the URL.
+    for _ in 0..feeds::REDIRECT_CONFIRMATIONS + 1 {
+        updated(env.fetcher.fetch_one(tid).await.unwrap());
+    }
+    assert_eq!(env.feed_row::<String>("url", tid).await, format!("{}/temp", env.base));
+}
+
+#[tokio::test]
+async fn missing_default_proxy_fails_closed() {
+    let env = Env::new().await;
+    env.server.set("/feed", ok_feed("", &rss(&[("a", "x")])));
+    let id = env.add_feed("/feed").await;
+    env.store.write(|tx| settings::set(tx, "default_proxy_id", &99)).await.unwrap();
+
+    let msg = failed(env.fetcher.fetch_one(id).await.unwrap());
+    assert!(msg.contains("proxy 99"), "{msg}");
+    assert_eq!(env.server.hits(), 0, "no direct-connection fallback");
+
+    // Direct mode ignores the default proxy.
+    env.sql("UPDATE feeds SET proxy_mode = 'direct' WHERE id = ?1", id).await;
+    updated(env.fetcher.fetch_one(id).await.unwrap());
+}
+
+#[tokio::test]
+async fn scheduler_fetches_due_feeds() {
+    let env = Env::new().await;
+    for i in 0..5 {
+        env.server.set(&format!("/f{i}"), ok_feed("", &rss(&[("a", "x"), ("b", "y")])));
+        env.add_feed(&format!("/f{i}")).await;
+    }
+    env.fetcher.spawn();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let count: i64 = env
+            .store
+            .read(
+                |c| Ok(c.query_row("SELECT count(*) FROM feeds WHERE last_success_at IS NOT NULL", [], |r| r.get(0))?),
+            )
+            .await
+            .unwrap();
+        if count == 5 {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "only {count} feeds fetched");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Every feed was fetched exactly once and rescheduled into the future.
+    assert_eq!(env.server.hits(), 5);
+    let due: Vec<(i64, String)> = env.store.read(|c| feeds::due(c, store::now(), 100)).await.unwrap();
+    assert!(due.is_empty(), "{due:?}");
+}
+
+#[tokio::test]
+async fn maintenance_purges_with_tombstones() {
+    let env = Env::new().await;
+    env.server.set("/feed", ok_feed("", &rss(&[("a", "x"), ("b", "y"), ("c", "z")])));
+    let id = env.add_feed("/feed").await;
+    updated(env.fetcher.fetch_one(id).await.unwrap());
+    // a: read long ago -> purged; b: starred long ago -> kept; c: recent -> kept.
+    env.sql(
+        "UPDATE entries SET sort_at = sort_at - 100 * 86400, read_at = 1 WHERE feed_id = ?1 AND dedupe_key = 'id:a'",
+        id,
+    )
+    .await;
+    env.sql(
+        "UPDATE entries SET sort_at = sort_at - 999 * 86400, starred_at = 1 WHERE feed_id = ?1 AND dedupe_key = 'id:b'",
+        id,
+    )
+    .await;
+
+    let purged = env.fetcher.maintain(store::now()).await.unwrap();
+    assert_eq!(purged.entries, 1);
+    let keys: Vec<String> = env.entries(id).await.into_iter().map(|e| e.0).collect();
+    assert_eq!(keys, ["id:b", "id:c"]);
+
+    // The purged entry is still in the feed but must not come back.
+    env.sql("UPDATE feeds SET etag = NULL WHERE id = ?1", id).await;
+    let stats = updated(env.fetcher.fetch_one(id).await.unwrap());
+    assert_eq!((stats.inserted, stats.skipped), (0, 1));
+    let tomb: Option<i64> = env
+        .store
+        .read(move |c| {
+            Ok(c.query_row("SELECT deleted_at FROM entry_tombstones WHERE feed_id = ?1", [id], |r| r.get(0))
+                .optional()?)
+        })
+        .await
+        .unwrap();
+    assert!(tomb.is_some_and(|t| t > store::now() - DAY_SECS));
+}

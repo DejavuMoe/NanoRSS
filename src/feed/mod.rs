@@ -1,0 +1,254 @@
+//! Feed documents → normalised, sanitised entries (docs/design.md §4.3, §5.3).
+
+pub mod sanitize;
+
+use crate::store::entries::NewEntry;
+use crate::store::feeds::FeedMeta;
+use feed_rs::model;
+use ring::digest::{SHA256, digest};
+use std::fmt;
+use url::Url;
+
+pub const MAX_ENTRIES: usize = 1000;
+/// Larger bodies are not stored as HTML; only the text summary is kept.
+pub const MAX_CONTENT_BYTES: usize = 1 << 20;
+pub const SUMMARY_CHARS: usize = 500;
+const TITLE_CHARS: usize = 300;
+
+/// Returned by our feed-rs id generator so we can tell real ids from
+/// synthesised ones (the NUL byte cannot occur in XML text).
+const GENERATED_ID: &str = "\0nanorss-generated";
+
+/// Query parameters dropped when a link is used as a dedupe key.
+const TRACKING_PARAMS: &[&str] =
+    &["fbclid", "gclid", "dclid", "msclkid", "mc_cid", "mc_eid", "igshid", "yclid", "_hsenc", "_hsmi"];
+
+#[derive(Debug)]
+pub enum ParseError {
+    /// DOCTYPE with an internal subset / ENTITY declarations (entity expansion attacks).
+    Dtd,
+    Invalid(String),
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Dtd => f.write_str("document type declarations with entities are not accepted"),
+            Self::Invalid(m) => write!(f, "not a valid feed: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+#[derive(Debug)]
+pub struct Parsed {
+    pub meta: FeedMeta,
+    /// RSS `<ttl>` in seconds.
+    pub ttl: Option<i64>,
+    pub entries: Vec<NewEntry>,
+}
+
+/// Parse RSS 0.9x/1.0/2.0, Atom or JSON Feed. `feed_url` is the final URL
+/// of the response and the base for relative links.
+pub fn parse(body: &[u8], feed_url: &Url) -> Result<Parsed, ParseError> {
+    reject_entity_declarations(body)?;
+    let parser = feed_rs::parser::Builder::new()
+        .base_uri(Some(feed_url.as_str()))
+        .id_generator(|_, _, _| GENERATED_ID.to_owned())
+        .build();
+    let feed = parser.parse(body).map_err(|e| ParseError::Invalid(e.to_string()))?;
+
+    let site_url = pick_link(&feed.links, feed_url);
+    let meta = FeedMeta {
+        title: feed.title.as_ref().map(|t| text_of(t, TITLE_CHARS)).filter(|t| !t.is_empty()),
+        site_url,
+        description: feed.description.as_ref().map(|t| text_of(t, SUMMARY_CHARS)).filter(|t| !t.is_empty()),
+    };
+    let ttl = feed.ttl.map(|minutes| i64::from(minutes) * 60);
+    let entries = feed.entries.iter().take(MAX_ENTRIES).map(|e| entry(e, feed_url)).collect();
+    Ok(Parsed { meta, ttl, entries })
+}
+
+fn entry(e: &model::Entry, feed_url: &Url) -> NewEntry {
+    let base = e.base.as_deref().and_then(|b| feed_url.join(b).ok()).unwrap_or_else(|| feed_url.clone());
+    let url = pick_link(&e.links, &base);
+    let published_at = e.published.as_ref().or(e.updated.as_ref()).map(|t| t.timestamp().as_second());
+    let updated_at = e.updated.as_ref().map(|t| t.timestamp().as_second());
+
+    // (raw, is_html)
+    let body = e.content.as_ref().and_then(|c| {
+        let raw = c.body.as_deref().filter(|b| !b.trim().is_empty())?;
+        Some((raw, c.content_type.to_string().contains("html")))
+    });
+    let summary = e.summary.as_ref().filter(|s| !s.content.trim().is_empty());
+    let render = |raw: &str, html: bool| if html { sanitize::html(raw, &base) } else { sanitize::text_to_html(raw) };
+    let content_html = match (body, summary) {
+        (Some((raw, html)), _) if raw.len() <= MAX_CONTENT_BYTES => Some(render(raw, html)),
+        (Some(_), _) => None,
+        (None, Some(s)) if s.content.len() <= MAX_CONTENT_BYTES => Some(render(&s.content, is_html(s))),
+        (None, _) => None,
+    }
+    .filter(|h| !h.trim().is_empty());
+    let summary_text = summary
+        .map(|s| text_of(s, SUMMARY_CHARS))
+        .or_else(|| {
+            body.map(|(raw, html)| if html { sanitize::text(raw, SUMMARY_CHARS) } else { truncate(raw, SUMMARY_CHARS) })
+        })
+        .filter(|s| !s.is_empty());
+
+    let title = e
+        .title
+        .as_ref()
+        .map(|t| text_of(t, TITLE_CHARS))
+        .filter(|t| !t.is_empty())
+        .or_else(|| summary_text.as_ref().map(|s| s.chars().take(80).collect()))
+        .or_else(|| url.clone())
+        .unwrap_or_else(|| "(untitled)".to_owned());
+    let author = e.authors.iter().find_map(|p| p.name.as_deref()).map(str::trim).filter(|a| !a.is_empty());
+
+    let enclosures: Vec<serde_json::Value> = e
+        .media
+        .iter()
+        .flat_map(|m| &m.content)
+        .filter_map(|c| {
+            let u = c.url.as_ref().filter(|u| matches!(u.scheme(), "http" | "https"))?;
+            Some(serde_json::json!({
+                "url": u.as_str(),
+                "type": c.content_type.as_ref().map(|t| t.to_string()),
+                "length": c.size,
+            }))
+        })
+        .collect();
+    let enclosures = (!enclosures.is_empty()).then(|| serde_json::Value::Array(enclosures).to_string());
+
+    let dedupe_key = if !e.id.is_empty() && e.id != GENERATED_ID {
+        format!("id:{}", e.id)
+    } else if let Some(u) = url.as_deref().and_then(|u| Url::parse(u).ok()) {
+        format!("url:{}", normalize_link(&u))
+    } else {
+        format!("hash:{}", hex(&sha256(&[title.as_bytes(), published_at.unwrap_or(0).to_string().as_bytes()])))
+    };
+
+    let content_hash = sha256(&[
+        title.as_bytes(),
+        url.as_deref().unwrap_or_default().as_bytes(),
+        content_html.as_deref().unwrap_or_default().as_bytes(),
+        summary_text.as_deref().unwrap_or_default().as_bytes(),
+        enclosures.as_deref().unwrap_or_default().as_bytes(),
+    ]);
+
+    NewEntry {
+        dedupe_key,
+        url,
+        title,
+        author: author.map(String::from),
+        content_html,
+        summary_text,
+        enclosures,
+        content_hash,
+        published_at,
+        updated_at,
+    }
+}
+
+/// Preferred human-facing link (`alternate` or no rel), resolved against
+/// `base`, http(s) only.
+fn pick_link(links: &[model::Link], base: &Url) -> Option<String> {
+    let resolve = |l: &model::Link| base.join(&l.href).ok().filter(|u| matches!(u.scheme(), "http" | "https"));
+    links
+        .iter()
+        .filter(|l| l.rel.as_deref().is_none_or(|r| r == "alternate"))
+        .find_map(resolve)
+        .or_else(|| links.iter().find_map(resolve))
+        .map(String::from)
+}
+
+fn is_html(t: &model::Text) -> bool {
+    t.content_type.to_string().contains("html")
+}
+
+fn text_of(t: &model::Text, max: usize) -> String {
+    if is_html(t) {
+        sanitize::text(&t.content, max)
+    } else {
+        // Plain text may still contain markup-looking characters; it is
+        // stored as text and escaped by whoever renders it.
+        truncate(&t.content, max)
+    }
+}
+
+/// Collapse whitespace and cut to `max` chars with an ellipsis.
+fn truncate(text: &str, max: usize) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() > max {
+        let mut s: String = collapsed.chars().take(max.saturating_sub(1)).collect();
+        s.truncate(s.trim_end().len());
+        s.push('…');
+        s
+    } else {
+        collapsed
+    }
+}
+
+/// Lower-case scheme/host (done by `Url`), no fragment, tracking parameters
+/// removed, remaining query parameters sorted.
+pub fn normalize_link(url: &Url) -> String {
+    let mut u = url.clone();
+    u.set_fragment(None);
+    if u.query().is_some() {
+        let mut pairs: Vec<(String, String)> = u
+            .query_pairs()
+            .filter(|(k, _)| {
+                let k = k.to_ascii_lowercase();
+                !k.starts_with("utm_") && !TRACKING_PARAMS.contains(&k.as_str())
+            })
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        pairs.sort();
+        if pairs.is_empty() {
+            u.set_query(None);
+        } else {
+            u.query_pairs_mut().clear().extend_pairs(pairs);
+        }
+    }
+    u.into()
+}
+
+/// Refuse documents that declare entities (billion laughs, XXE). A plain
+/// `<!DOCTYPE rss PUBLIC ...>` without an internal subset is accepted.
+fn reject_entity_declarations(body: &[u8]) -> Result<(), ParseError> {
+    let head = &body[..body.len().min(64 * 1024)];
+    let lower = head.to_ascii_lowercase();
+    if find(&lower, b"<!entity").is_some() {
+        return Err(ParseError::Dtd);
+    }
+    if let Some(start) = find(&lower, b"<!doctype") {
+        let decl = &lower[start..];
+        let end = decl.iter().position(|&b| b == b'>').unwrap_or(decl.len());
+        if decl[..end].contains(&b'[') {
+            return Err(ParseError::Dtd);
+        }
+    }
+    Ok(())
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn sha256(parts: &[&[u8]]) -> [u8; 32] {
+    let mut buf = Vec::new();
+    for p in parts {
+        buf.extend_from_slice(&(p.len() as u64).to_le_bytes());
+        buf.extend_from_slice(p);
+    }
+    digest(&SHA256, &buf).as_ref().try_into().expect("SHA-256 is 32 bytes")
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests;

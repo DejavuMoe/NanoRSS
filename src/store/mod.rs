@@ -1,44 +1,144 @@
-//! SQLite storage (WAL mode).
+//! SQLite storage (WAL mode), docs/design.md §4.1.
 //!
-//! M0 only opens the database and applies migrations. The single-writer
-//! thread and read-only pool described in docs/design.md §4.1 land in M2.
+//! * Exactly one write connection, owned by a dedicated OS thread
+//!   ([`Store::write`]); every write runs in an `IMMEDIATE` transaction.
+//! * A small pool of `query_only` read connections ([`Store::read`]), used
+//!   from `spawn_blocking` so queries never block the async runtime.
 
+pub mod entries;
+pub mod feeds;
+pub mod maintenance;
 mod migrate;
+pub mod settings;
 
-use anyhow::Context;
-use rusqlite::Connection;
+use anyhow::{Context, anyhow};
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, mpsc};
+use tokio::sync::{Semaphore, oneshot};
 
 pub const DB_FILE: &str = "nanorss.db";
+const READERS: usize = 4;
 
-#[derive(Debug, Clone)]
+type Job = Box<dyn FnOnce(&mut Connection) + Send>;
+
+#[derive(Clone)]
 pub struct Store {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
     path: PathBuf,
+    writer: mpsc::Sender<Job>,
+    readers: Mutex<Vec<Connection>>,
+    read_slots: Semaphore,
 }
 
 impl Store {
-    /// Create the data directory if needed, open the database, enable WAL and
-    /// run pending migrations.
+    /// Create the data directory if needed, open the database, enable WAL,
+    /// run pending migrations and start the writer thread.
     pub fn open(data_dir: &Path) -> anyhow::Result<Self> {
         std::fs::create_dir_all(data_dir).with_context(|| format!("create data dir {}", data_dir.display()))?;
         let path = data_dir.join(DB_FILE);
         let fresh = !path.exists();
         let mut conn = open_connection(&path, fresh)?;
         migrate::run(&mut conn)?;
-        Ok(Self { path })
+
+        let (tx, rx) = mpsc::channel::<Job>();
+        std::thread::Builder::new()
+            .name("db-writer".into())
+            .spawn(move || {
+                let mut conn = conn;
+                // Ends when every Store clone (and thus the Sender) is dropped.
+                for job in rx {
+                    job(&mut conn);
+                }
+            })
+            .context("spawn db writer thread")?;
+
+        Ok(Self {
+            inner: Arc::new(Inner {
+                path,
+                writer: tx,
+                readers: Mutex::new(Vec::new()),
+                read_slots: Semaphore::new(READERS),
+            }),
+        })
     }
 
-    /// Open a short-lived connection with the standard pragmas applied.
-    #[cfg_attr(not(test), expect(dead_code, reason = "query layer arrives in M2"))]
-    pub fn connect(&self) -> anyhow::Result<Connection> {
-        open_connection(&self.path, false)
+    /// Run `f` inside an IMMEDIATE transaction on the single writer
+    /// connection. The transaction commits if `f` returns `Ok`.
+    pub async fn write<R, F>(&self, f: F) -> anyhow::Result<R>
+    where
+        R: Send + 'static,
+        F: FnOnce(&Transaction<'_>) -> anyhow::Result<R> + Send + 'static,
+    {
+        let (done, result) = oneshot::channel();
+        let job: Job = Box::new(move |conn| {
+            let res = (|| {
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let out = f(&tx)?;
+                tx.commit()?;
+                Ok(out)
+            })();
+            let _ = done.send(res);
+        });
+        self.inner.writer.send(job).map_err(|_| anyhow!("db writer stopped"))?;
+        result.await.map_err(|_| anyhow!("db writer dropped the job"))?
+    }
+
+    /// Run `f` on the writer connection without a transaction (for
+    /// statements that cannot run inside one, like `incremental_vacuum`).
+    pub async fn write_untransacted<R, F>(&self, f: F) -> anyhow::Result<R>
+    where
+        R: Send + 'static,
+        F: FnOnce(&Connection) -> anyhow::Result<R> + Send + 'static,
+    {
+        let (done, result) = oneshot::channel();
+        let job: Job = Box::new(move |conn| {
+            let _ = done.send(f(conn));
+        });
+        self.inner.writer.send(job).map_err(|_| anyhow!("db writer stopped"))?;
+        result.await.map_err(|_| anyhow!("db writer dropped the job"))?
+    }
+
+    /// Run a read-only query on a pooled connection.
+    pub async fn read<R, F>(&self, f: F) -> anyhow::Result<R>
+    where
+        R: Send + 'static,
+        F: FnOnce(&Connection) -> anyhow::Result<R> + Send + 'static,
+    {
+        let _slot = self.inner.read_slots.acquire().await?;
+        let inner = self.inner.clone();
+        tokio::task::spawn_blocking(move || {
+            let pooled = inner.readers.lock().unwrap_or_else(|e| e.into_inner()).pop();
+            let conn = match pooled {
+                Some(c) => c,
+                None => {
+                    let c = open_connection(&inner.path, false)?;
+                    c.pragma_update(None, "query_only", true)?;
+                    c
+                }
+            };
+            let out = f(&conn);
+            inner.readers.lock().unwrap_or_else(|e| e.into_inner()).push(conn);
+            out
+        })
+        .await?
     }
 
     /// Size of the main database file plus its WAL, in bytes.
     pub fn size_bytes(&self) -> u64 {
-        let main = std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0);
-        let wal = std::fs::metadata(self.path.with_extension("db-wal")).map(|m| m.len()).unwrap_or(0);
+        let path = &self.inner.path;
+        let main = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        let wal = std::fs::metadata(path.with_extension("db-wal")).map(|m| m.len()).unwrap_or(0);
         main + wal
+    }
+
+    /// A fresh connection with the standard pragmas (tests and tooling).
+    #[cfg(test)]
+    pub fn connect(&self) -> anyhow::Result<Connection> {
+        open_connection(&self.inner.path, false)
     }
 }
 
@@ -61,6 +161,11 @@ fn open_connection(path: &Path, fresh: bool) -> anyhow::Result<Connection> {
          PRAGMA temp_store = MEMORY;",
     )?;
     Ok(conn)
+}
+
+/// Current Unix time in seconds.
+pub fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -96,7 +201,7 @@ mod tests {
     #[test]
     fn reopening_is_idempotent() {
         let dir = tempfile::tempdir().unwrap();
-        Store::open(dir.path()).unwrap();
+        drop(Store::open(dir.path()).unwrap());
         Store::open(dir.path()).unwrap();
     }
 
@@ -113,6 +218,38 @@ mod tests {
         assert!(err.is_err());
         // STRICT tables reject wrong types.
         let err = conn.execute("INSERT INTO folders (name, position, created_at) VALUES ('a', 'not-an-int', 0)", []);
+        assert!(err.is_err());
+    }
+
+    #[tokio::test]
+    async fn writer_commits_and_rolls_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store
+            .write(|tx| {
+                tx.execute("INSERT INTO settings (key, value) VALUES ('a', '1')", [])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let err = store
+            .write(|tx| -> anyhow::Result<()> {
+                tx.execute("INSERT INTO settings (key, value) VALUES ('b', '2')", [])?;
+                anyhow::bail!("abort")
+            })
+            .await;
+        assert!(err.is_err());
+        let keys = store
+            .read(|c| {
+                let mut st = c.prepare("SELECT key FROM settings ORDER BY key")?;
+                let rows = st.query_map([], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+                Ok(rows)
+            })
+            .await
+            .unwrap();
+        assert_eq!(keys, vec!["a"]);
+        // Readers are query_only.
+        let err = store.read(|c| Ok(c.execute("INSERT INTO settings (key, value) VALUES ('c', '3')", [])?)).await;
         assert!(err.is_err());
     }
 }
