@@ -333,16 +333,16 @@ CREATE TABLE collection_folders (
 ### 5.1 调度器
 - 单个 tokio 任务，每 30 s（或被“立即刷新”唤醒）查询 `feeds_due`：`enabled=1 AND next_fetch_at <= now ORDER BY next_fetch_at LIMIT 64`。
 - 已在途的 feed 记于内存 `HashSet` 防重复派发。
-- 并发：全局 `Semaphore(FETCH_CONCURRENCY)` + 每主机 `Semaphore(FETCH_PER_HOST)`（`Mutex<HashMap<host, Arc<Semaphore>>>`，无人持有时回收）；同一订阅在途时不会重复派发。调度循环每 30 s 或任一抓取完成后取出最多 64 个到期订阅。
+- 并发：全局 `Semaphore(FETCH_CONCURRENCY)` + 每主机 `Semaphore(FETCH_PER_HOST)`（`Mutex<HashMap<host, Arc<Semaphore>>>`，无人持有时回收）；先取主机许可再取全局许可，避免同一主机（如 GitHub）的排队任务占住全局名额；同一订阅在途时不会重复派发，在途标记由 guard 释放（任务 panic 也不会卡住该订阅）。调度循环每 30 s 或任一抓取完成后取出最多 64 个到期订阅。
 - 手动刷新：单 feed 60 s 内最多一次；“全部刷新”只是把 `next_fetch_at` 置为 now。
 
 ### 5.2 下一次抓取时间
 ```
 base     = interval_override ?? settings.default_interval (3600 s)
-observed = 近 14 天新条目到达间隔中位数（≥3 条才启用）
+observed = 近 14 天有发布时间的条目的到达间隔中位数（≥3 条才启用；无日期条目一律记为抓取时刻，不参与）
 target   = interval_override ?? clamp(observed / 2, 300 s, 86400 s) ?? base
 floor    = max(ttl_floor, Cache-Control max-age, Expires) // 不早于
-next     = now + max(target, floor) ± 10% 抖动
+next     = now + max(target, floor) ± 10% 抖动（自适应时抖动后仍 ≥ 300 s）
 若落在 skip_hours/skip_days → 推到下一个允许时刻；next ≤ now + 24 h
 ```
 失败：`Retry-After` 最优先；429/503 无该头 → 5 min 起指数退避（×2，上限 6 h）；其他错误同样退避；`error_count ≥ 10` 且最近一次成功 > 7 天 → 自动暂停，写 `paused_reason`，UI 显示。成功 → `error_count = 0`。
@@ -353,7 +353,7 @@ safehttp.get(url, proxy, {If-None-Match, If-Modified-Since})
   304 → 更新 last_fetched_at / next_fetch_at，结束
   200 → 读取 body（解压后 ≤ FETCH_MAX_BODY）
       → 编码：HTTP charset > XML 声明 > BOM > UTF-8（feed-rs 内部处理 + 预检）
-      → feed-rs 解析（拒绝带内部子集 `[` 或 `<!ENTITY` 的 DOCTYPE，放行 RSS 0.91 的纯 `PUBLIC` DOCTYPE；条目上限 1000）
+      → feed-rs 解析（拒绝带内部子集 `[` 或 `<!ENTITY` 的 DOCTYPE，放行 RSS 0.91 的纯 `PUBLIC` DOCTYPE；条目上限 1000；仅当 feed-rs 因空 Atom 文本元素报 `MissingContent` 时，线性扫描剔除空的 `content/summary/title/subtitle/rights`（含仅空白、注释、空 CDATA）后重试一次）
       → 每条：规范化 → 相对链接以 entry/feed base 解析 → ammonia 清洗 → 纯文本摘要
       → Writer 事务：upsert entries、更新 feed 元数据与 ETag/Last-Modified
   永久重定向(301/308) → 连续 3 次一致后更新 feeds.url
@@ -371,7 +371,7 @@ safehttp.get(url, proxy, {If-None-Match, If-Modified-Since})
   - `socks5h`：代理端解析（防 DNS 污染/泄露）；同 http 代理，仅主机名级校验 + UI 提示。
   - 失败 fail-closed，绝不静默直连。
   - 实现：每个代理配置一个缓存的 `reqwest::Client`（键 = proxy_id + updated_at）。
-  - ✅ **M1 Spike 结论**：reqwest 0.13.5 的 `socks5://` 模式在连接代理前调用 client 的自定义 `dns_resolver`，并以解析出的 IP（ATYP=1/4）发起 CONNECT；`socks5h` 发送域名（ATYP=3）。两点约束已落实：① resolver 绝不返回空列表（否则 reqwest 回退为把主机名交给代理）；② 代理自身主机名也经同一 resolver 解析，故对其豁免（代理可位于 localhost/私网 sidecar）。测试 `src/safehttp/tests.rs` 用进程内假 SOCKS5 服务器验证：内网域名在到达代理前被拒、代理只收到已校验 IP。
+  - ✅ **M1 Spike 结论**：reqwest 0.13.5 的 `socks5://` 模式在连接代理前调用 client 的自定义 `dns_resolver`，并以解析出的 IP（ATYP=1/4）发起 CONNECT；`socks5h` 发送域名（ATYP=3）。两点约束已落实：① resolver 绝不返回空列表（否则 reqwest 回退为把主机名交给代理）；② 代理自身主机名也经同一 resolver 解析，故对其豁免（代理可位于 localhost/私网 sidecar）；为使豁免只覆盖“连接代理”这一步，`SafeHttp::get` 拒绝以代理主机名为目标的 URL（含重定向跳，`Denied::ProxyHost`）。测试 `src/safehttp/tests.rs` 用进程内假 SOCKS5 服务器验证：内网域名在到达代理前被拒、代理只收到已校验 IP。
   - 重定向改为**手动跟随**（`redirect::Policy::none()`）：每跳 `check_url`；离开原 origin 时丢弃全部附加请求头（含 `Authorization`、条件请求头）；全部为 301/308 时标记 `permanent_redirect`。
 - **资源限制**：连接 10 s、总 20 s（可配）、响应头 64 KiB、解压后 body 上限（流式计数）、gzip/br/deflate 解压。
 - **请求头**：`User-Agent: NanoRSS/<ver> (+https://<项目主页>)`；不发送 Cookie；不发送 Referer。
@@ -683,7 +683,7 @@ v0.1 单 crate；超过约 15k 行再拆 workspace。
 | 连接已校验 IP、保留 SNI/证书校验、防 DNS rebinding | ✅ | 自定义 resolver 在连接时校验；`socks5` 本地解析同样经过 |
 | 重定向逐跳复检、≤ 3 次、跨源删认证头 | ✅ | `MAX_REDIRECTS = 3`；GitHub Token 跨源丢弃测试 |
 | 网络层阻断私网/metadata，不用 host 网络、不挂 docker.sock | 🟡 | compose 默认 bridge 网络、无 socket；网络层 ACL 由部署方配置（README 说明） |
-| SOCKS5 仅全局可信配置；`socks5`/`socks5h` DNS 边界 | ✅ | 代理只能由管理员配置；代理主机本身豁免地址检查，目标地址在 `socks5` 下仍校验；`socks5h` 由代理解析（推荐 warpsocks） |
+| SOCKS5 仅全局可信配置；`socks5`/`socks5h` DNS 边界 | ✅ | 代理只能由管理员配置；代理主机本身豁免地址检查，但不能作为抓取目标；目标地址在 `socks5` 下仍校验；`socks5h` 由代理解析（推荐 warpsocks） |
 | 体积/时间/并发上限 | ✅ | body 上限（压缩前后）、超时、抓取并发、条目数 `MAX_ENTRIES` |
 | XML 拒绝 DTD 内部子集/实体 | ✅ | 解析前预扫描（§13） |
 | HTML allowlist 清洗 | ✅ | ammonia，含 XSS 语料测试 |

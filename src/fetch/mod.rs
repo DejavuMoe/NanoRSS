@@ -125,8 +125,13 @@ impl Fetcher {
             let host = Url::parse(&url).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default();
             let this = self.clone();
             tokio::spawn(async move {
-                let global_permit = this.global.clone().acquire_owned().await;
+                // Released even if the fetch panics, so the feed is not stuck.
+                let guard = InflightGuard { set: &this.inflight, id };
+                // Host slot first: a task holding a global permit must never
+                // queue behind its host, or one busy host (GitHub) idles the
+                // whole pool.
                 let host_permit = this.host_slot(&host).acquire_owned().await;
+                let global_permit = this.global.clone().acquire_owned().await;
                 // The due list may predate a fetch of this feed that finished
                 // in the meantime; only a fresh read (after our in-flight
                 // claim, hence after that fetch committed) is authoritative.
@@ -139,8 +144,8 @@ impl Fetcher {
                 if let Err(e) = result {
                     tracing::warn!(feed = id, error = %format!("{e:#}"), "fetch bookkeeping failed");
                 }
-                lock(&this.inflight).remove(&id);
-                drop((host_permit, global_permit));
+                drop(guard);
+                drop((global_permit, host_permit));
                 this.prune_hosts();
                 // Drain backlogs without waiting for the next tick.
                 this.wake.notify_one();

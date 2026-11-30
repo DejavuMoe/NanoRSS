@@ -242,6 +242,14 @@ impl SafeHttp {
         let mut permanent = true;
         loop {
             self.policy.check_url(&url).map_err(Error::Denied)?;
+            // The proxy's own name skips the address policy (it may live on a
+            // private network), so it must never be a target, not even after
+            // a redirect.
+            if let Route::Proxy(spec) = route
+                && url.host_str().is_some_and(|h| resolver::normalize(h) == resolver::normalize(&spec.host))
+            {
+                return Err(Error::Denied(Denied::ProxyHost));
+            }
             let resp = client.get(url.clone()).headers(extra.clone()).send().await.map_err(classify)?;
             let status = resp.status();
             if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {

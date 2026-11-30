@@ -32,7 +32,9 @@ pub fn after_success(now: i64, plan: &Plan, jitter: f64) -> i64 {
     let spread = (wait as f64 * 0.1 * jitter.clamp(-1.0, 1.0)) as i64;
     // An explicit override may exceed a day; adaptive scheduling may not.
     let cap = MAX_WAIT.max(plan.interval_override.unwrap_or(0));
-    let next = now + (wait + spread).clamp(60, cap);
+    // Jitter must not push adaptive polling below its 5-minute floor.
+    let lo = if plan.interval_override.is_none() && plan.observed_gap.is_some() { MIN_ADAPTIVE } else { 60 };
+    let next = now + (wait + spread).clamp(lo, cap);
     skip_forward(next, plan.skip_hours, plan.skip_days).min(now + cap)
 }
 
@@ -102,6 +104,7 @@ mod tests {
         // Adaptive: half the observed gap, clamped.
         assert_eq!(after_success(NOW, &Plan { observed_gap: Some(1200), ..plan() }, 0.0), NOW + 600);
         assert_eq!(after_success(NOW, &Plan { observed_gap: Some(60), ..plan() }, 0.0), NOW + 300);
+        assert_eq!(after_success(NOW, &Plan { observed_gap: Some(60), ..plan() }, -1.0), NOW + 300);
         assert_eq!(after_success(NOW, &Plan { observed_gap: Some(10 * 86_400), ..plan() }, 0.0), NOW + 86_400);
         // Override beats adaptive; floor beats both; overrides may exceed a day.
         assert_eq!(
@@ -111,6 +114,19 @@ mod tests {
         assert_eq!(after_success(NOW, &Plan { floor: 7200, ..plan() }, 0.0), NOW + 7200);
         assert_eq!(after_success(NOW, &Plan { floor: 999_999, ..plan() }, 0.0), NOW + 86_400);
         assert_eq!(after_success(NOW, &Plan { interval_override: Some(3 * 86_400), ..plan() }, 0.0), NOW + 3 * 86_400);
+    }
+
+    #[test]
+    fn adaptive_wait_stays_within_bounds() {
+        // Exhaustive over a grid of gaps and jitters instead of a property
+        // test framework: adaptive waits stay in [5 min, 24 h].
+        for gap in (0..200_000).step_by(997).chain([0, 1, 599, 600, 601, 172_800, i64::MAX / 4]) {
+            for j in -10..=10 {
+                let p = Plan { observed_gap: Some(gap), ..plan() };
+                let wait = after_success(NOW, &p, f64::from(j) / 10.0) - NOW;
+                assert!((MIN_ADAPTIVE..=MAX_WAIT).contains(&wait), "gap={gap} jitter={j}: {wait}");
+            }
+        }
     }
 
     #[test]
