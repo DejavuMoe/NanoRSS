@@ -141,6 +141,7 @@ flowchart LR
 | `DATA_DIR` | `/data` | 数据目录 |
 | `KEK_FILE` | `/run/secrets/nanorss_kek` | 32 字节 KEK（原始字节或 base64） |
 | `TRUSTED_PROXIES` | 空 | 可信反向代理 CIDR，逗号分隔 |
+| `PASSWORD_HASH` | `standard` | 密码哈希强度（Argon2id）：`standard` 每次登录临时占用 19 MiB；`strong` 占用 64 MiB，计算也更久。修改后在下次登录时生效 |
 | `FETCH_CONCURRENCY` / `FETCH_PER_HOST` | `8` / `2` | 全局 / 单主机抓取并发 |
 | `FETCH_TIMEOUT` | `20s` | 单次请求超时 |
 | `FETCH_MAX_BODY` | `15MiB` | 解压后响应体上限 |

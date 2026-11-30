@@ -141,6 +141,7 @@ Environment variables (all prefixed `NANORSS_`):
 | `DATA_DIR` | `/data` | Data directory |
 | `KEK_FILE` | `/run/secrets/nanorss_kek` | 32-byte KEK (raw bytes or base64) |
 | `TRUSTED_PROXIES` | empty | Trusted reverse-proxy CIDRs, comma separated |
+| `PASSWORD_HASH` | `standard` | Password hashing cost (Argon2id): `standard` needs 19 MiB for a moment at each login, `strong` 64 MiB and more CPU time. A change applies at the next login |
 | `FETCH_CONCURRENCY` / `FETCH_PER_HOST` | `8` / `2` | Global / per-host fetch concurrency |
 | `FETCH_TIMEOUT` | `20s` | Per-request timeout |
 | `FETCH_MAX_BODY` | `15MiB` | Maximum decompressed body |
