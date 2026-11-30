@@ -1,0 +1,77 @@
+<script lang="ts">
+  // Native modal <dialog> opened with showModal(): focus containment, inert background, Esc and the
+  // back gesture come from the platform; the caller's state decides when it closes (onclose). The
+  // element stays mounted, so closing transitions out (overlay/display allow-discrete in the CSS).
+  // Light dismiss (closedby="any") only where nothing typed would be lost.
+  import type { Snippet } from 'svelte';
+
+  let {
+    open,
+    cls = 'dialog',
+    labelledby,
+    label,
+    dismissable = true,
+    onclose,
+    onopen,
+    children,
+  }: {
+    open: boolean;
+    cls?: string;
+    labelledby?: string;
+    label?: string;
+    dismissable?: boolean;
+    onclose: () => void;
+    onopen?: (d: HTMLDialogElement) => void;
+    children: Snippet;
+  } = $props();
+
+  let d: HTMLDialogElement;
+  let opener: HTMLElement | null = null;
+  const CLOSEDBY = typeof HTMLDialogElement !== 'undefined' && 'closedBy' in HTMLDialogElement.prototype;
+  let downOnBackdrop = false;
+
+  $effect(() => {
+    if (open && !d.open) {
+      opener = document.activeElement as HTMLElement | null;
+      try {
+        d.showModal();
+      } catch {
+        d.setAttribute('open', '');
+      }
+      onopen?.(d);
+    } else if (!open && d.open) {
+      d.close();
+      if (opener?.isConnected && !opener.closest('[inert]')) opener.focus();
+      opener = null;
+    }
+  });
+
+  function outside(ev: MouseEvent): boolean {
+    if (ev.target !== d) return false;
+    const r = d.getBoundingClientRect();
+    return ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom;
+  }
+</script>
+
+<dialog
+  bind:this={d}
+  class={cls}
+  closedby={dismissable ? 'any' : 'closerequest'}
+  aria-labelledby={labelledby}
+  aria-label={label}
+  oncancel={(ev) => {
+    // Esc, the back gesture and closedby light dismiss: the state, not the platform, closes the dialog.
+    if (ev.cancelable) ev.preventDefault();
+    onclose();
+  }}
+  onclose={() => {
+    if (open) onclose();
+  }}
+  onpointerdown={(ev) => (downOnBackdrop = !CLOSEDBY && outside(ev))}
+  onclick={(ev) => {
+    if (downOnBackdrop && outside(ev) && dismissable) onclose();
+    downOnBackdrop = false;
+  }}
+>
+  {@render children()}
+</dialog>

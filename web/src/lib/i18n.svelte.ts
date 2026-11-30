@@ -1,0 +1,78 @@
+// Interface language (zh-CN, en). Source strings are the Chinese text (gettext style):
+// tr('<zh-CN source>', { name }). English lives in /i18n/en.json (fetched only when needed),
+// keyed by the Chinese msgid; a value may be { one, other } chosen by vars.n. trc(context, msgid)
+// disambiguates one source string with two meanings (catalog key 'context|msgid').
+// A missing entry falls back to the msgid, so an untranslated string is visible, never blank.
+
+export type Lang = 'zh-CN' | 'en';
+export type LangPref = 'auto' | Lang;
+type Message = string | { one?: string; other: string };
+type Vars = Record<string, string | number | null | undefined>;
+
+const KEY = 'nanorss.lang';
+
+function storedPref(): LangPref {
+  try {
+    const v = localStorage.getItem(KEY);
+    return v === 'zh-CN' || v === 'en' ? v : 'auto';
+  } catch {
+    return 'auto';
+  }
+}
+
+/** 'auto' follows the browser's language list; anything neither Chinese nor English gets English. */
+function resolve(pref: LangPref): Lang {
+  if (pref !== 'auto') return pref;
+  for (const l of navigator.languages?.length ? navigator.languages : [navigator.language || '']) {
+    if (/^zh\b/i.test(l)) return 'zh-CN';
+    if (/^en\b/i.test(l)) return 'en';
+  }
+  return 'en';
+}
+
+class I18n {
+  pref = $state<LangPref>(storedPref());
+  lang = $state<Lang>('zh-CN');
+  catalog: Record<string, Message> = {};
+  private plural = new Intl.PluralRules('en');
+  nf = $derived(new Intl.NumberFormat(this.lang));
+
+  /** Apply a preference: loads the English catalog first, so the switch happens in one paint. */
+  async set(pref: LangPref): Promise<void> {
+    const lang = resolve(pref);
+    if (lang === 'en' && !Object.keys(this.catalog).length) {
+      try {
+        const res = await fetch('/i18n/en.json', { credentials: 'same-origin' });
+        if (res.ok) this.catalog = (await res.json()) as Record<string, Message>;
+      } catch {
+        // offline: keep the msgids (Chinese) rather than show nothing
+      }
+    }
+    this.pref = pref;
+    this.lang = lang;
+    document.documentElement.lang = lang;
+    try {
+      if (pref === 'auto') localStorage.removeItem(KEY);
+      else localStorage.setItem(KEY, pref);
+    } catch {
+      // storage blocked: the choice lasts for this page only
+    }
+  }
+
+  tr(msgid: string, vars?: Vars, key?: string): string {
+    const m = this.lang === 'zh-CN' ? undefined : this.catalog[key ?? msgid];
+    let s: string;
+    if (m == null) s = msgid;
+    else if (typeof m === 'string') s = m;
+    else s = (m as Record<string, string>)[this.plural.select(typeof vars?.n === 'number' ? vars.n : 0)] ?? m.other;
+    if (!vars) return s;
+    return s.replace(/\{(\w+)\}/g, (_, k: string) => {
+      const v = vars[k];
+      return v == null ? '' : typeof v === 'number' ? this.nf.format(v) : v;
+    });
+  }
+}
+
+export const i18n = new I18n();
+export const tr = (msgid: string, vars?: Vars): string => i18n.tr(msgid, vars);
+export const trc = (ctx: string, msgid: string, vars?: Vars): string => i18n.tr(msgid, vars, `${ctx}|${msgid}`);

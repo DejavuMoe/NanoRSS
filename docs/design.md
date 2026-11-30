@@ -31,8 +31,10 @@
 | 镜像（压缩，单架构） | 12 MB |
 | 空闲 RSS 内存 | 25 MB |
 | 冷启动到可服务 | 300 ms |
-| 前端产物（gzip，首屏 JS+CSS） | 60 KB |
+| 前端产物（gzip，全部 JS+CSS） | 85 KiB |
 | 规模 | 500 feeds / 50 万条目，时间线翻页 p95 < 50 ms |
+
+前端预算原为 60 KiB。按批准的界面原型实现后（双语界面、命令面板、设置分区堆栈、公开页面设置、完整的空/错/加载状态），全部 JS+CSS 实测约 79 KiB gzip，其中 Svelte 运行时约 22 KiB。懒加载设置页后首屏仍约 65 KiB，删功能才能压回 60 KiB，因此改为 85 KiB 并保持“全部产物”口径（CI 统计 `dist/assets` 下全部 JS 与 CSS），为后续小改动留约 6 KiB 余量。
 
 ---
 
@@ -435,6 +437,8 @@ safehttp.get(url, proxy, {If-None-Match, If-Modified-Since})
 - `/p/*` 路由层**不挂会话中间件**，不读取任何 cookie。
 - 简单限流：每 IP 每分钟 120 次（内存令牌桶，每秒回填 2 个；超出返回 429 + `Retry-After`）。客户端 IP 取法同登录限速（仅信任 `NANORSS_TRUSTED_PROXIES` 的 `X-Forwarded-For`）。
 - `/p/` 下未知路径一律 404（包括 SPA 回退）；不认识的查询参数也返回 404。
+- 语言：HTML 页面的界面文字（标题、日期分组、翻页、空状态）按 `Accept-Language` 选择简体中文或英文（都不匹配时用英文），并加 `Vary: accept-language`；feed/OPML 输出与语言无关。
+- 管理界面：v0.1 的设置页只管理一个公开页面（“设置 → 公开页面”，即第一个集合）；数据模型与 API 仍支持多个集合。
 
 ---
 
@@ -534,24 +538,25 @@ Svelte 5（runes）+ TypeScript 6 + Vite 8；pnpm；无 UI 框架、无 CSS 框�
 ### 10.2 结构
 ```
 web/
-  index.html
+  index.html                 图标 sprite、读屏播报区
+  public/i18n/en.json        英文词表（中文 msgid 为键；运行时按需加载）
   src/
-    main.ts
-    App.svelte                 布局壳 + 路由出口
+    main.ts  App.svelte      启动、鉴权分流、全局对话框
     lib/
-      router.svelte.ts         ~60 行 history 路由：模式匹配、参数、<a> 拦截、scroll 恢复
-      api/client.ts            fetch 封装：CSRF 头、401 → 登录页、错误类型
-      api/types.ts             手写 API 类型（对应 src/store、src/web 的结构体）
-      stores/*.svelte.ts       session、data（文件夹/订阅/设置/计数）、entries（runes 状态）
-      format.ts theme.ts       时间/大小格式化，主题（localStorage）
-      keyboard.ts              快捷键分发（可在设置中关闭）
-    routes/
-      Login.svelte Setup.svelte Reader.svelte Settings.svelte Collections.svelte
-      settings/                Feeds Folders Proxies Opml General Account 分区
-    components/
-      Sidebar.svelte EntryList.svelte EntryView.svelte Help.svelte …
-    styles/
-      base.css theme.css
+      router.svelte.ts       history 路由：模式匹配、查询参数、<a> 拦截、按层级的视图过渡
+      api/client.ts          fetch 封装：CSRF 头、401 → 登录页、错误类型
+      api/types.ts           手写 API 类型
+      i18n.svelte.ts         tr()/trc()，跟随浏览器或手动选择（只存本机）
+      stores/*.svelte.ts     session、data、entries、shell（对话框与阅读器动作）
+      ui.svelte.ts           toast、确认气泡、读屏播报
+      validate.svelte.ts     表单校验（原生约束 + 自定义错误文案）
+      theme.svelte.ts  keyboard.ts  format.ts  options.ts  errors.ts
+    reader/                  Sidebar、ListPane、Article、订阅状态
+    routes/                  Login、Setup、Reader、Settings
+      settings/              Feeds Folders Github Opml Public Proxies General Account
+    dialogs/                 添加订阅、命令面板、快捷键帮助
+    ui/                      自有控件（按钮、下拉、开关、分段、数字框、分组行……）
+    styles/                  tokens.css（设计令牌）app.css
 ```
 
 ### 10.3 路由
@@ -560,10 +565,10 @@ web/
 | `/login`、`/setup` | 登录 / 首次设置 |
 | `/` → `/unread` | |
 | `/unread`、`/all`、`/starred` | 阅读器（三栏） |
-| `/folder/:id`、`/feed/:id` | 阅读器（限定范围） |
-| `…?entry=:id` | 打开文章（移动端为独立视图） |
-| `/settings/feeds` `/settings/folders` `/settings/proxies` `/settings/github` `/settings/opml` `/settings/account` `/settings/general` | 设置 |
-| `/collections`、`/collections/:id` | 公开集合管理 |
+| `/folder/:id`（默认未读，`?view=all`）、`/feed/:id`（默认全部，`?view=unread`） | 阅读器（限定范围） |
+| `…?entry=:id` | 打开文章（窄屏为独立视图；首次打开压栈，上下篇替换） |
+| `/settings` | 设置（宽屏显示订阅分区；手机为分区索引） |
+| `/settings/{feeds,folders,github,opml,public,proxies,general,account}` | 设置分区；`/settings/feeds?status=problems&edit=:id` 直达异常订阅与编辑 |
 
 ### 10.4 交互
 - 布局：≥ 1024 px 三栏（侧栏 / 列表 / 正文）；768–1023 px 两栏；< 768 px 单栏堆叠。
@@ -571,6 +576,8 @@ web/
 - 打开文章即标记已读（可在设置关闭）；乐观更新 + 失败回滚。
 - 快捷键：`j/k` 下/上一篇，`n/p` 同 j/k 但不打开，`o`/`Enter` 打开，`v` 打开原文，`m` 切换已读，`s` 切换星标，`Shift+A` 当前范围全部已读（二次确认），`r` 刷新，`g u`/`g a`/`g s` 跳转未读/全部/星标，`?` 帮助，`Esc` 关闭。输入框聚焦时禁用；设置可整体关闭（WCAG 2.1.4）。
 - 主题：跟随系统 + 手动切换（`localStorage`）。
+- 语言：简体中文 / English，默认跟随浏览器，可在“通用”中切换（只存本机）。
+- 命令面板：`Ctrl/⌘+K` 搜索订阅、文件夹与命令。
 - 正文渲染：`{@html entry.content_html}` **仅限**该字段（服务端已清洗）；其它字段一律文本插值。
 
 ---

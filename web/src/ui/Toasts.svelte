@@ -1,0 +1,82 @@
+<script lang="ts">
+  // Toasts live in a named region (a manual popover, so it shows above an open modal). Each has a close
+  // button; its timer pauses while the pointer or focus is inside. Text is announced by the live region.
+  import { tr } from '../lib/i18n.svelte';
+  import { dropToast, POPOVER, removeToast, settle, toasts, topLayer } from '../lib/ui.svelte';
+  import Icon from './Icon.svelte';
+
+  let box = $state<HTMLDivElement>();
+
+  $effect(() => {
+    if (!box) return;
+    if (toasts.length) {
+      // re-show so the region is above a dialog opened after it
+      topLayer(box, false);
+      topLayer(box, true);
+    } else topLayer(box, false);
+  });
+
+  function timer(node: HTMLElement, id: number): { destroy: () => void } {
+    let left = 5000;
+    let start = 0;
+    let t = 0;
+    const arm = (): void => {
+      start = Date.now();
+      t = window.setTimeout(() => {
+        if (!node.contains(document.activeElement)) dropToast(id);
+      }, Math.max(left, 1500));
+    };
+    const hold = (): void => {
+      clearTimeout(t);
+      left -= Date.now() - start;
+    };
+    const leave = (): void => {
+      if (!node.contains(document.activeElement)) arm();
+    };
+    const blur = (ev: FocusEvent): void => {
+      if (!node.contains(ev.relatedTarget as Node) && !node.matches(':hover')) arm();
+    };
+    node.addEventListener('pointerenter', hold);
+    node.addEventListener('pointerleave', leave);
+    node.addEventListener('focusin', hold);
+    node.addEventListener('focusout', blur);
+    arm();
+    return { destroy: () => clearTimeout(t) };
+  }
+  // a leaving toast is removed once its exit transition has settled
+  const settling = new Set<number>();
+  $effect(() => {
+    for (const t of toasts) {
+      if (!t.leaving || settling.has(t.id)) continue;
+      settling.add(t.id);
+      const n = box?.querySelector(`[data-toast="${t.id}"]`);
+      requestAnimationFrame(() =>
+        n
+          ? settle(n, () => {
+              settling.delete(t.id);
+              removeToast(t.id);
+            })
+          : removeToast(t.id),
+      );
+    }
+  });
+</script>
+
+<div class="toasts" id="toasts" role="region" aria-label={tr('通知')} popover={POPOVER ? 'manual' : undefined} bind:this={box}>
+  {#each toasts as t (t.id)}
+    <div class="toast" class:is-leaving={t.leaving} data-toast={t.id} use:timer={t.id}>
+      <span class="toast__text">{t.text}</span>
+      {#if t.action}
+        <button
+          type="button"
+          class="act"
+          onclick={() => {
+            t.action?.run();
+            dropToast(t.id);
+          }}>{t.action.label}</button
+        >
+      {/if}
+      <button type="button" class="iconbtn toast__close" aria-label={tr('关闭通知')} onclick={() => dropToast(t.id)}><Icon id="x" /></button>
+    </div>
+  {/each}
+</div>

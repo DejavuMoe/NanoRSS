@@ -1,296 +1,234 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
-  import { api, errorMessage } from '../../lib/api/client';
-  import type { Candidate, Feed, Proxy, ProxyMode, RefreshResult } from '../../lib/api/types';
-  import { duration, relative } from '../../lib/format';
+  // Subscriptions grouped by folder: filter by text or status, refresh or resume a row, edit one inline.
+  import { api } from '../../lib/api/client';
+  import type { Feed } from '../../lib/api/types';
+  import { errorText } from '../../lib/errors';
+  import { duration, num, relative } from '../../lib/format';
+  import { tr, trc } from '../../lib/i18n.svelte';
+  import { folderId, folderOptions, network, networkOptions, networkValue } from '../../lib/options';
   import { router } from '../../lib/router.svelte';
   import { data } from '../../lib/stores/data.svelte';
+  import { shell } from '../../lib/stores/shell.svelte';
+  import { confirmer, toast } from '../../lib/ui.svelte';
+  import { Validator } from '../../lib/validate.svelte';
+  import { feedStatus, proxyLabel, refreshFeed } from '../../reader/status';
+  import Dropdown from '../../ui/Dropdown.svelte';
+  import Field from '../../ui/Field.svelte';
+  import Icon from '../../ui/Icon.svelte';
+  import IconButton from '../../ui/IconButton.svelte';
+  import Mono from '../../ui/Mono.svelte';
+  import Notice from '../../ui/Notice.svelte';
+  import NumInput from '../../ui/NumInput.svelte';
+  import PageHead from '../../ui/PageHead.svelte';
+  import Status from '../../ui/Status.svelte';
 
-  let proxies = $state<Proxy[]>([]);
-  let message = $state<{ kind: 'ok' | 'error'; text: string } | null>(null);
-
-  // ---- add ----
-  let adding = $state(false);
-  // The sidebar's "add" link lands here with ?add=1.
-  $effect(() => {
-    if (router.query.get('add') === '1') adding = true;
-  });
-  let url = $state('');
-  let candidates = $state<Candidate[]>([]);
-  let chosen = $state('');
-  let folderId = $state<number | null>(null);
-  let proxyMode = $state<ProxyMode>('inherit');
-  let proxyId = $state<number | null>(null);
-  let busy = $state(false);
-  let addError = $state<string | null>(null);
-
-  // ---- edit ----
+  let query = $state('');
+  let problemsOnly = $state(router.query.get('status') === 'problems');
   let editing = $state<number | null>(null);
-  let form = $state({
-    title: '',
-    folder: null as number | null,
-    mode: 'inherit' as ProxyMode,
-    proxy: null as number | null,
-    interval: 0,
-    enabled: true,
+  let busy = $state<Record<number, boolean>>({});
+  let search = $state<HTMLInputElement>();
+
+  const list = $derived.by(() => {
+    const q = query.trim().toLowerCase();
+    return (problemsOnly ? data.problems : data.feeds).filter(
+      (f) => !q || f.title.toLowerCase().includes(q) || f.url.toLowerCase().includes(q),
+    );
   });
-  let deleting = $state<number | null>(null);
+  const groups = $derived(
+    [
+      ...data.folders.map((fo) => ({ key: fo.id, name: fo.name, feeds: list.filter((f) => f.folder_id === fo.id) })),
+      { key: 0, name: tr('未分类'), feeds: list.filter((f) => f.folder_id == null) },
+    ].filter((g) => g.feeds.length),
+  );
 
-  onMount(async () => {
-    try {
-      proxies = await api<Proxy[]>('GET', '/proxies');
-      await data.loadFeeds();
-    } catch (e) {
-      message = { kind: 'error', text: errorMessage(e) };
-    }
+  // the editor's working copy
+  const v = new Validator();
+  let form = $state<HTMLFormElement>();
+  let ed = $state({ title: '', folder: '', net: 'inherit', interval: 0 as number | null, enabled: true });
+  let saving = $state(false);
+  function edit(f: Feed | null): void {
+    confirmer.close();
+    v.reset();
+    editing = f && editing !== f.id ? f.id : null;
+    if (f && editing)
+      ed = {
+        title: f.user_title ?? '',
+        folder: f.folder_id == null ? '' : String(f.folder_id),
+        net: networkValue(f.proxy_mode, f.proxy_id),
+        interval: f.interval_override ? f.interval_override / 60 : 0,
+        enabled: f.enabled,
+      };
+  }
+  // ?edit=<id> (from the reader's feed header) opens that feed's editor
+  const initial = data.feedById.get(Number(router.query.get('edit')));
+  if (initial) edit(initial);
+  $effect(() => {
+    if (initial) document.querySelector('.table__row.is-open')?.scrollIntoView({ block: 'center' });
   });
 
-  function status(f: Feed): string {
-    if (!f.enabled) return f.paused_reason ? `已暂停：${f.paused_reason}` : '已停用';
-    if (f.error_count > 0) return `出错 ${f.error_count} 次：${f.last_error ?? ''}`;
-    if (f.last_success_at == null) return '等待首次抓取';
-    return `正常 · ${relative(f.last_success_at)}更新`;
-  }
-
-  function proxyBody(mode: ProxyMode, id: number | null): { proxy_mode: ProxyMode; proxy_id: number | null } {
-    return { proxy_mode: mode, proxy_id: mode === 'proxy' ? id : null };
-  }
-
-  async function discover(e: SubmitEvent): Promise<void> {
-    e.preventDefault();
-    busy = true;
-    addError = null;
-    candidates = [];
+  async function save(ev: SubmitEvent, f: Feed): Promise<void> {
+    ev.preventDefault();
+    if (saving || !v.check(form)) return;
+    saving = true;
     try {
-      const r = await api<{ candidates: Candidate[] }>('POST', '/feeds/discover', { url, ...proxyBody(proxyMode, proxyId) });
-      candidates = r.candidates;
-      chosen = r.candidates[0]?.url ?? '';
-    } catch (err) {
-      addError = errorMessage(err);
-    } finally {
-      busy = false;
-    }
-  }
-
-  async function subscribe(): Promise<void> {
-    busy = true;
-    addError = null;
-    try {
-      const feed = await api<Feed>('POST', '/feeds', { url: chosen, folder_id: folderId, ...proxyBody(proxyMode, proxyId) });
-      message = { kind: 'ok', text: `已订阅「${feed.title}」` };
-      url = '';
-      candidates = [];
-      adding = false;
-      await Promise.all([data.loadFeeds(), data.loadCounters()]);
-    } catch (err) {
-      addError = errorMessage(err);
-    } finally {
-      busy = false;
-    }
-  }
-
-  function startEdit(f: Feed): void {
-    editing = f.id;
-    form = {
-      title: f.user_title ?? '',
-      folder: f.folder_id,
-      mode: f.proxy_mode,
-      proxy: f.proxy_id,
-      interval: f.interval_override ? Math.round(f.interval_override / 60) : 0,
-      enabled: f.enabled,
-    };
-  }
-
-  async function save(f: Feed): Promise<void> {
-    try {
-      await api<Feed>('PATCH', `/feeds/${f.id}`, {
-        title: form.title.trim() || null,
-        folder_id: form.folder,
-        ...proxyBody(form.mode, form.proxy),
-        interval: form.interval > 0 ? form.interval * 60 : null,
-        enabled: form.enabled,
-      });
+      const min = Number(ed.interval) || 0;
+      data.putFeed(
+        await api<Feed>('PATCH', `/feeds/${f.id}`, {
+          title: ed.title.trim() || null,
+          folder_id: folderId(ed.folder),
+          ...network(ed.net),
+          enabled: ed.enabled,
+          interval: min ? min * 60 : null,
+        }),
+      );
       editing = null;
-      message = { kind: 'ok', text: '已保存' };
-      await data.loadFeeds();
+      toast(tr('已保存'));
     } catch (e) {
-      message = { kind: 'error', text: errorMessage(e) };
+      toast(errorText(e));
+    } finally {
+      saving = false;
     }
   }
-
-  async function refresh(f: Feed): Promise<void> {
-    try {
-      const r = await api<RefreshResult>('POST', `/feeds/${f.id}/refresh`);
-      message =
-        r.outcome === 'failed'
-          ? { kind: 'error', text: `抓取失败：${r.error ?? ''}` }
-          : { kind: 'ok', text: r.outcome === 'updated' ? `新增 ${r.inserted} 篇，更新 ${r.updated} 篇` : '没有变化' };
-      await Promise.all([data.loadFeeds(), data.loadCounters()]);
-    } catch (e) {
-      message = { kind: 'error', text: errorMessage(e) };
-    }
+  async function refresh(f: Feed, resume = false): Promise<void> {
+    if (busy[f.id]) return;
+    busy[f.id] = true;
+    await refreshFeed(f, resume);
+    busy[f.id] = false;
   }
-
-  async function remove(f: Feed): Promise<void> {
-    if (deleting !== f.id) {
-      deleting = f.id;
-      return;
-    }
-    deleting = null;
-    try {
-      await api<void>('DELETE', `/feeds/${f.id}`);
-      message = { kind: 'ok', text: `已退订「${f.title}」` };
-      await Promise.all([data.loadFeeds(), data.loadCounters()]);
-    } catch (e) {
-      message = { kind: 'error', text: errorMessage(e) };
-    }
-  }
-
   async function refreshAll(): Promise<void> {
     try {
-      const r = await api<{ scheduled: number }>('POST', '/feeds/refresh');
-      message = { kind: 'ok', text: `已安排 ${r.scheduled} 个订阅立即抓取` };
+      await api('POST', '/feeds/refresh');
+      toast(tr('已将全部订阅加入抓取队列'));
     } catch (e) {
-      message = { kind: 'error', text: errorMessage(e) };
+      toast(errorText(e));
     }
+  }
+  function unsubscribe(el: HTMLElement, f: Feed): void {
+    confirmer.ask(el, {
+      key: `unsub${f.id}`,
+      title: tr('退订「{name}」？', { name: f.title }),
+      confirm: tr('退订'),
+      run: async () => {
+        try {
+          await api('DELETE', `/feeds/${f.id}`);
+          data.feeds = data.feeds.filter((x) => x.id !== f.id);
+          editing = null;
+          void data.loadCounters();
+          search?.focus();
+          toast(tr('已退订 {name}', { name: f.title }));
+        } catch (e) {
+          toast(errorText(e));
+        }
+      },
+    });
   }
 </script>
 
-{#snippet proxyFields(mode: ProxyMode, setMode: (m: ProxyMode) => void, id: number | null, setId: (v: number | null) => void)}
-  <label>
-    网络
-    <select value={mode} onchange={(e) => setMode(e.currentTarget.value as ProxyMode)}>
-      <option value="inherit">跟随默认设置</option>
-      <option value="direct">直连</option>
-      <option value="proxy">指定代理</option>
-    </select>
-  </label>
-  {#if mode === 'proxy'}
-    <label>
-      代理
-      <select value={id ?? ''} onchange={(e) => setId(e.currentTarget.value ? Number(e.currentTarget.value) : null)}>
-        <option value="" disabled>选择代理</option>
-        {#each proxies as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
-      </select>
-    </label>
-  {/if}
-{/snippet}
-
-{#snippet folderSelect(value: number | null, set: (v: number | null) => void)}
-  <label>
-    文件夹
-    <select value={value ?? ''} onchange={(e) => set(e.currentTarget.value ? Number(e.currentTarget.value) : null)}>
-      <option value="">未分类</option>
-      {#each data.folders as d (d.id)}<option value={d.id}>{d.name}</option>{/each}
-    </select>
-  </label>
-{/snippet}
-
-<div class="toolbar">
-  <button class="primary" onclick={() => (adding = !adding)}>{adding ? '收起' : '＋ 添加订阅'}</button>
-  <button onclick={refreshAll}>全部刷新</button>
+<PageHead title={tr('订阅')} desc={tr('{n} 个订阅，{unread} 篇未读', { n: data.feeds.length, unread: data.unread })}>
+  {#snippet actions()}
+    <button type="button" class="btn" onclick={refreshAll}><Icon id="refresh" /><span class="btn__label">{tr('全部刷新')}</span></button>
+    <button type="button" class="btn btn--primary" onclick={() => shell.open('add')}
+      ><Icon id="plus" /><span class="btn__label">{tr('添加订阅')}</span></button
+    >
+  {/snippet}
+</PageHead>
+<div class="filterbar">
+  <span class="search"
+    ><Icon id="search" cls="search__icon" /><input
+      class="input search__input"
+      type="text"
+      role="searchbox"
+      autocomplete="off"
+      spellcheck="false"
+      aria-label={tr('筛选订阅')}
+      placeholder={tr('按标题或网址筛选')}
+      bind:value={query}
+      bind:this={search}
+    /></span
+  >
+  <div class="tabs" role="group" aria-label={tr('状态')}>
+    <button type="button" class="tabs__item" aria-pressed={!problemsOnly} onclick={() => (problemsOnly = false)}
+      >{tr('全部')}<span class="tabs__count">{num(data.feeds.length)}</span></button
+    >
+    <button type="button" class="tabs__item" aria-pressed={problemsOnly} onclick={() => (problemsOnly = true)}
+      >{tr('异常')}<span class="tabs__count">{num(data.problems.length)}</span></button
+    >
+  </div>
 </div>
-
-{#if message}
-  <p class="banner" class:error={message.kind === 'error'} class:ok={message.kind === 'ok'} role="status">{message.text}</p>
-{/if}
-
-{#if adding}
-  <form class="card stack" onsubmit={discover}>
-    <label>
-      网址
-      <input type="text" inputmode="url" bind:value={url} placeholder="https://example.com/feed.xml 或网站首页" required />
-    </label>
-    {@render proxyFields(proxyMode, (m) => (proxyMode = m), proxyId, (v) => (proxyId = v))}
-    <button disabled={busy}>{busy && candidates.length === 0 ? '查找中…' : '查找订阅源'}</button>
-    {#if candidates.length}
-      <fieldset>
-        <legend>找到的订阅源</legend>
-        {#each candidates as c (c.url)}
-          <label class="radio">
-            <input type="radio" name="candidate" value={c.url} bind:group={chosen} />
-            <span>{c.title ?? c.url}<br /><small class="muted">{c.url}</small></span>
-          </label>
-        {/each}
-      </fieldset>
-      {@render folderSelect(folderId, (v) => (folderId = v))}
-      <button type="button" class="primary" disabled={busy || !chosen} onclick={subscribe}>订阅</button>
-    {/if}
-    {#if addError}<p class="banner error" role="alert">{addError}</p>{/if}
-    <p class="hint">GitHub 仓库的 Releases / Commits / Tags 请在 <a href="/settings/github">GitHub</a> 分区订阅。</p>
-  </form>
-{/if}
-
-<ul class="rows">
-  {#each data.feeds as f (f.id)}
-    <li class="row" class:dim={!f.enabled}>
-      <div class="main">
-        <a href="/feed/{f.id}" class="title">{f.title}{#if f.github}<span class="tag">GitHub</span>{/if}</a>
-        <small class="muted url">{f.url}</small>
-        <small class:error-text={f.error_count > 0 || !f.enabled}>{status(f)}</small>
-        <small class="muted">
-          {f.folder_id != null ? (data.folderById.get(f.folder_id)?.name ?? '') : '未分类'}
-          · {f.interval_override ? `每 ${duration(f.interval_override)}` : '自适应间隔'}
-          · 下次 {relative(f.next_fetch_at)}
-          {#if f.proxy_mode !== 'inherit'}· {f.proxy_mode === 'direct' ? '直连' : `代理 ${proxies.find((p) => p.id === f.proxy_id)?.name ?? ''}`}{/if}
-        </small>
-      </div>
-      <div class="actions">
-        <button class="small" onclick={() => refresh(f)}>刷新</button>
-        <button class="small" onclick={() => (editing === f.id ? (editing = null) : startEdit(f))}>编辑</button>
-        <button class="small" class:danger={deleting === f.id} onclick={() => remove(f)}
-          >{deleting === f.id ? '确认退订' : '退订'}</button
-        >
-      </div>
-      {#if editing === f.id}
-        <form
-          class="edit stack"
-          onsubmit={(e) => {
-            e.preventDefault();
-            void save(f);
-          }}
-        >
-          <label>标题 <input bind:value={form.title} placeholder={f.source_title} maxlength="300" /></label>
-          {@render folderSelect(form.folder, (v) => (form.folder = v))}
-          {@render proxyFields(form.mode, (m) => (form.mode = m), form.proxy, (v) => (form.proxy = v))}
-          <label>
-            抓取间隔（分钟，0 = 自适应）
-            <input type="number" min="0" max="1440" bind:value={form.interval} />
-          </label>
-          <label class="check"><input type="checkbox" bind:checked={form.enabled} /> 启用抓取</label>
-          <div class="toolbar">
-            <button class="primary">保存</button>
-            <button type="button" onclick={() => (editing = null)}>取消</button>
+{#if groups.length}
+  <ul class="table">
+    {#each groups as g (g.key)}
+      <li class="table__group"><span>{g.name}</span><span class="count">{g.feeds.length}</span></li>
+      {#each g.feeds as f (f.id)}
+        {@const open = editing === f.id}
+        {@const st = feedStatus(f)}
+        <li class="table__row" class:is-off={!f.enabled} class:is-open={open}>
+          <div class="table__main">
+            <div class="table__title">
+              <Mono title={f.title} /><a class="table__name" href="/feed/{f.id}" dir="auto">{f.title}</a>
+              {#if f.github}<span class="tag">GitHub</span>{/if}
+              {#if f.github?.private}<span class="tag tag--warn">{tr('非公开')}</span>{/if}
+            </div>
+            <div class="table__url table__indent">{f.url}</div>
+            <div class="table__sub table__indent">
+              <Status feed={f} /><span>{f.interval_override ? tr('每 {duration}', { duration: duration(f.interval_override) }) : tr('自适应间隔')}</span>
+              {#if f.enabled}<span>{tr('下次 {time}', { time: relative(f.next_fetch_at) })}</span>{/if}
+              <span>{proxyLabel(f)}</span>
+            </div>
           </div>
-        </form>
-      {/if}
-    </li>
-  {:else}
-    <li class="muted">还没有订阅。</li>
-  {/each}
-</ul>
-
-<style>
-  .url {
-    overflow-wrap: anywhere;
-  }
-  .title {
-    font-weight: 600;
-    text-decoration: none;
-    color: var(--text);
-  }
-  .edit {
-    flex-basis: 100%;
-    margin-top: 0.5rem;
-  }
-  .radio {
-    display: flex;
-    gap: 0.5rem;
-    align-items: flex-start;
-    overflow-wrap: anywhere;
-  }
-  fieldset {
-    border: 1px solid var(--border);
-    border-radius: 6px;
-  }
-</style>
+          <div class="table__actions">
+            {#if f.enabled}
+              <IconButton icon="refresh" label={tr('刷新 {name}', { name: f.title })} busy={busy[f.id]} onclick={() => refresh(f)} />
+            {:else}
+              <IconButton icon="play" label={tr('恢复抓取 {name}', { name: f.title })} busy={busy[f.id]} onclick={() => refresh(f, true)} />
+            {/if}
+            <IconButton icon="edit" label={tr('编辑 {name}', { name: f.title })} aria-expanded={open} onclick={() => edit(f)} />
+          </div>
+          {#if open}
+            <form method="post" novalidate class="table__edit" bind:this={form} use:v.attach onsubmit={(ev) => save(ev, f)}>
+              {#if st.kind === 'error' || st.kind === 'paused'}
+                <Notice
+                  kind={st.kind === 'error' ? 'danger' : 'warn'}
+                  title={st.text}
+                  body={tr('上次成功 {success}，上次尝试 {attempt}', { success: relative(f.last_success_at), attempt: relative(f.last_fetched_at) })}
+                />
+              {/if}
+              <div class="formgrid">
+                <Field id="ef-title" label={tr('标题')} hint={tr('留空则使用 Feed 自带的标题')}>
+                  <input class="input" id="ef-title" name="title" maxlength="300" placeholder={f.source_title} bind:value={ed.title} />
+                </Field>
+                <Field id="ef-folder" label={trc('field', '文件夹')}><Dropdown id="ef-folder" options={folderOptions()} bind:value={ed.folder} /></Field>
+                <Field id="ef-net" label={tr('网络')}><Dropdown id="ef-net" options={networkOptions()} bind:value={ed.net} /></Field>
+                <Field id="ef-interval" label={tr('抓取间隔')} hint={tr('0 表示按更新频率自适应')} error={v.errors['ef-interval']}>
+                  <NumInput id="ef-interval" unit={tr('分钟')} min="0" max="1440" bind:value={ed.interval} />
+                </Field>
+              </div>
+              <label class="check"
+                ><input type="checkbox" role="switch" class="switch" name="enabled" bind:checked={ed.enabled} /><span class="check__text"
+                  ><span class="check__label">{tr('启用抓取')}</span>{#if !f.enabled}<span class="check__hint">{tr('恢复启用会清除自动暂停并立即抓取')}</span>{/if}</span
+                ></label
+              >
+              <div class="formactions">
+                <button
+                  type="button"
+                  class="btn btn--danger"
+                  aria-haspopup="dialog"
+                  aria-expanded={confirmer.open(`unsub${f.id}`)}
+                  onclick={(ev) => unsubscribe(ev.currentTarget, f)}>{tr('退订')}</button
+                >
+                <span class="spacer"></span>
+                <button type="button" class="btn" onclick={() => edit(null)}>{tr('取消')}</button>
+                <button class="btn btn--primary" class:is-busy={saving} aria-busy={saving || undefined}>{tr('保存')}</button>
+              </div>
+            </form>
+          {/if}
+        </li>
+      {/each}
+    {/each}
+  </ul>
+{:else}
+  <div class="empty empty--inline">
+    <Icon id="search" cls="empty__icon" />
+    <p class="empty__title">{problemsOnly && !query.trim() ? tr('没有出错或已停用的订阅') : tr('没有匹配的订阅')}</p>
+  </div>
+{/if}

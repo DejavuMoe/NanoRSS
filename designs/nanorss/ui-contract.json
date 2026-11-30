@@ -1,0 +1,159 @@
+{
+  "schemaVersion": 2,
+  "project": {
+    "name": "NanoRSS",
+    "slug": "nanorss",
+    "surfaceType": "operational"
+  },
+  "content": {
+    "defaultProfile": "operational-strict",
+    "inventory": "content-inventory.json",
+    "approvedCopySources": []
+  },
+  "designSources": null,
+  "surfaces": [
+    {
+      "id": "nanorss-app",
+      "contentProfile": "operational-strict",
+      "prototype": {
+        "entry": "index.html",
+        "assetPath": "index.html",
+        "files": [
+          "app.css",
+          "app.js",
+          "fixtures.js",
+          "i18n.js",
+          "index.html",
+          "styles/params.js",
+          "styles/tokens.css"
+        ],
+        "states": [
+          "reader",
+          "reader-list",
+          "reader-feed-error",
+          "reader-feed-paused",
+          "reader-mark-all",
+          "reader-caught-up",
+          "reader-first-run",
+          "reader-loading",
+          "reader-error",
+          "reader-nav-open",
+          "reader-help",
+          "reader-focus",
+          "reader-command",
+          "add",
+          "add-found",
+          "add-github",
+          "add-failed",
+          "settings",
+          "settings-feeds",
+          "settings-feeds-errors",
+          "settings-feed-edit",
+          "settings-folders",
+          "settings-github",
+          "settings-public",
+          "settings-public-off",
+          "settings-proxies",
+          "settings-opml",
+          "settings-general",
+          "settings-general-menu",
+          "settings-account",
+          "settings-account-invalid",
+          "login",
+          "login-limited",
+          "setup"
+        ],
+        "stableIds": [
+          "reader",
+          "help",
+          "command-palette",
+          "add-subscription",
+          "settings-index",
+          "settings-feeds",
+          "settings-folders",
+          "settings-github",
+          "settings-public",
+          "settings-proxies",
+          "settings-opml",
+          "settings-general",
+          "settings-account",
+          "login",
+          "setup"
+        ]
+      },
+      "production": {
+        "routeOrWindow": "/unread, /all, /starred, /feed/:id, /folder/:id, ?entry=:id, /settings, /settings/:section, login/setup gates",
+        "files": [
+          "web/index.html",
+          "web/public/i18n/en.json",
+          "web/src/App.svelte",
+          "web/src/main.ts",
+          "web/src/lib/",
+          "web/src/reader/",
+          "web/src/routes/",
+          "web/src/dialogs/",
+          "web/src/ui/",
+          "web/src/styles/tokens.css",
+          "web/src/styles/app.css"
+        ],
+        "interfaces": [
+          "/api/v1/auth/*",
+          "/api/v1/counters",
+          "/api/v1/folders*",
+          "/api/v1/feeds*",
+          "/api/v1/entries*",
+          "/api/v1/proxies*",
+          "/api/v1/github/*",
+          "/api/v1/collections*",
+          "/api/v1/settings",
+          "/api/v1/opml/*",
+          "/api/v1/system/*"
+        ],
+        "tests": [
+          "pnpm check (svelte-check, no warnings)",
+          "pnpm build + bundle budget (CI)"
+        ]
+      },
+      "status": "implemented"
+    },
+    {
+      "id": "public-page",
+      "contentProfile": "operational-strict",
+      "prototype": {
+        "entry": "public.html",
+        "assetPath": "public.html",
+        "files": [
+          "public.css",
+          "public.html",
+          "styles/params.js",
+          "styles/tokens.css"
+        ],
+        "states": [
+          "public",
+          "public-en",
+          "public-empty"
+        ],
+        "stableIds": [
+          "public-page"
+        ]
+      },
+      "production": {
+        "routeOrWindow": "/p/{slug}",
+        "files": [
+          "src/public/mod.rs",
+          "src/public/style.css",
+          "src/web/public.rs"
+        ],
+        "interfaces": [
+          "GET /p/{slug}",
+          "GET /p/{slug}/{file}"
+        ],
+        "tests": [
+          "src/public/tests.rs",
+          "src/web/public.rs (html_varies_by_language)"
+        ]
+      },
+      "status": "implemented"
+    }
+  ]
+}
