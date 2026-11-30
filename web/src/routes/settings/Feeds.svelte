@@ -217,6 +217,7 @@
       <button type="button" class="primary" disabled={busy || !chosen} onclick={subscribe}>订阅</button>
     {/if}
     {#if addError}<p class="banner error" role="alert">{addError}</p>{/if}
+    <p class="hint">GitHub 仓库的 Releases / Commits / Tags 请在 <a href="/settings/github">GitHub</a> 分区订阅。</p>
   </form>
 {/if}
 
@@ -224,7 +225,7 @@
   {#each data.feeds as f (f.id)}
     <li class="row" class:dim={!f.enabled}>
       <div class="main">
-        <a href="/feed/{f.id}" class="title">{f.title}</a>
+        <a href="/feed/{f.id}" class="title">{f.title}{#if f.github}<span class="tag">GitHub</span>{/if}</a>
         <small class="muted url">{f.url}</small>
         <small class:error-text={f.error_count > 0 || !f.enabled}>{status(f)}</small>
         <small class="muted">

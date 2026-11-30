@@ -5,6 +5,7 @@ mod admin;
 mod api_tests;
 mod auth;
 mod feeds;
+mod github;
 mod reading;
 mod security;
 mod static_files;
@@ -36,6 +37,7 @@ struct Inner {
     config: Config,
     store: Store,
     fetcher: Arc<Fetcher>,
+    github: Arc<crate::github::GitHub>,
     hasher: crate::auth::Hasher,
     kek_source: KekSource,
     /// One-time token printed at startup while no user exists.
@@ -52,6 +54,7 @@ impl AppState {
         config: Config,
         store: Store,
         fetcher: Arc<Fetcher>,
+        github: Arc<crate::github::GitHub>,
         hasher: crate::auth::Hasher,
         kek_source: KekSource,
         setup_token: Option<String>,
@@ -63,6 +66,7 @@ impl AppState {
                 config,
                 store,
                 fetcher,
+                github,
                 hasher,
                 kek_source,
                 setup_token: Mutex::new(setup_token),
@@ -81,12 +85,26 @@ impl AppState {
         http: crate::safehttp::SafeHttp,
         setup_token: Option<String>,
     ) -> Self {
+        Self::for_tests_github(dir, vars, http, setup_token, crate::github::Endpoints::default()).await
+    }
+
+    /// [`Self::for_tests`] with GitHub served from `github`.
+    #[cfg(test)]
+    pub async fn for_tests_github(
+        dir: &std::path::Path,
+        vars: &[(&str, &str)],
+        http: crate::safehttp::SafeHttp,
+        setup_token: Option<String>,
+        github: crate::github::Endpoints,
+    ) -> Self {
         let store = Store::open(dir).unwrap();
         let kek = crate::secret::Kek::from_bytes(&[7u8; 32]).unwrap();
         let keyring = store.write(move |tx| crate::secret::Keyring::init(tx, &kek, 1)).await.unwrap();
         let fetcher = Fetcher::new(store.clone(), Arc::new(http), Arc::new(keyring), 4, 2);
+        let github = crate::github::GitHub::new(store.clone(), fetcher.clone(), github);
         let config = Config::for_tests_with(dir, vars);
-        Self::new(config, store, fetcher, crate::auth::Hasher::for_tests(), KekSource::External, setup_token)
+        let hasher = crate::auth::Hasher::for_tests();
+        Self::new(config, store, fetcher, github, hasher, KekSource::External, setup_token)
     }
 
     fn setup_token(&self) -> Option<String> {
@@ -120,6 +138,8 @@ pub fn router(state: AppState) -> Router {
         .route("/proxies", get(admin::list_proxies).post(admin::create_proxy))
         .route("/proxies/{id}", patch(admin::update_proxy).delete(admin::delete_proxy))
         .route("/proxies/{id}/test", post(admin::test_proxy))
+        .route("/github/token", get(github::get_token).put(github::put_token).delete(github::delete_token))
+        .route("/github/repos", post(github::add_repo))
         .route("/settings", get(admin::get_settings).patch(admin::update_settings))
         .route("/opml/export", get(feeds::export_opml))
         .route("/opml/import", post(feeds::import_opml).layer(DefaultBodyLimit::max(crate::opml::MAX_BYTES)))

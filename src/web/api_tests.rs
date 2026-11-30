@@ -3,7 +3,7 @@
 use super::*;
 use crate::safehttp::{Options, Policy, SafeHttp};
 use crate::secret::Keyring;
-use crate::testutil::{http_server, path, resp};
+use crate::testutil::{header as head_header, http_server, path, resp};
 use axum::body::Body;
 use axum::http::{HeaderMap, Method};
 use serde_json::{Value, json};
@@ -40,7 +40,10 @@ struct Api {
     state: AppState,
     router: Router,
     routes: Routes,
+    /// Every request head the mock server received.
+    heads: Arc<Mutex<Vec<String>>>,
     base: String,
+    port: u16,
     cookie: String,
     csrf: String,
 }
@@ -61,8 +64,10 @@ impl Reply {
 impl Api {
     async fn new() -> Self {
         let routes: Routes = Arc::default();
-        let r = routes.clone();
+        let heads: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (r, h) = (routes.clone(), heads.clone());
         let addr = http_server(move |head| {
+            h.lock().unwrap().push(head.to_owned());
             let routes = r.lock().unwrap();
             Some(routes.get(path(head)).cloned().unwrap_or_else(|| resp("404 Not Found", "", b"")))
         })
@@ -74,15 +79,22 @@ impl Api {
             max_body: 256 * 1024,
             ..Default::default()
         };
-        let http = SafeHttp::for_tests(policy, opts, &[("feeds.test", "127.0.0.1")]);
+        let hosts = [("feeds.test", "127.0.0.1"), ("api.github.test", "127.0.0.1"), ("github.test", "127.0.0.1")];
+        let http = SafeHttp::for_tests(policy, opts, &hosts);
         let dir = tempfile::tempdir().unwrap();
-        let state = AppState::for_tests(dir.path(), &[], http, Some(SETUP_TOKEN.into())).await;
+        let github = crate::github::Endpoints {
+            api: format!("http://api.github.test:{}/", addr.port()).parse().unwrap(),
+            web: format!("http://github.test:{}/", addr.port()).parse().unwrap(),
+        };
+        let state = AppState::for_tests_github(dir.path(), &[], http, Some(SETUP_TOKEN.into()), github).await;
         let mut api = Self {
             _dir: dir,
             router: router(state.clone()),
             state,
             routes,
+            heads,
             base: format!("http://feeds.test:{}", addr.port()),
+            port: addr.port(),
             cookie: String::new(),
             csrf: String::new(),
         };
@@ -443,4 +455,209 @@ async fn status_and_backup() {
     let conn = rusqlite::Connection::open(&path).unwrap();
     let n: i64 = conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0)).unwrap();
     assert_eq!(n, 1);
+}
+
+// ---- GitHub ----
+
+fn atom(entries: &[(&str, &str)]) -> Vec<u8> {
+    let entries: String = entries
+        .iter()
+        .map(|(title, link)| {
+            format!(
+                r#"<entry><id>tag:github.com,2008:{link}</id><updated>2026-11-01T00:00:00Z</updated>
+                <link rel="alternate" type="text/html" href="{link}"/><title>{title}</title>
+                <content type="html">&lt;p&gt;{title} from Atom&lt;/p&gt;</content></entry>"#
+            )
+        })
+        .collect();
+    let body = format!(
+        r#"<feed xmlns="http://www.w3.org/2005/Atom"><id>x</id><title>Atom title</title>
+        <updated>2026-11-01T00:00:00Z</updated>{entries}</feed>"#
+    );
+    resp("200 OK", "Content-Type: application/atom+xml\r\n", body.as_bytes())
+}
+
+fn api_json(v: Value) -> Vec<u8> {
+    let rate = "X-RateLimit-Limit: 5000\r\nX-RateLimit-Remaining: 4990\r\nX-RateLimit-Reset: 2000000000\r\n\
+                Content-Type: application/json\r\n";
+    resp("200 OK", rate, v.to_string().as_bytes())
+}
+
+const SHA_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const SHA_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+impl Api {
+    /// Keep backfilled history from 2026 regardless of when the test runs.
+    async fn keep_everything(&self) {
+        let r = self.patch("/settings", json!({"retain_unread_days": 3650, "retain_read_days": 3650})).await;
+        assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    }
+
+    fn requests_to(&self, host: &str) -> Vec<String> {
+        let want = format!("{host}:{}", self.port);
+        let heads = self.heads.lock().unwrap();
+        heads.iter().filter(|h| head_header(h, "host") == Some(want.as_str())).cloned().collect()
+    }
+
+    async fn entry_titles(&self, feed: i64) -> Vec<String> {
+        let r = self.get(&format!("/entries?view=all&feed_id={feed}")).await;
+        let mut t: Vec<String> =
+            r.body["items"].as_array().unwrap().iter().map(|e| e["title"].as_str().unwrap().to_owned()).collect();
+        t.sort();
+        t
+    }
+}
+
+#[tokio::test]
+async fn github_without_token_uses_atom_only() {
+    let api = Api::new().await;
+    api.keep_everything().await;
+    assert_eq!(api.get("/github/token").await.body["configured"], false);
+    api.serve("/octo/demo/releases.atom", atom(&[("v1.0.0", "https://github.com/octo/demo/releases/tag/v1.0.0")]));
+    let fix_link = format!("https://github.com/octo/demo/commit/{SHA_A}");
+    api.serve("/octo/demo/commits.atom", atom(&[("Fix", &fix_link)]));
+    api.serve("/octo/demo/tags.atom", atom(&[]));
+
+    for (body, code) in [
+        (json!({"repo": "not a repo", "sources": [{"kind": "releases"}]}), "invalid_repo"),
+        (json!({"repo": "https://gitlab.com/octo/demo", "sources": [{"kind": "releases"}]}), "invalid_repo"),
+        (json!({"repo": "octo/demo", "sources": []}), "invalid_sources"),
+        (json!({"repo": "octo/demo", "sources": [{"kind": "releases", "branch": "main"}]}), "invalid_sources"),
+        (json!({"repo": "octo/demo", "sources": [{"kind": "commits", "branch": "../x"}]}), "invalid_sources"),
+        (json!({"repo": "octo/demo", "sources": [{"kind": "releases"}], "folder_id": 99}), "invalid_folder"),
+    ] {
+        let r = api.post("/github/repos", body).await;
+        assert_eq!((r.status, r.code()), (StatusCode::UNPROCESSABLE_ENTITY, code), "{:?}", r.body);
+    }
+
+    let all = json!([{"kind": "releases"}, {"kind": "commits"}, {"kind": "tags"}]);
+    let r = api.post("/github/repos", json!({"repo": "https://github.com/octo/demo", "sources": all})).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    let feeds = r.body.as_array().unwrap().clone();
+    let titles: Vec<&str> = feeds.iter().map(|f| f["title"].as_str().unwrap()).collect();
+    assert_eq!(titles, ["octo/demo · Releases", "octo/demo · Commits", "octo/demo · Tags"]);
+    assert_eq!(feeds[1]["url"], format!("http://github.test:{}/octo/demo/commits.atom", api.port));
+    assert_eq!(feeds[0]["kind"], "github");
+    let want = json!({"owner": "octo", "name": "demo", "kind": "releases", "branch": null, "private": false});
+    assert_eq!(feeds[0]["github"], want);
+    let releases = feeds[0]["id"].as_i64().unwrap();
+    assert_eq!(api.entry_titles(releases).await, ["v1.0.0"]);
+    let key: String = api
+        .state
+        .inner
+        .store
+        .read(move |c| Ok(c.query_row("SELECT dedupe_key FROM entries WHERE feed_id = ?1", [releases], |r| r.get(0))?))
+        .await
+        .unwrap();
+    assert_eq!(key, "gh:tag:v1.0.0");
+    // A later fetch keeps our title rather than the feed's own.
+    api.state.inner.fetcher.fetch_one(releases).await.unwrap();
+    assert_eq!(api.get(&format!("/feeds/{releases}")).await.body["title"], "octo/demo · Releases");
+
+    let again = json!({"repo": "octo/demo", "sources": [{"kind": "releases"}]});
+    assert_eq!(api.post("/github/repos", again).await.status, StatusCode::CONFLICT);
+
+    // A repository whose feed does not exist leaves nothing behind.
+    let r = api.post("/github/repos", json!({"repo": "octo/missing", "sources": [{"kind": "releases"}]})).await;
+    assert_eq!((r.status, r.code()), (StatusCode::UNPROCESSABLE_ENTITY, "fetch_failed"), "{:?}", r.body);
+    assert_eq!(api.get("/feeds").await.body.as_array().unwrap().len(), 3);
+
+    // Without a token nothing ever talks to the REST API.
+    assert!(api.requests_to("api.github.test").is_empty());
+}
+
+#[tokio::test]
+async fn github_with_token_backfills_and_tracks_metadata() {
+    let api = Api::new().await;
+    api.keep_everything().await;
+    let put_token = |token: &'static str| api.send(Method::PUT, "/github/token", Some(json!({ "token": token })));
+
+    api.serve("/user", resp("401 Unauthorized", "", b"{}"));
+    let r = put_token("ghp_bad").await;
+    assert_eq!((r.status, r.code()), (StatusCode::UNPROCESSABLE_ENTITY, "invalid_token"));
+    assert_eq!(put_token("has space").await.code(), "invalid_token");
+    assert_eq!(api.get("/github/token").await.body["configured"], false);
+
+    api.serve("/user", api_json(json!({"login": "octocat"})));
+    let r = put_token(" ghp_secret1234 ").await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["last4"], "1234");
+    assert_eq!(r.body["login"], "octocat");
+    assert_eq!(r.body["state"], "valid");
+    assert_eq!(r.body["rate"]["remaining"], 4990);
+    let r = api.get("/github/token").await;
+    assert!(!String::from_utf8_lossy(&r.raw).contains("secret"));
+    let token_checks = api.requests_to("api.github.test").len();
+
+    let repo = json!({"id": 42, "full_name": "Octo/Demo", "default_branch": "main", "private": false});
+    api.serve("/repos/octo/demo", api_json(repo));
+    api.serve("/Octo/Demo/releases.atom", atom(&[("v2.0.0", "https://github.com/Octo/Demo/releases/tag/v2.0.0")]));
+    let fix_link = format!("https://github.com/Octo/Demo/commit/{SHA_A}");
+    api.serve("/Octo/Demo/commits/main.atom", atom(&[("Fix", &fix_link)]));
+    let releases_json = json!([
+        {"html_url": "https://github.com/Octo/Demo/releases/tag/v2.0.0", "tag_name": "v2.0.0", "name": "v2.0.0",
+         "body": "REST notes", "draft": false, "published_at": "2026-11-01T00:00:00Z"},
+        {"html_url": "https://github.com/Octo/Demo/releases/tag/v1.0.0", "tag_name": "v1.0.0", "name": null,
+         "body": "Old", "draft": false, "published_at": "2026-01-01T00:00:00Z"},
+        {"html_url": "https://github.com/Octo/Demo/releases/tag/v3.0.0", "tag_name": "v3.0.0", "name": "draft",
+         "body": "", "draft": true, "published_at": null}
+    ]);
+    api.serve("/repos/Octo/Demo/releases?per_page=30", api_json(releases_json));
+    let commits_json = json!([
+        {"sha": SHA_A, "html_url": fix_link,
+         "commit": {"message": "Fix", "committer": {"date": "2026-11-01T00:00:00Z"}}, "author": {"login": "a"}},
+        {"sha": SHA_B, "html_url": format!("https://github.com/Octo/Demo/commit/{SHA_B}"),
+         "commit": {"message": "Older\n\nbody", "committer": {"date": "2026-06-01T00:00:00Z"}}, "author": null}
+    ]);
+    api.serve("/repos/Octo/Demo/commits?sha=main&per_page=50", api_json(commits_json));
+
+    let sources = json!([{"kind": "releases"}, {"kind": "commits"}]);
+    let r = api.post("/github/repos", json!({"repo": "octo/demo", "sources": sources})).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    let feeds = r.body.as_array().unwrap().clone();
+    assert_eq!(feeds[0]["title"], "Octo/Demo · Releases");
+    assert_eq!(feeds[1]["title"], "Octo/Demo · Commits (main)");
+    let (releases, commits) = (feeds[0]["id"].as_i64().unwrap(), feeds[1]["id"].as_i64().unwrap());
+    // Overlapping entries are not duplicated; Atom content wins; drafts are skipped.
+    assert_eq!(api.entry_titles(releases).await, ["v1.0.0", "v2.0.0"]);
+    assert_eq!(api.entry_titles(commits).await, ["Fix", "Older"]);
+    let r = api.get(&format!("/entries?view=all&feed_id={releases}")).await;
+    let v2 = r.body["items"].as_array().unwrap().iter().find(|e| e["title"] == "v2.0.0").unwrap().clone();
+    assert_eq!(v2["summary_text"], "v2.0.0 from Atom");
+
+    // The token goes to the API host only, never to the Atom feeds.
+    let api_requests = api.requests_to("api.github.test").split_off(token_checks);
+    assert_eq!(api_requests.len(), 3, "{api_requests:#?}");
+    assert!(api_requests.iter().all(|h| head_header(h, "authorization") == Some("Bearer ghp_secret1234")));
+    let web_requests = api.requests_to("github.test");
+    assert!(!web_requests.is_empty());
+    assert!(web_requests.iter().all(|h| head_header(h, "authorization").is_none()));
+
+    // Daily metadata refresh: renamed with a new default branch ...
+    let renamed = json!({"id": 42, "full_name": "octo/renamed", "default_branch": "dev", "private": false});
+    api.serve("/repositories/42", api_json(renamed));
+    let gh = api.state.inner.github.clone();
+    assert_eq!(gh.refresh_metadata(crate::store::now() + 2 * 86_400).await.unwrap(), 1);
+    let f = api.get(&format!("/feeds/{commits}")).await.body;
+    assert_eq!(f["url"], format!("http://github.test:{}/octo/renamed/commits/dev.atom", api.port));
+    assert_eq!(f["title"], "octo/renamed · Commits (dev)");
+    assert_eq!(f["github"]["branch"], "dev");
+    let f = api.get(&format!("/feeds/{releases}")).await.body;
+    assert_eq!(f["url"], format!("http://github.test:{}/octo/renamed/releases.atom", api.port));
+
+    // ... then no longer visible: treated as private.
+    api.serve("/repositories/42", resp("404 Not Found", "", b"{}"));
+    assert_eq!(gh.refresh_metadata(crate::store::now() + 4 * 86_400).await.unwrap(), 1);
+    assert_eq!(api.get(&format!("/feeds/{releases}")).await.body["github"]["private"], true);
+
+    // A rejected token stops REST calls.
+    api.serve("/repositories/42", resp("401 Unauthorized", "", b"{}"));
+    gh.refresh_metadata(crate::store::now() + 6 * 86_400).await.unwrap();
+    assert_eq!(api.get("/github/token").await.body["state"], "invalid");
+    let before = api.requests_to("api.github.test").len();
+    gh.refresh_metadata(crate::store::now() + 8 * 86_400).await.unwrap();
+    assert_eq!(api.requests_to("api.github.test").len(), before);
+
+    assert_eq!(api.delete("/github/token").await.status, StatusCode::NO_CONTENT);
+    assert_eq!(api.get("/github/token").await.body["configured"], false);
 }
