@@ -3,6 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="text-scale" content="scale">
   <title>NanoRSS</title>
   <link rel="stylesheet" href="styles/tokens.css">
   <link rel="stylesheet" href="app.css">
@@ -105,11 +107,12 @@
   <section data-state-view="settings-general" data-screen-id="settings-general" hidden></section>
   <section data-state-view="settings-general-menu" data-screen-id="settings-general" hidden></section>
   <section data-state-view="settings-account" data-screen-id="settings-account" hidden></section>
+  <section data-state-view="settings-account-invalid" data-screen-id="settings-account" hidden></section>
 
   <section data-state-view="login" data-screen-id="login" hidden></section>
   <section data-state-view="login-limited" data-screen-id="login" hidden></section>
   <section data-state-view="setup" data-screen-id="setup" hidden></section>
 
-  <div class="toasts" id="toasts"></div>
+  <div class="toasts" id="toasts" role="region" aria-label="通知"></div>
 </body>
 </html>

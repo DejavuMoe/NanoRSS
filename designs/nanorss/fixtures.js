@@ -21,13 +21,14 @@
       proxy_mode: 'inherit', proxy_id: null, enabled: true, interval_override: null,
       next_fetch_at: NOW + 25 * M, last_fetched_at: NOW - 12 * M, last_success_at: NOW - 12 * M,
       error_count: 0, last_error: null, paused_reason: null, redirect_to: null,
-      created_at: NOW - 200 * D, github: null
+      created_at: NOW - 200 * D, github: null,
+      lang: 'zh-CN'   // RSS <language> / Atom xml:lang / JSON Feed language
     }, o, { source_title: o.source_title || o.title });
   }
 
   var feeds = [
     feed({ id: 1, title: 'Rust 周报', url: 'https://rust-weekly.example/feed.xml', site_url: 'https://rust-weekly.example/', folder_id: 1 }),
-    feed({ id: 2, title: 'Systems Notes', url: 'https://systems-notes.example/atom.xml', folder_id: 1, interval_override: 3600 }),
+    feed({ id: 2, lang: 'en', title: 'Systems Notes', url: 'https://systems-notes.example/atom.xml', folder_id: 1, interval_override: 3600 }),
     feed({ id: 3, title: '前端观察', url: 'https://fe-watch.example/rss', folder_id: 1, proxy_mode: 'direct' }),
     feed({ id: 4, title: 'Type & Grid', url: 'https://typegrid.example/feed', folder_id: 2 }),
     feed({ id: 5, title: '色彩笔记', url: 'https://color-notes.example/index.xml', folder_id: 2,
@@ -35,14 +36,14 @@
     feed({ id: 6, title: '每日简报', url: 'https://daily-brief.example/rss', folder_id: 3, proxy_mode: 'proxy', proxy_id: 1 }),
     feed({ id: 7, title: '城市与地理', url: 'https://city-geo.example/feed.xml', folder_id: 3, enabled: false,
       error_count: 10, last_error: 'dns: no such host', paused_reason: 'paused after 10 consecutive failures', last_success_at: NOW - 19 * D }),
-    feed({ id: 8, kind: 'github', title: 'example-org/fastq · Releases', url: 'https://github.com/example-org/fastq/releases.atom', folder_id: 4,
+    feed({ id: 8, lang: 'en', kind: 'github', title: 'example-org/fastq · Releases', url: 'https://github.com/example-org/fastq/releases.atom', folder_id: 4,
       github: { owner: 'example-org', name: 'fastq', kind: 'releases', branch: null, private: false } }),
-    feed({ id: 9, kind: 'github', title: 'example-org/fastq · Commits (main)', url: 'https://github.com/example-org/fastq/commits/main.atom', folder_id: 4,
+    feed({ id: 9, lang: 'en', kind: 'github', title: 'example-org/fastq · Commits (main)', url: 'https://github.com/example-org/fastq/commits/main.atom', folder_id: 4,
       github: { owner: 'example-org', name: 'fastq', kind: 'commits', branch: 'main', private: false } }),
-    feed({ id: 10, kind: 'github', title: 'example-org/internal-tools · Releases', url: 'https://github.com/example-org/internal-tools/releases.atom', folder_id: 4,
+    feed({ id: 10, lang: 'en', kind: 'github', title: 'example-org/internal-tools · Releases', url: 'https://github.com/example-org/internal-tools/releases.atom', folder_id: 4,
       github: { owner: 'example-org', name: 'internal-tools', kind: 'releases', branch: null, private: true } }),
-    feed({ id: 11, title: 'مدونة التصميم', url: 'https://design-ar.example/feed', proxy_mode: 'proxy', proxy_id: 1 }),
-    feed({ id: 12, title: 'A Very Long Newsletter Title About Distributed Systems, Databases and Everything In Between', url: 'https://long-title.example/newsletter/feed.xml?format=rss&lang=en' })
+    feed({ id: 11, lang: 'ar', title: 'مدونة التصميم', url: 'https://design-ar.example/feed', proxy_mode: 'proxy', proxy_id: 1 }),
+    feed({ id: 12, lang: 'en', title: 'A Very Long Newsletter Title About Distributed Systems, Databases and Everything In Between', url: 'https://long-title.example/newsletter/feed.xml?format=rss&lang=en' })
   ];
 
   var unread = { 1: 12, 2: 4, 3: 0, 4: 7, 5: 0, 6: 86, 7: 0, 8: 2, 9: 23, 10: 0, 11: 3, 12: 1284 };

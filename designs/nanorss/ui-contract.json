@@ -56,6 +56,7 @@
           "settings-general",
           "settings-general-menu",
           "settings-account",
+          "settings-account-invalid",
           "login",
           "login-limited",
           "setup"

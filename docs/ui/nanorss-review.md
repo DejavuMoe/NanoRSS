@@ -19,7 +19,7 @@ python .agents/skills/prototype-first-ui/scripts/pfui.py serve designs/nanorss -
 |---|---|
 | 阅读 | `reader` `reader-list` `reader-feed-error` `reader-feed-paused` `reader-mark-all` `reader-caught-up` `reader-first-run` `reader-loading` `reader-error` `reader-nav-open` `reader-focus` `reader-help` `reader-command` |
 | 添加订阅 | `add` `add-found` `add-github` `add-failed` |
-| 设置 | `settings-feeds` `settings-feeds-errors` `settings-feed-edit` `settings-folders` `settings-github` `settings-public` `settings-public-off` `settings-proxies` `settings-opml` `settings-general` `settings-general-menu` `settings-account` |
+| 设置 | `settings-feeds` `settings-feeds-errors` `settings-feed-edit` `settings-folders` `settings-github` `settings-public` `settings-public-off` `settings-proxies` `settings-opml` `settings-general` `settings-general-menu` `settings-account` `settings-account-invalid` |
 | 认证 | `login` `login-limited` `setup` |
 | 公开页 | `public.html?state=public` `public.html?state=public-empty` |
 
@@ -63,7 +63,7 @@ python .agents/skills/prototype-first-ui/scripts/pfui.py serve designs/nanorss -
 用户反馈：第三版仍有浏览器默认样式（原生下拉框的弹出列表），设置页标签和标题一样粗、分段控件被拉满整行、表单控件上下不齐、单位写在标签里、下拉箭头粗糙、`?` 提示错位，图标风格不统一。本版处理如下：
 
 - **不再出现任何浏览器绘制的控件**：
-  - 下拉框：所有 `<select>`（文件夹、网络、默认代理、代理协议）改为自绘的“仅选择”组合框（WAI-ARIA combobox + listbox）。弹出列表固定定位，最小宽度与按钮相同，下方空间不足时向上展开。键盘：↑↓ 打开和移动，Home/End，Enter/空格选择，Esc 关闭并把焦点还给按钮，Tab 关闭，输入首字跳转。点击外部、滚动或改变窗口大小时关闭。状态 `settings-general-menu` 展示展开后的样子。
+  - 下拉框：所有 `<select>`（文件夹、网络、默认代理、代理协议）改为自绘的“仅选择”组合框（WAI-ARIA combobox + listbox）。弹出列表放在顶层（`popover`），最小宽度与按钮相同，下方空间不足时向上展开。键盘：↑↓ 打开和移动，Home/End，Enter/空格选择，Esc 关闭并把焦点还给按钮，Tab 确认当前项并离开，输入首字跳转。（第六版起，选项固定的二选一/三选一改为单选分段控件，见下文。）点击外部、滚动或改变窗口大小时关闭。状态 `settings-general-menu` 展示展开后的样子。
   - 提示气泡：去掉所有 `title`（原生提示框），改为自绘 tooltip，悬停 450ms 或键盘聚焦后出现，显示名称和快捷键（如「刷新列表 [r]」），按下、滚动或离开时消失。快捷键同时写进 `aria-keyshortcuts`。
   - 数字框：隐藏原生上下箭头；单位（分钟、天、篇、条）画在同一个框内，并通过 `aria-describedby` 读出。
   - 其他：隐藏 Edge 的密码显示按钮和清除按钮、搜索框的取消按钮；自动填充不再出现浏览器的黄/蓝底色；多行文本框去掉拖拽角，改为随内容增高；添加订阅里的「网络设置」不再用原生 `<details>` 展开。
@@ -119,9 +119,60 @@ python .agents/skills/prototype-first-ui/scripts/pfui.py serve designs/nanorss -
 - **公开页面本身**（`public.html`）重新排版，信息更紧凑：
   - 页头一行：左边标题和简介，右边 RSS / Atom / JSON Feed 订阅入口，下方一条细线。
   - 文章按日期分组，日期标题吸顶；每篇一行时间列（等宽数字）加正文列：来源与作者、标题、两行摘要，附件显示类型和大小。
-  - 桌面右侧有「来源」栏，列出页面包含的文件夹和订阅；窄屏移到文章下方。
   - 只读，零 JavaScript。
 - **生产实现**：现有 `collections` 表、`/api/collections` 接口和 `/p/{slug}` 路由已经具备全部字段，前端只使用其中一行即可（首次打开时创建，默认不公开）。是否把多集合接口收窄为单页面接口，等原型批准后再定。
+
+## 第六版：统一视觉，按平台规范收紧细节
+
+用户反馈：公开页面的「来源」栏没有必要；「修改密码」表单看起来很怪；要求视觉统一、细节一致，并对照 [modern-web-guidance](https://github.com/GoogleChrome/modern-web-guidance) 找出不符合规范和最佳实践的地方。
+
+### 两处直接反馈
+
+- **公开页面去掉「来源」栏**：文章行本身已写明来源，侧栏重复且占宽。页面现在是单栏：页头、按日期分组的文章、分页。
+- **修改密码**（`settings-account`，出错状态 `settings-account-invalid`）：
+  - 去掉「确认新密码」。改为每个密码框右侧一个「显示密码」切换按钮（按下态 `aria-pressed`，图标随状态切换），看得见就不需要输两遍。
+  - 标签在上、说明紧跟标签同一行，字段宽度一致；必填用 `*`，表单顶部写明「带 * 的为必填项。」。
+  - 隐藏的用户名字段（`autocomplete="username"`）让密码管理器把新密码存到正确的账号下；新密码不能与用户名相同。
+  - 首次设置（`setup`）同样去掉重复密码。
+
+### 按平台原语重做的部分
+
+- **对话框**：添加订阅、快捷键、命令面板改为原生 `<dialog>` + `showModal()`。焦点约束、背景不可交互、Esc 都由浏览器处理；`dialog:modal` 和 `::backdrop` 设 `overscroll-behavior: contain`，背后页面不再跟着滚。点击遮罩关闭只用于没有输入的对话框；添加订阅里已经输入内容时点遮罩不会关闭，避免误丢。
+- **浮层**：确认浮层、下拉列表、提示气泡用 `popover="manual"` 放到顶层，不会被模糊背景或对话框裁切；确认浮层的 DOM 紧跟在触发按钮之后，读屏顺序正确。
+- **单选**：主题、公开页「每篇文章显示」、代理协议改为原生单选组（视觉仍是分段控件），方向键和读屏行为由浏览器提供。
+- **工具栏**：文章工具栏 `role="toolbar"`，只占一个 Tab 位，←→/Home/End 在按钮间移动（RTL 下方向相反）。「专注阅读」的名称固定，状态用 `aria-pressed`。
+- **抽屉**：窄屏侧栏打开时是模态（`role="dialog"`，列表和正文 `inert`），焦点移入；关闭后回到菜单按钮。
+- **通知**：通知区放在顶层，可手动关闭；鼠标悬停或聚焦时暂停计时；内容通过读屏播报。
+- **复制按钮**：复制成功后图标短暂变为对勾；复制失败给出提示，不再静默。
+
+### 表单
+
+- 所有表单 `method="post"` + `novalidate`，提交时由脚本统一校验：错误显示在字段下方（图标加文字，`aria-describedby` 关联），字段 `aria-invalid`，焦点移到第一个出错的字段并播报。
+- **只在交互后校验**：离开字段（blur）后才检查；出错后边输入边重新检查，改对即消失。设置页没有 `<form>` 的字段同样在保存前校验，保存条拦下无效保存；「放弃修改」清除错误。
+- 添加订阅失败（`add-failed`）不再在对话框顶部放提示条，而是作为网址字段的错误，焦点留在输入框里。
+- 输入法组字时按 Enter 不会提交（`isComposing` / `keyCode 229`）。
+- 网址、slug、Token 关闭自动纠错和首字母大写；控件都有 `name` 和正确的 `autocomplete`。
+
+### 视觉与细节
+
+- **控件高度统一**：按钮、输入框、分段控件、下拉框共用 `--control-h`，用 `min-height` 而不是 `height`，系统放大字号时不会裁字；表单里的分段控件与输入框等高。
+- **表单网格对齐**：标签和说明同一行（说明换行时整体下移），同一行的控件顶边对齐；代理表单「协议」用 `fieldset` + `legend`，与旁边输入框齐平。
+- **表单底部按钮**：放进同一组，窄屏时一起换行而不是各自掉行。
+- **当前位置**：导航当前项左侧 2px 墨色条（窄屏设置标签为底部条），与选中行、分段控件的选中边一致。
+- **滚动条**：全站 `scrollbar-color` + 细滚动条，颜色取 `--line-strong`；窄屏设置标签条隐藏滚动条，当前标签自动滚入视野。
+- **截断文字**：单行截断的标题和名称在悬停/聚焦时自动给出完整文字提示，未截断的不显示。
+- **排版**：标题 `text-wrap: balance`，说明文字 `text-wrap: pretty`；列表标题不再截断而是换行。
+- **外文订阅**：英文、阿拉伯文订阅的标题、摘要和正文带 `lang` 属性，断词、读屏发音、字体回退正确。
+- **系统设置**：`color-scheme` 让原生部件跟随明暗主题；`<meta name="text-scale">` 跟随系统字号；断点改为 `em`；刘海屏安全区留白；触屏（`pointer: coarse`）下控件和行高至少 44px、输入框字号至少 16px（iOS 不再自动放大）。
+- **动效**：「减少动态效果」下不再把所有动画改成 0.01ms，而是保留淡入淡出、去掉位移，转圈放慢。
+- **高对比模式**（forced colors）：开关、当前项条、错误文字、对话框和通知边框都改用系统色。
+
+### 有意保留的偏差
+
+- 列表行快捷操作在无悬停的设备（`hover: none`）上隐藏，触屏用文章页的底部操作栏完成同样操作。
+- 「网络」「默认代理」仍是自绘下拉框：选项随代理列表变化，数量不定，不适合单选组。
+- 浮层、对话框只有入场动画，没有退场动画。
+- 多行文本框在支持 `field-sizing: content` 的浏览器里随内容增高；不支持时显示拖拽角（`resize: vertical`）作为回退。
 
 ## 主要交互
 
@@ -204,12 +255,13 @@ python .agents/skills/prototype-first-ui/scripts/pfui.py serve designs/nanorss -
 原型里不在现有生产代码中的界面文字，在 `designs/nanorss/content-inventory.json` 里标为
 `agent-generated-task-copy` / `draft copy, pending user review`。
 
-这一类共 593 条（总 743 条），其中大部分是合成数据或无障碍标签。本版新增的主要界面文案如下：
+这一类共 609 条（总 752 条），其中大部分是合成数据或无障碍标签。本版新增的主要界面文案如下：
 
 - **命令面板**：「搜索或跳转」「搜索订阅、文件夹或命令」「没有匹配的订阅或命令」「切换主题：深色」「异常订阅」「选择 / 执行 / 关闭」。
 - **专注阅读**：「专注阅读 (f)」「退出专注」「已进入专注阅读」「已退出专注阅读」。
 - **空白与空状态**：「选择一篇文章开始阅读」「打开下一篇」「全部快捷键」「新文章抓取后会出现在这里。」。
 - **列表行**：「加星标：<标题>」「标为已读：<标题>」（图标按钮的读屏名称）。
+- **第六版**：「显示密码」「带 * 的为必填项。」校验错误「请填写<字段名>」（如「请填写网址或 GitHub 仓库」「请填写当前密码」）「至少需要 N 个字符」「不能与用户名相同」「只能使用小写字母、数字和连字符，3–64 个字符」「请输入 a–b 之间的整数」「新建文件夹」「文章工具栏」「通知」「关闭通知」「在新标签页打开 … 地址」「无法复制，请手动选中地址复制」「已复制」；添加失败改为字段错误「无法订阅这个地址（HTTP 404 Not Found）」；删除公开页「来源」栏及其文字。
 - **第五版**：确认浮层「全部标为已读？」「删除文件夹「…」？」「其中的订阅不会删除，会变为未分类。」「删除代理「…」？」「删除 GitHub Token？」「之后只能通过 Atom 获取每个仓库最近约 10 条。」「退订「…」？」「更换公开地址？」「旧链接会立即失效，已经订阅的人需要改用新地址。」「更换地址」；公开页面「公开页面」「公开这个页面」「关闭后，公开地址和订阅源都返回 404」「公开的订阅」「已选 N 个订阅」「页面信息」「显示在公开页面标题下方，可留空」「每篇文章显示」「最多输出」「更早的文章不会出现在页面和订阅源中」「只显示订阅名称」「会暴露所选订阅的地址」「打开公开页」「放弃修改」「所有修改已保存」「随文件夹」「已停用，不会输出」；公开页本身「公开阅读」「从我的订阅里挑出来的文章。」「来源」「更早的文章」「只读页面，由 NanoRSS 生成。」「还没有文章。新文章抓取后会出现在这里。」；文件夹页说明「按文件夹整理和阅读订阅；整个文件夹也可以加入公开页面。」；导入中「正在导入…」。
 - **第四版设置页**：分组名「外观」「阅读」「抓取」「数据保留」「系统」「会话」「输出内容」「危险操作」；说明「实际间隔会按订阅更新频率自适应」「订阅没有单独设置网络时使用」「星标文章永不清理。」「0 表示按更新频率自适应」「写入数据目录下的 backups/」；单位「分钟」「天」「篇」；按钮「保存设置」「立即备份」「下载 OPML」「网络设置」。
 
@@ -239,7 +291,27 @@ python .agents/skills/prototype-first-ui/scripts/pfui.py serve designs/nanorss -
 
 ## 已运行的检查
 
-本版（第四、五版）实际运行的检查：
+### 第六版实际运行的检查
+
+- `node --check`（`app.js`、`fixtures.js`）：通过。
+- `pfui.py check designs/nanorss`：0 错误；lint 警告同上一版（`.btn .icon` 触控目标误报、z-index 档位），其余为 `dom-metadata` 软提示。
+- `content_audit.py check`：通过，752 条已分类字符串（35 个状态在 1440×900 下从渲染后的 DOM 采集）。
+- **功能脚本**（ego-browser，真实点击和键盘）全部通过：
+  - 添加订阅：模态 `<dialog>`、POST 表单；空提交显示字段错误并聚焦；输入后错误消失；查找失败显示字段错误、焦点留在输入框并播报；重绘后对话框不关闭、输入保留；已输入时点遮罩不关闭；Esc 关闭、焦点回到 `+`。
+  - 快捷键对话框点遮罩关闭；命令面板为模态。
+  - 文章工具栏只有一个 Tab 位，方向键/End 移动；「专注阅读」名称固定、`aria-pressed` 切换。
+  - 提示气泡在顶层、鼠标可移入、Esc 关闭；确认浮层紧跟触发按钮、在顶层、位于按钮下方 6px 右对齐；下拉列表在顶层、有标签、Tab 确认选择并标记未保存。
+  - 主题单选切换；数字框离开后校验；保存条拦下无效保存并聚焦字段，放弃修改清除错误。
+  - 修改密码：空提交两条错误、焦点在「当前密码」；「显示密码」切换。
+  - 复制后图标变对勾；通知在顶层、被播报、悬停时超过 6 秒不消失、关闭按钮有效。
+  - 抽屉为模态、列表 `inert`、焦点移入，Esc 后回到菜单按钮。
+  - 代理表单「协议」legend、说明关联、4 个单选、与输入框顶边偏差 0px。
+  - 限流登录用键盘提交：只播报原因，不提交。
+- **抖动探测**：1440 下 67 个操作 0 报错；390 / 900 下同样只剩预期的内容变化、滚动、抽屉和弹出层。（探测脚本报告的 `scrollbarShift` 10px 是误报：文档实际布局宽度不变，只是 `clientWidth` 对预留滚动条位置的计算方式不同，改动前的 CSS 也一样。）
+- **溢出与原生控件审计**：1440 / 900 / 390 下 35 个状态，没有横向溢出、没有可见原生控件、所有表单 POST、所有控件有名称、对话框都有可访问名称、截断标题都有完整文字提示。
+- **截图目视复查**（本版截图恢复正常）：1440 的 add-failed、settings-proxies 新增表单、settings-account-invalid、setup、settings-general、reader；390 的 add-failed、reader-nav-open、代理表单、settings-account-invalid。
+
+### 第四、五版实际运行的检查
 
 - `node --check designs/nanorss/app.js`：通过。
 - `pfui.py check designs/nanorss`：0 错误。
@@ -257,7 +329,7 @@ python .agents/skills/prototype-first-ui/scripts/pfui.py serve designs/nanorss -
 
 ## 未验证
 
-- **本版所有视觉改动（第四版控件、第五版公开页面重排和设置页）都没有目视复查**，因为截图失败；需要在浏览器里打开评审台确认。
+- 第六版只截了上面列出的状态；其余状态（尤其暗色主题、公开页面去掉来源栏后的窄屏）没有逐一目视复查。
 - 读屏软件（NVDA/VoiceOver）的实际朗读。
 - 暗色主题：本版没有截图，按 token 推算。
 - macOS/iOS 上的效果只在 Windows 上看过：

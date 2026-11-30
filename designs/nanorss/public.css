@@ -1,7 +1,7 @@
 /*
  * Public page (/p/{slug}): zero JavaScript, server-rendered.
  * Same graphite tokens as the app. A dense river of entries grouped by day,
- * with the time in its own column, and a quiet side rail listing the sources.
+ * with the time in its own column. One reading column, nothing beside it.
  */
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -12,7 +12,8 @@ ol, ul { list-style: none; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--r-sm); }
 ::selection { background: color-mix(in srgb, var(--ink) 16%, transparent); }
 
-html { scrollbar-gutter: stable; }
+/* the sticky day label never covers a focused row */
+html { scrollbar-gutter: stable; scroll-padding-top: 2.75rem; scrollbar-color: var(--line-strong) transparent; }
 body {
   background: var(--surface);
   color: var(--ink);
@@ -31,14 +32,13 @@ a { color: inherit; text-decoration: none; }
 }
 
 .pub {
-  max-width: 64rem; margin: 0 auto; padding: var(--s10) var(--s8) var(--s16);
-  display: grid; grid-template-columns: minmax(0, 1fr) 14rem; grid-template-areas: "head head" "main side";
-  gap: var(--s6) var(--s12);
+  max-width: 46rem; margin: 0 auto; padding: var(--s10) var(--s8) var(--s16);
+  display: grid; gap: var(--s6);
 }
 
 /* header: title left, feed formats right, one rule underneath */
 .pub__head {
-  grid-area: head; display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between;
+  display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between;
   gap: var(--s3) var(--s6); padding-bottom: var(--s4); border-bottom: 1px solid var(--line);
 }
 .pub__brand { display: grid; gap: 2px; min-width: 0; }
@@ -54,7 +54,7 @@ a { color: inherit; text-decoration: none; }
 .pub__formats a:hover { background: var(--sunken); color: var(--ink); }
 
 /* entries */
-.pub__main { grid-area: main; min-width: 0; }
+.pub__main { min-width: 0; }
 .day + .day { margin-top: var(--s5); }
 .day__label {
   position: sticky; top: 0; z-index: 1; display: flex; align-items: baseline; gap: var(--s2);
@@ -90,29 +90,14 @@ a { color: inherit; text-decoration: none; }
 .pub__more .icon { width: 0.9375rem; height: 0.9375rem; color: var(--ink-2); }
 .pub__empty { padding-block: var(--s10); color: var(--ink-3); }
 
-/* side rail: what this page is made of */
-.pub__side { grid-area: side; position: sticky; top: var(--s6); align-self: start; padding-top: var(--s2); }
-.side__label { margin-bottom: var(--s2); color: var(--ink-3); font-size: var(--fs-xs); font-weight: 600; }
-.side__list li { display: flex; align-items: center; gap: var(--s2); min-height: 1.75rem; min-width: 0; color: var(--ink-2); font-size: var(--fs-sm); overflow-wrap: anywhere; }
-.side__folder { color: var(--ink); font-weight: 500; }
-.side__folder .icon { width: 0.9375rem; height: 0.9375rem; margin-inline: 1px; color: var(--ink-3); }
-.side__feed--child { padding-left: calc(1.125rem + var(--s2)); }
-.side__note { margin-top: var(--s4); padding-top: var(--s3); border-top: 1px solid var(--line); color: var(--ink-3); font-size: var(--fs-xs); }
-
-@media (max-width: 899px) {
-  .pub { grid-template-columns: minmax(0, 1fr); grid-template-areas: "head" "main" "side"; padding: var(--s8) var(--s6) var(--s12); }
-  .pub__side { position: static; padding-top: var(--s5); border-top: 1px solid var(--line); }
-  .side__list { display: grid; grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); column-gap: var(--s4); }
-  .side__feed--child { padding-left: 0; }
+@media (width < 56em) {
+  .pub { padding: var(--s8) var(--s6) var(--s12); }
 }
-@media (max-width: 600px) {
+@media (width < 37.5em) {
   .pub { padding: var(--s6) var(--s4) var(--s10); row-gap: var(--s4); }
   .pub__head { align-items: flex-start; flex-direction: column; }
   .pub__formats { margin-left: calc(-1 * var(--s2)); }
   .pub__formats .icon { display: none; }
   .row { grid-template-columns: 2.5rem minmax(0, 1fr); column-gap: var(--s2); }
   .pub__more { margin-left: calc(2.5rem + var(--s2)); }
-}
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { transition-duration: 1ms !important; }
 }

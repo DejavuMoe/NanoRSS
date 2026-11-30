@@ -93,6 +93,7 @@
     'settings-general': { screen: 'settings', section: 'general' },
     'settings-general-menu': { screen: 'settings', section: 'general', ddOpen: 'g-proxy' },
     'settings-account': { screen: 'settings', section: 'account' },
+    'settings-account-invalid': { screen: 'settings', section: 'account', errors: { 'a-cur': '请填写当前密码', 'a-new': '至少需要 12 个字符' }, values: { 'a-new': 'nanorss' } },
     'login': { screen: 'login' },
     'login-limited': { screen: 'login', limited: true },
     'setup': { screen: 'setup' }
@@ -111,8 +112,15 @@
     ui.busy = {};
     ui.confirmKey = ui.confirm ? 'markall' : null;
     ui.dirty = false;
+    ui.errors = ui.errors || {};
+    ui.values = ui.values || {};
+    ui.touched = {};
+    ui.reveal = {};
+    ui.copied = null;
+    if (ui.add && ui.add.step === 'failed') ui.errors['add-url'] = ADD_FAILED;
     if (ui.data === 'public-off') { ui.data = null; db.publicPage.enabled = false; db.publicPage.feed_ids = []; db.publicPage.folder_ids = []; }
     ui.publicBase = clone(db.publicPage);
+    ui.settingsBase = clone(db.settings);
     ui.cmd = { q: '', active: 0 };
     ui.dd = { open: ui.ddOpen || null, active: -1, values: {} };
     ui.list = listIds();
@@ -211,7 +219,8 @@
   function iconBtn(a, ic, label, extra, cls) {
     var m = KEY_RE.exec(label);
     var name = m ? m[1] : label;
-    return '<button type="button" class="iconbtn' + (cls ? ' ' + cls : '') + '" data-act="' + a + '" aria-label="' + name + '"' + tipAttrs(name, m && m[2]) + (extra || '') + '>' + icon(ic) + '</button>';
+    var busy = cls && cls.indexOf('is-busy') >= 0 ? ' aria-busy="true" aria-disabled="true"' : '';
+    return '<button type="button" class="iconbtn' + (cls ? ' ' + cls : '') + '" data-act="' + a + '" aria-label="' + name + '"' + tipAttrs(name, m && m[2]) + busy + (extra || '') + '>' + icon(ic) + '</button>';
   }
   function keys(list) { return list.map(function (k) { return '<kbd>' + esc(k) + '</kbd>'; }).join(''); }
   function tag(text, kind) { return '<span class="tag' + (kind ? ' tag--' + kind : '') + '">' + esc(text) + '</span>'; }
@@ -221,10 +230,13 @@
       (title ? '<span class="notice__title">' + title + '</span>' : '') + (body ? '<span>' + body + '</span>' : '') + '</div></div>';
   }
   function closeBtn() { return iconBtn('close-dialog', 'x', '关闭 (Esc)'); }
+  // Identifier fields: no autocorrect, no capitalisation, no spellcheck squiggles.
+  var IDENT = ' autocorrect="off" autocapitalize="none" spellcheck="false"';
+  var ADD_FAILED = '无法订阅这个地址（HTTP 404 Not Found）';
   // Inline switch with a label (used inside stacked forms).
   function check(label, checked, opts) {
     opts = opts || {};
-    return '<label class="check"><input type="checkbox" role="switch" class="switch"' + (checked ? ' checked' : '') + (opts.attrs || '') + '>' +
+    return '<label class="check"><input type="checkbox" role="switch" class="switch" name="' + (opts.name || 'enabled') + '"' + (checked ? ' checked' : '') + (opts.attrs || '') + '>' +
       '<span class="check__text"><span class="check__label">' + label + '</span>' + (opts.hint ? '<span class="check__hint">' + opts.hint + '</span>' : '') + '</span></label>';
   }
 
@@ -232,7 +244,7 @@
   var CONFIRM = {};
   function confirmBtn(key, label, o) {
     CONFIRM[key] = o;
-    return '<button type="button" class="' + (o.cls || 'act act--danger') + '" data-act="ask" data-key="' + key + '"' + popAttrs(key) + '>' + label + '</button>';
+    return '<button type="button" class="' + (o.cls || 'act act--danger') + '" data-act="ask" data-key="' + key + '"' + popAttrs(key) + '>' + label + '</button>' + (ui.confirmKey === key ? confirmPop() : '');
   }
   function popAttrs(key) {
     var open = ui.confirmKey === key;
@@ -241,7 +253,7 @@
   function confirmPop() {
     var k = ui.confirmKey, o = k && CONFIRM[k];
     if (!o) return '';
-    return '<div class="pop" id="pop" role="alertdialog" aria-labelledby="pop-title"' + (o.body ? ' aria-describedby="pop-body"' : '') + '>' +
+    return '<div class="pop" id="pop" role="alertdialog" popover="manual" aria-labelledby="pop-title"' + (o.body ? ' aria-describedby="pop-body"' : '') + '>' +
       '<p class="pop__title" id="pop-title">' + o.title + '</p>' + (o.body ? '<p class="pop__body" id="pop-body">' + o.body + '</p>' : '') +
       '<div class="pop__actions"><button type="button" class="btn btn--sm" data-act="ask" data-key="">取消</button>' +
       '<button type="button" class="btn btn--sm ' + (o.safe ? 'btn--primary' : 'btn--danger-solid') + '" data-act="' + o.act + '"' + (o.data || '') + '>' + o.confirm + '</button></div></div>';
@@ -261,12 +273,13 @@
     if (open && ui.dd.active < 0) ui.dd.active = idx;
     return '<button type="button" class="dd' + (opts.cls ? ' ' + opts.cls : '') + '" id="' + id + '" role="combobox" aria-haspopup="listbox" aria-controls="' + id + '-menu" aria-expanded="' + open + '"' +
       (open ? ' aria-activedescendant="' + id + '-opt-' + ui.dd.active + '"' : '') + ' data-act="dd-toggle" data-dd="' + id + '">' +
-      '<span class="dd__value">' + esc(options[idx][1]) + '</span>' + icon('chevron-down', 'dd__chev') + '</button>';
+      '<span class="dd__value">' + esc(options[idx][1]) + '</span>' + icon('chevron-down', 'dd__chev') + '</button>' +
+      '<input type="hidden" name="' + (opts.name || id) + '" value="' + esc(options[idx][0]) + '">' + (open ? ddMenu() : '');
   }
   function ddMenu() {
     var id = ui.dd.open, d = id && DD[id];
     if (!d) return '';
-    return '<div class="dd-menu" id="' + id + '-menu" role="listbox" aria-labelledby="' + id + '">' + d.options.map(function (o, i) {
+    return '<div class="dd-menu" id="' + id + '-menu" role="listbox" popover="manual" aria-labelledby="' + id + '-label">' + d.options.map(function (o, i) {
       var sel = o[0] === d.value;
       return '<div class="dd-menu__opt' + (i === ui.dd.active ? ' is-active' : '') + '" role="option" id="' + id + '-opt-' + i + '" aria-selected="' + sel + '" data-act="dd-pick" data-i="' + i + '">' +
         '<span class="dd-menu__label">' + esc(o[1]) + '</span>' + (sel ? icon('check', 'dd-menu__check') : '') + '</div>';
@@ -275,28 +288,55 @@
 
   // Number with its unit drawn inside the same box. Native spin buttons are hidden in CSS.
   function numInput(id, value, unit, attrs) {
-    return '<span class="num"><input class="num__input" id="' + id + '" type="number" inputmode="numeric" value="' + value + '"' + (unit ? ' aria-describedby="' + id + '-unit"' : '') + (attrs || '') + '>' +
+    var v = ui.values[id] != null ? ui.values[id] : value;
+    return '<span class="num"><input class="num__input" id="' + id + '" name="' + id + '" type="number" inputmode="numeric" value="' + esc(v) + '"' + (unit ? ' aria-describedby="' + id + '-unit"' : '') + (attrs || '') + '>' +
       (unit ? '<span class="num__unit" id="' + id + '-unit">' + unit + '</span>' : '') + '</span>';
   }
   function textInput(id, attrs) {
-    var cls = /class="/.test(attrs || '') ? '' : ' class="input"';
-    return '<input' + cls + ' id="' + id + '"' + (attrs || '') + '>';
+    attrs = attrs || '';
+    var cls = /class="/.test(attrs) ? '' : ' class="input"';
+    var name = / name="/.test(attrs) ? '' : ' name="' + id + '"';
+    var v = ui.values[id] != null && !/ value="/.test(attrs) ? ' value="' + esc(ui.values[id]) + '"' : '';
+    return '<input' + cls + ' id="' + id + '"' + name + v + attrs + '>';
   }
-  // Point the control's aria-describedby at its hint (keeping a unit reference if there is one).
-  function describe(control, id) {
-    var unit = 'aria-describedby="' + id + '-unit"';
-    if (control.indexOf(unit) >= 0) return control.replace(unit, 'aria-describedby="' + id + '-hint ' + id + '-unit"');
-    return control.replace(' id="' + id + '"', ' id="' + id + '" aria-describedby="' + id + '-hint"');
+  // Password with a show/hide toggle inside the same box. The toggle keeps one name and reports its state with aria-pressed.
+  function passInput(id, attrs) {
+    var shown = !!ui.reveal[id];
+    return '<span class="pw">' + textInput(id, ' class="input pw__input" type="' + (shown ? 'text' : 'password') + '"' + attrs) +
+      '<button type="button" class="pw__toggle" data-act="reveal" data-for="' + id + '" aria-label="显示密码" aria-pressed="' + shown + '"' + tipAttrs('显示密码') + '>' + icon(shown ? 'eye-off' : 'eye') + '</button></span>';
   }
-  // Stacked field: label above, optional hint below.
-  function field(id, label, control, hint) {
-    return '<div class="field"><label class="field__label" for="' + id + '">' + label + '</label>' + (hint ? describe(control, id) : control) +
-      (hint ? '<span class="field__hint" id="' + id + '-hint">' + hint + '</span>' : '') + '</div>';
+  // Point the control at its hint and (only while it is shown) its error, and mark it invalid.
+  function wire(control, id, hint) {
+    var err = ui.errors[id];
+    var re = new RegExp('<(input|button|textarea)\\b[^>]*\\sid="' + id + '"[^>]*>');
+    return control.replace(re, function (tag) {
+      var ids = [], m = /\saria-describedby="([^"]*)"/.exec(tag);
+      if (m) { ids = m[1].split(' '); tag = tag.replace(m[0], ''); }
+      if (hint) ids.unshift(id + '-hint');
+      if (err) ids.push(id + '-error');
+      return tag.replace(/>$/, (ids.length ? ' aria-describedby="' + ids.join(' ') + '"' : '') + (err ? ' aria-invalid="true"' : '') + '>');
+    });
+  }
+  function fieldError(id) {
+    var err = ui.errors[id];
+    return err ? '<p class="field__error" id="' + id + '-error">' + icon('alert') + '<span>' + esc(err) + '</span></p>' : '';
+  }
+  function reqMark(o) { return o && o.req ? '<span class="field__req" aria-hidden="true">*</span>' : ''; }
+  // Stacked field: one header line (label, then the format hint right after it: above the control, so autofill
+  // popups never cover it, and every field in a grid keeps the same header height), then the control and its error.
+  function field(id, label, control, hint, o) {
+    return '<div class="field"><div class="field__head"><label class="field__label" id="' + id + '-label" for="' + id + '">' + label + reqMark(o) + '</label>' +
+      (hint ? '<span class="field__hint" id="' + id + '-hint">' + hint + '</span>' : '') + '</div>' + wire(control, id, hint) + fieldError(id) + '</div>';
+  }
+  // A group of radios under one legend (fieldset), laid out exactly like a field.
+  function fieldset(id, label, control, hint) {
+    return '<fieldset class="field"' + (hint ? ' aria-describedby="' + id + '-hint"' : '') + '><legend class="field__label">' + label + '</legend>' +
+      (hint ? '<span class="field__hint" id="' + id + '-hint">' + hint + '</span>' : '') + control + '</fieldset>';
   }
   // Settings row: label and hint on the left, control on the right.
   function srow(id, label, hint, control) {
-    return '<div class="srow"><div class="srow__text">' + (id ? '<label class="srow__label" for="' + id + '">' + label + '</label>' : '<span class="srow__label">' + label + '</span>') +
-      (hint ? '<span class="srow__hint"' + (id ? ' id="' + id + '-hint"' : '') + '>' + hint + '</span>' : '') + '</div><div class="srow__control">' + (id && hint ? describe(control, id) : control) + '</div></div>';
+    return '<div class="srow"><div class="srow__text">' + (id ? '<label class="srow__label" id="' + id + '-label" for="' + id + '">' + label + '</label>' : '<span class="srow__label">' + label + '</span>') +
+      (hint ? '<span class="srow__hint"' + (id ? ' id="' + id + '-hint"' : '') + '>' + hint + '</span>' : '') + (id ? fieldError(id) : '') + '</div><div class="srow__control">' + (id ? wire(control, id, hint) : control) + '</div></div>';
   }
   function switchRow(label, hint, checked, attrs) {
     return '<label class="srow srow--switch"><span class="srow__text"><span class="srow__label">' + label + '</span>' + (hint ? '<span class="srow__hint">' + hint + '</span>' : '') + '</span>' +
@@ -313,9 +353,22 @@
       '<div class="group__card' + (opts.pad ? ' group__card--pad' : '') + '">' + body + '</div>' +
       (opts.note ? '<p class="group__note">' + opts.note + '</p>' : '') + '</section>';
   }
-  function seg(items, current, a, label) {
-    return '<div class="tabs" role="radiogroup" aria-label="' + label + '">' + items.map(function (o) {
-      return '<button type="button" class="tabs__item" role="radio" aria-checked="' + (current === o[0]) + '" tabindex="' + (current === o[0] ? '0' : '-1') + '" data-act="' + a + '" data-v="' + o[0] + '">' + o[1] + '</button>';
+  // A form that commits on submit: stacked fields in the card body, the commit row in its footer.
+  // The footer note says what submitting does, right next to the button that does it.
+  function formCard(act, title, body, foot, opts) {
+    opts = opts || {};
+    return '<form method="post" novalidate class="group" data-act-submit="' + act + '"' + (opts.attrs || '') + '><div class="group__head"><div class="group__title"><h2>' + title + '</h2></div>' + (opts.desc ? '<p class="group__desc">' + opts.desc + '</p>' : '') + '</div>' +
+      '<div class="group__card"><div class="group__body">' + body + '</div><div class="group__foot">' + (opts.note ? '<p class="group__footnote">' + opts.note + '</p>' : '') + '<div class="group__actions">' + foot + '</div></div></div></form>';
+  }
+  // Pages that are a set of settings share one sticky save bar; it is always there, so nothing moves when it activates.
+  function savebar(discard, save) {
+    var d = ui.dirty ? '' : ' disabled';
+    return '<div class="savebar' + (ui.dirty ? ' is-dirty' : '') + '"><span class="savebar__text" tabindex="-1" role="status">' + (ui.dirty ? '有未保存的修改' : '所有修改已保存') + '</span>' +
+      '<button type="button" class="btn" data-act="' + discard + '"' + d + '>放弃修改</button><button type="button" class="btn btn--primary" data-act="' + save + '"' + d + '>保存</button></div>';
+  }
+  function seg(items, current, name, label, attrs) {
+    return '<div class="tabs"' + (label ? ' role="radiogroup" aria-label="' + label + '"' : '') + '>' + items.map(function (o) {
+      return '<label class="tabs__item"><input type="radio" class="tabs__radio" name="' + name + '" value="' + o[0] + '"' + (current === o[0] ? ' checked' : '') + (attrs || '') + '>' + o[1] + '</label>';
     }).join('') + '</div>';
   }
   function searchInput(attrs) {
@@ -374,13 +427,13 @@
     var s = ui.scope;
     var title = scopeTitle(s);
     var count = scopeUnread(s);
+    CONFIRM.markall = { title: '全部标为已读？', body: '将「' + esc(title) + '」中的 ' + num(count) + ' 篇未读文章标为已读。', confirm: '全部标为已读', act: 'mark-all-confirm', safe: true };
     var html = '<header class="listbar"><div class="listbar__row">' +
-      iconBtn('open-nav', 'menu', '打开导航', '', 'menu-btn') +
+      iconBtn('open-nav', 'menu', '打开导航', ' aria-controls="nav-pane" aria-expanded="' + !!ui.navOpen + '"', 'menu-btn') +
       '<div class="listbar__title"><h1 dir="auto">' + esc(title) + '</h1>' + (s.view !== 'starred' && count ? '<span class="listbar__count"><span class="sr">，</span>' + num(count) + '<span class="sr"> 篇未读</span></span>' : '') + '</div>' +
       '<div class="listbar__tools">' + (s.view !== 'starred' ? segmented([['unread', '未读'], ['all', '全部']], s.view, 'set-view', '显示') : '') +
       iconBtn('reload', 'refresh', '刷新列表 (r)', '', ui.busy.reload ? 'is-busy' : '') +
-      (s.view !== 'starred' ? iconBtn('mark-all', 'check-all', '全部标为已读 (Shift+A)', popAttrs('markall') + (count ? '' : ' disabled')) : '') + '</div></div>';
-    CONFIRM.markall = { title: '全部标为已读？', body: '将「' + esc(title) + '」中的 ' + num(count) + ' 篇未读文章标为已读。', confirm: '全部标为已读', act: 'mark-all-confirm', safe: true };
+      (s.view !== 'starred' ? iconBtn('mark-all', 'check-all', '全部标为已读 (Shift+A)', popAttrs('markall') + (count ? '' : ' disabled')) + (ui.confirmKey === 'markall' ? confirmPop() : '') : '') + '</div></div>';
     if (s.feed != null) {
       var f = feedById(s.feed);
       var st = feedStatus(f);
@@ -393,6 +446,8 @@
     return html + '</header>';
   }
 
+  // Feed text carries the feed's own language (RSS <language>, Atom xml:lang, JSON Feed language) when it differs from the UI.
+  function langAttr(f) { return f && f.lang && f.lang !== 'zh-CN' ? ' lang="' + f.lang + '"' : ''; }
   function entryRow(e) {
     var f = feedById(e.feed_id) || {};
     var sel = ui.entry === e.id || ui.selected === e.id;
@@ -403,10 +458,10 @@
       '<span class="entry__top"><span class="entry__feed" dir="auto">' + esc(f.title) + '</span>' +
       icon('star', 'entry__star' + (e.starred ? '' : ' is-off')) + (e.starred ? '<span class="sr">已加星标</span>' : '') +
       '<time class="entry__time" datetime="' + new Date(e.sort_at * 1000).toISOString() + '">' + esc(listTime(e.sort_at)) + '</time></span>' +
-      '<span class="entry__title" dir="auto">' + (e.read ? '' : '<span class="sr">未读：</span>') + (e.title ? name : '<span class="entry__untitled">' + name + '</span>') + '</span>' +
-      (e.summary_text ? '<span class="entry__summary" dir="auto">' + esc(e.summary_text) + '</span>' : '') +
+      '<span class="entry__title" dir="auto"' + langAttr(f) + '>' + (e.read ? '' : '<span class="sr">未读：</span>') + (e.title ? name : '<span class="entry__untitled">' + name + '</span>') + '</span>' +
+      (e.summary_text ? '<span class="entry__summary" dir="auto"' + langAttr(f) + '>' + esc(e.summary_text) + '</span>' : '') +
       '</a><span class="entry__quick">' +
-      iconBtn('quick-star', 'star', (e.starred ? '取消星标：' : '加星标：') + (e.title ? esc(e.title) : '无标题'), ' data-id="' + e.id + '" aria-pressed="' + e.starred + '"', e.starred ? 'is-on' : '') +
+      iconBtn('quick-star', 'star', '星标：' + (e.title ? esc(e.title) : '无标题'), ' data-id="' + e.id + '" aria-pressed="' + e.starred + '"', e.starred ? 'is-on' : '') +
       iconBtn('quick-read', e.read ? 'unread' : 'check', (e.read ? '标为未读：' : '标为已读：') + (e.title ? esc(e.title) : '无标题'), ' data-id="' + e.id + '"') +
       '</span></li>';
   }
@@ -469,7 +524,7 @@
       return '<button type="button" class="pager__link pager__link--' + dir + '" data-act="' + dir + '"' + (n ? '' : ' disabled') + '>' +
         '<span class="pager__label">' + icon(dir === 'next' ? 'arrow-down' : 'arrow-up') + label + '</span><span class="pager__title" dir="auto">' + (n ? esc(n.title || '（无标题）') : '没有了') + '</span></button>';
     }
-    return '<header class="artbar">' +
+    return '<header class="artbar" role="toolbar" aria-label="文章工具栏">' +
       '<button type="button" class="act back-btn" data-act="close-entry">' + icon('chevron-left') + '返回列表</button>' +
       (ui.zen ? '<button type="button" class="act zen-exit" data-act="toggle-zen">' + icon('chevron-left') + '退出专注</button>' : '') +
       '<div class="artbar__nav">' + iconBtn('prev', 'chevron-up', '上一篇 (k)', prevE ? '' : ' disabled') + iconBtn('next', 'chevron-down', '下一篇 (j)', nextE ? '' : ' disabled') +
@@ -478,16 +533,16 @@
       '<button type="button" class="act" data-act="toggle-read"' + tipAttrs(readLabel, 'm') + '>' + icon(e.read ? 'unread' : 'check') + '<span class="act__label">' + readLabel + '</span></button>' +
       '<button type="button" class="act' + (e.starred ? ' is-on' : '') + '" data-act="toggle-star" aria-pressed="' + e.starred + '"' + tipAttrs(starTip, 's') + '>' + icon('star') + '<span class="act__label">' + starLabel + '</span></button>' +
       (e.url ? '<a class="act" href="' + esc(e.url) + '" target="_blank" rel="noopener noreferrer"' + tipAttrs('打开原文', 'v') + '>' + icon('external') + '<span class="act__label">原文</span></a>' : '') +
-      '<span class="artbar__sep" aria-hidden="true"></span>' +
-      iconBtn('toggle-zen', 'focus', ui.zen ? '退出专注阅读 (f)' : '专注阅读 (f)', ' aria-pressed="' + !!ui.zen + '"', 'zen-btn') +
+      '<span class="artbar__sep" role="separator" aria-orientation="vertical"></span>' +
+      iconBtn('toggle-zen', 'focus', '专注阅读 (f)', ' aria-pressed="' + !!ui.zen + '"', 'zen-btn') +
       '</div></header>' +
       '<div class="article">' +
       '<header class="article__head">' +
       '<a class="article__feed" href="/feed/' + f.id + '" data-act="go-feed" data-id="' + f.id + '">' + monogram(f.title) + '<span dir="auto">' + esc(f.title) + '</span></a>' +
-      '<h1 class="article__title" dir="auto">' + (e.url ? '<a href="' + esc(e.url) + '" target="_blank" rel="noopener noreferrer">' : '') + (e.title ? esc(e.title) : '（无标题）') + (e.url ? '</a>' : '') + '</h1>' +
+      '<h1 class="article__title" dir="auto"' + langAttr(f) + '>' + (e.url ? '<a href="' + esc(e.url) + '" target="_blank" rel="noopener noreferrer">' : '') + (e.title ? esc(e.title) : '（无标题）') + (e.url ? '</a>' : '') + '</h1>' +
       '<p class="article__meta">' + (e.author ? '<span dir="auto">' + esc(e.author) + '</span>' : '') + '<time datetime="' + new Date((e.published_at || e.sort_at) * 1000).toISOString() + '">' + esc(dateTime(e.published_at || e.sort_at)) + '</time>' + (e.url ? '<span>' + esc(hostname(e.url)) + '</span>' : '') + '</p>' +
       '</header>' +
-      '<div class="prose" dir="auto">' + content + '</div>' +
+      '<div class="prose" dir="auto"' + langAttr(f) + '>' + content + '</div>' +
       (e.enclosures && e.enclosures.length ? '<section class="enclosures"><h2>附件</h2>' + e.enclosures.map(function (x) {
         return '<a class="enclosure" href="' + esc(x.url) + '" target="_blank" rel="noopener noreferrer">' + icon('paperclip') + '<span class="enclosure__name">' + esc(x.type || '附件') + '</span><span class="muted">' + esc(hostname(x.url)) + '</span>' + (x.length ? '<span class="muted">' + bytes(x.length) + '</span>' : '') + '</a>';
       }).join('') + '</section>' : '') +
@@ -500,58 +555,62 @@
       '<button type="button" class="mact" data-act="next"' + (nextE ? '' : ' disabled') + '>' + icon('chevron-down') + '<span>下一篇</span></button></nav>';
   }
 
+  function isDrawer() { return win.matchMedia('(width < 64em)').matches; }
   function reader() {
+    var drawer = ui.navOpen && isDrawer();
+    var inert = drawer ? ' inert' : '';
     return '<div class="reader' + (ui.entry && !ui.data ? ' has-entry' : '') + (ui.navOpen ? ' nav-open' : '') + (ui.zen && ui.entry ? ' is-zen' : '') + '">' +
-      '<div class="pane pane--nav">' + sidebar() + '</div>' +
+      '<div class="pane pane--nav" id="nav-pane"' + (drawer ? ' role="dialog" aria-modal="true" aria-label="导航"' : '') + '>' + sidebar() + '</div>' +
       '<button type="button" class="scrim" data-act="close-nav" aria-label="关闭导航" tabindex="-1"></button>' +
-      '<section class="pane pane--list" aria-label="文章列表">' + listHeader() + listBody() + '</section>' +
-      '<article class="pane pane--article" aria-label="文章">' + articlePane() + '</article></div>' + dialog();
+      '<section class="pane pane--list" aria-label="文章列表"' + inert + '>' + listHeader() + listBody() + '</section>' +
+      '<article class="pane pane--article" aria-label="文章"' + inert + '>' + articlePane() + '</article></div>' + dialog();
   }
 
   /* ---------------- dialogs ---------------- */
 
   var GITHUB_RE = /^(?:https?:\/\/github\.com\/)?([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/;
 
-  function sheet(id, title, body, foot, cls) {
-    return '<div class="overlay" data-act="overlay"><div class="dialog' + (cls ? ' ' + cls : '') + '" role="dialog" aria-modal="true" aria-labelledby="' + id + '">' +
-      '<div class="dialog__head"><h2 id="' + id + '">' + title + '</h2>' + closeBtn() + '</div>' +
-      '<div class="dialog__body">' + body + '</div><div class="dialog__foot">' + foot + '</div></div></div>';
+  // Modal dialogs are native <dialog>s opened with showModal(): focus containment, inert background,
+  // Esc and the back gesture come from the platform. A dialog that collects input is a <form>.
+  function sheet(id, title, body, foot, cls, form) {
+    var inner = '<div class="dialog__head"><h1 id="' + id + '">' + title + '</h1>' + closeBtn() + '</div>' +
+      '<div class="dialog__body">' + body + '</div><div class="dialog__foot">' + foot + '</div>';
+    return '<dialog class="dialog' + (cls ? ' ' + cls : '') + '" id="dlg" aria-labelledby="' + id + '">' +
+      (form ? '<form method="post" novalidate class="dialog__form" method="post" novalidate data-act-submit="' + form + '">' + inner + '</form>' : inner) + '</dialog>';
   }
-  // Busy buttons keep their label (a spinner is drawn over it), so the footer never changes width.
-  function primary(a, label, disabled) {
-    return '<button type="button" class="btn btn--primary' + (ui.busy.add ? ' is-busy' : '') + '" data-act="' + a + '"' + (ui.busy.add ? ' aria-busy="true" aria-disabled="true"' : '') + (disabled ? ' disabled' : '') + '>' + label + '</button>';
+  // Busy buttons keep their label (a spinner is drawn over it), so the footer never changes width. Never disabled to block validation.
+  function primary(label) {
+    return '<button class="btn btn--primary' + (ui.busy.add ? ' is-busy' : '') + '"' + (ui.busy.add ? ' aria-busy="true" aria-disabled="true"' : '') + '>' + label + '</button>';
   }
 
   function addDialog() {
     var a = ui.add;
     var gh = GITHUB_RE.exec(a.value.trim());
-    var body = '<div class="field"><label class="field__label" for="add-url">网址或 GitHub 仓库</label>' +
-      '<input class="input" id="add-url" type="text" inputmode="url" autocomplete="off" spellcheck="false" value="' + esc(a.value) + '" data-act-input="add-url"' + (a.step === 'failed' ? ' aria-invalid="true" aria-describedby="add-err"' : '') + '>' +
-      '<span class="field__hint">Feed 地址、网站首页，或 <code>owner/repo</code></span></div>';
-    var foot;
+    var body = field('add-url', '网址或 GitHub 仓库', textInput('add-url', ' name="url" type="text" inputmode="url" enterkeyhint="go" autocomplete="off"' + IDENT + ' required value="' + esc(a.value) + '" data-act-input="add-url"'), 'Feed 地址、网站首页，或 <code>owner/repo</code>');
+    var foot, form;
     if (gh && a.step !== 'found') {
       body += '<p class="detected">' + icon('branch') + '<span>GitHub 仓库 <strong>' + esc(gh[1] + '/' + gh[2]) + '</strong></span></p>' +
         '<fieldset><legend class="legend">子源</legend><div class="checks-inline">' + pill('Releases', true) + pill('Commits', false) + pill('Tags', false) + '</div></fieldset>' +
         '<div class="grid2">' + field('add-folder', '文件夹', dd('add-folder', folderOptions(), '')) + field('add-net', '网络', dd('add-net', networkOptions(), 'inherit')) + '</div>';
-      foot = '<button type="button" class="btn" data-act="close-dialog">取消</button>' + primary('add-subscribe-github', '订阅');
+      foot = '<button type="button" class="btn" data-act="close-dialog">取消</button>' + primary('订阅');
+      form = 'add-subscribe-github';
     } else if (a.step === 'found') {
       body += '<fieldset><legend class="legend">找到 ' + db.candidates.length + ' 个订阅源</legend><div class="choices">' + db.candidates.map(function (c) {
         return '<label class="choice"><input type="radio" name="candidate" value="' + esc(c.url) + '"' + (a.chosen === c.url ? ' checked' : '') + '><span class="choice__text"><span>' + esc(c.title || c.url) + '</span><small>' + esc(c.url) + '</small></span></label>';
       }).join('') + '</div></fieldset><div class="grid2">' + field('add-folder', '文件夹', dd('add-folder', folderOptions(), '')) + field('add-net', '网络', dd('add-net', networkOptions(), 'inherit')) + '</div>';
-      foot = '<button type="button" class="btn" data-act="add-back">返回</button>' + primary('add-subscribe', '订阅');
+      foot = '<button type="button" class="btn" data-act="add-back">返回</button>' + primary('订阅');
+      form = 'add-subscribe';
     } else {
-      if (a.step === 'failed') {
-        body += '<div class="notice notice--danger" role="alert" id="add-err">' + icon('alert', 'notice__icon') + '<div class="notice__text"><span class="notice__title">无法订阅这个地址</span><span class="mono">HTTP 404 Not Found</span></div></div>';
-      }
       body += '<div class="disclose"><button type="button" class="disclose__toggle" data-act="add-net" aria-expanded="' + !!a.net + '" aria-controls="add-net-panel">' + icon('chevron-right') + '网络设置</button>' +
         (a.net ? '<div class="disclose__panel" id="add-net-panel">' + field('add-net', '网络', dd('add-net', networkOptions(), 'inherit')) + '</div>' : '') + '</div>';
-      foot = '<button type="button" class="btn" data-act="close-dialog">取消</button>' + primary('add-find', '查找订阅源', !a.value.trim());
+      foot = '<button type="button" class="btn" data-act="close-dialog">取消</button>' + primary('查找订阅源');
+      form = 'add-find';
     }
-    return sheet('add-title', '添加订阅', body, foot);
+    return sheet('add-title', '添加订阅', body, foot, null, form);
   }
   // Checkbox drawn as a toggle chip (GitHub sub-feeds).
   function pill(label, checked) {
-    return '<label class="pill"><input type="checkbox"' + (checked ? ' checked' : '') + '><span>' + icon('check', 'pill__on') + icon('plus', 'pill__off') + label + '</span></label>';
+    return '<label class="pill"><input type="checkbox" name="kinds" value="' + label.toLowerCase() + '"' + (checked ? ' checked' : '') + '><span>' + icon('check', 'pill__on') + icon('plus', 'pill__off') + label + '</span></label>';
   }
 
   var HELP = [
@@ -614,11 +673,11 @@
         (c.meta ? '<span class="palette__meta">' + esc(c.meta) + '</span>' : '') + (c.keys ? '<span class="palette__keys">' + keys(c.keys) + '</span>' : '') + '</div>';
     });
     if (last) html += '</div>';
-    return '<div class="overlay overlay--palette" data-act="overlay"><div class="palette" role="dialog" aria-modal="true" aria-label="搜索或跳转">' +
+    return '<dialog class="palette" id="dlg" aria-label="搜索或跳转">' +
       '<div class="palette__search">' + icon('search') + '<input id="cmd-input" class="palette__input" type="text" role="combobox" aria-expanded="true" aria-controls="cmd-list" aria-autocomplete="list"' +
       (items.length ? ' aria-activedescendant="cmd-opt-' + ui.cmd.active + '"' : '') + ' placeholder="搜索订阅、文件夹或命令" autocomplete="off" spellcheck="false" value="' + esc(ui.cmd.q) + '" data-act-input="cmd"><kbd>Esc</kbd></div>' +
       '<div class="palette__list" id="cmd-list" role="listbox" aria-label="结果">' + (html || '<p class="palette__empty">没有匹配的订阅或命令</p>') + '</div>' +
-      '<div class="palette__foot"><span>' + keys(['↑', '↓']) + '选择</span><span>' + keys(['Enter']) + '执行</span><span>' + keys(['Esc']) + '关闭</span></div></div></div>';
+      '<div class="palette__foot"><span>' + keys(['↑', '↓']) + '选择</span><span>' + keys(['Enter']) + '执行</span><span>' + keys(['Esc']) + '关闭</span></div></dialog>';
   }
 
   function dialog() {
@@ -690,7 +749,7 @@
       '<button type="button" class="btn btn--sm" data-act="edit-feed" data-id="' + f.id + '" aria-expanded="' + open + '">' + (open ? '收起' : '编辑') + '</button></div>';
     if (open) {
       var st = feedStatus(f);
-      html += '<form class="table__edit" data-act-submit="save-feed">' +
+      html += '<form method="post" novalidate class="table__edit" data-act-submit="save-feed">' +
         (st.kind === 'error' || st.kind === 'paused' ? notice(st.kind === 'error' ? 'danger' : 'warn', esc(st.text), '上次成功 ' + esc(relative(f.last_success_at)) + '，上次尝试 ' + esc(relative(f.last_fetched_at))) : '') +
         '<div class="formgrid">' +
         field('ef-title', '标题', textInput('ef-title', ' value="' + esc(f.user_title || '') + '" placeholder="' + esc(f.source_title) + '" maxlength="300"'), '留空则使用 Feed 自带的标题') +
@@ -709,7 +768,7 @@
 
   function pageFolders() {
     return pagehead('文件夹', '按文件夹整理和阅读订阅；整个文件夹也可以加入公开页面。', null) +
-      '<form class="filterbar" data-act-submit="create-folder">' + textInput('new-folder', ' placeholder="新文件夹名称" aria-label="新文件夹名称" maxlength="100" required') + '<button class="btn btn--primary">' + icon('plus') + '创建</button></form>' +
+      '<form method="post" novalidate class="inlineform" data-act-submit="create-folder">' + field('new-folder', '新建文件夹', '<div class="inlinerow">' + textInput('new-folder', ' maxlength="100" required') + '<button class="btn btn--primary">' + icon('plus') + '创建</button></div>') + '</form>' +
       '<ul class="table">' + db.folders.map(function (f, i) {
         return '<li class="table__row table__row--center" data-key="d' + f.id + '"><div class="table__main"><div class="table__title"><span class="table__lead">' + icon('folder') + '</span><a class="table__name" href="/folder/' + f.id + '">' + esc(f.name) + '</a><span class="table__meta">' + feedsIn(f.id).length + ' 个订阅</span></div></div>' +
           '<div class="table__actions">' + iconBtn('move-folder', 'arrow-up', '上移 ' + esc(f.name), ' data-i="' + i + '" data-d="-1"' + (i === 0 ? ' disabled' : '')) +
@@ -731,8 +790,9 @@
     var tokenRows = t.configured
       ? valueRow('Token', '<code>****' + esc(t.last4) + '</code>') + valueRow('账号', esc(t.login)) + valueRow('API 额度', t.rate.remaining + ' / ' + t.rate.limit + '，' + esc(relative(t.rate.reset_at)) + '重置')
       : '<div class="srow"><span class="srow__hint">未配置。没有 Token 时仅使用 Atom（最近约 10 条）。</span></div>';
-    var replace = '<form class="srow srow--form" data-act-submit="save-token"><input class="input input--mono" type="password" autocomplete="off" aria-label="GitHub Token" placeholder="' + (t.configured ? '粘贴新 Token 以替换' : 'github_pat_…') + '" required>' +
-      '<button class="btn btn--primary">校验并保存</button>' + (t.configured ? confirmBtn('token', '删除', { cls: 'btn btn--danger', title: '删除 GitHub Token？', body: '之后只能通过 Atom 获取每个仓库最近约 10 条。', confirm: '删除', act: 'delete-token' }) : '') + '</form>';
+    var replace = '<form method="post" novalidate class="srow srow--stack" data-act-submit="save-token">' + field('gh-token', t.configured ? '替换 Token' : '添加 Token', '<div class="inlinerow">' +
+      passInput('gh-token', ' name="token" autocomplete="off"' + IDENT + ' placeholder="github_pat_…" required') +
+      '<button class="btn btn--primary">校验并保存</button>' + (t.configured ? confirmBtn('token', '删除', { cls: 'btn btn--danger', title: '删除 GitHub Token？', body: '之后只能通过 Atom 获取每个仓库最近约 10 条。', confirm: '删除', act: 'delete-token' }) : '') + '</div>') + '</form>';
     return pagehead('GitHub', '订阅仓库的 Releases、Commits 或 Tags。', '<button type="button" class="btn btn--primary" data-act="open-add-github">' + icon('plus') + '订阅仓库</button>') +
       group('Token', tokenRows + replace, { badge: t.configured ? tag('有效', 'ok') : '', note: '建议使用 fine-grained personal access token：Repository access 选「Public repositories (read-only)」，不授予任何权限，有效期 90–180 天。Token 加密存储，只发送给 api.github.com。' }) +
       group('已订阅仓库', Object.keys(repos).map(function (k) {
@@ -752,9 +812,9 @@
       var on = c.enabled && r[2];
       var dis = on ? '' : ' disabled';
       return '<div class="srow srow--link' + (on ? '' : ' is-off') + '"><span class="srow__label">' + r[0] + '</span><span class="srow__url' + (r[2] ? '' : ' srow__url--none') + '">' + (r[2] ? esc(r[1]) : '未公开') + '</span>' +
-        '<span class="srow__actions">' + iconBtn('copy', 'copy', '复制 ' + r[0] + ' 地址', ' data-text="' + esc(r[1]) + '"' + dis) +
-        (on ? '<a class="iconbtn" href="' + esc(r[1]) + '" target="_blank" rel="noopener noreferrer" aria-label="打开 ' + r[0] + '"' + tipAttrs('在新标签页打开') + '>' + icon('external') + '</a>'
-          : '<button type="button" class="iconbtn" aria-label="打开 ' + r[0] + '" disabled>' + icon('external') + '</button>') + '</span></div>';
+        '<span class="srow__actions">' + iconBtn('copy', ui.copied === r[1] ? 'check' : 'copy', '复制 ' + r[0] + ' 地址', ' data-text="' + esc(r[1]) + '"' + dis, ui.copied === r[1] ? 'is-done' : '') +
+        (on ? '<a class="iconbtn" href="' + esc(r[1]) + '" target="_blank" rel="noopener noreferrer" aria-label="在新标签页打开 ' + r[0] + ' 地址"' + tipAttrs('在新标签页打开') + '>' + icon('external') + '</a>'
+          : '<button type="button" class="iconbtn" aria-label="在新标签页打开 ' + r[0] + ' 地址" disabled>' + icon('external') + '</button>') + '</span></div>';
     }).join('');
   }
 
@@ -773,7 +833,7 @@
         feedsIn(fo.id).map(function (f) { return member(f, on); }).join('');
     }).join('') + (unfiled().length ? '<div class="member member--folder member--heading"><span class="member__lead" aria-hidden="true"></span>' + icon('folder', 'member__icon') + '<span class="member__name">未分类</span></div>' + unfiled().map(function (f) { return member(f, false); }).join('') : '');
     var nFeeds = db.feeds.filter(function (f) { return !(f.github && f.github.private) && (c.feed_ids.indexOf(f.id) >= 0 || c.folder_ids.indexOf(f.folder_id) >= 0); }).length;
-    var slugCtl = '<div class="slug"><span class="affix"><span class="affix__text">/p/</span><input class="affix__input input--mono" id="slug" value="' + esc(c.slug) + '" maxlength="64" spellcheck="false" data-act-change="pub" data-field="slug"></span>' +
+    var slugCtl = '<div class="slug"><span class="affix"><span class="affix__text">/p/</span><input class="affix__input input--mono" id="slug" name="slug" value="' + esc(c.slug) + '" minlength="3" maxlength="64" pattern="[a-z0-9\\-]{3,64}" required' + IDENT + ' data-act-change="pub" data-field="slug"></span>' +
       confirmBtn('rotate', icon('refresh') + '随机地址', { cls: 'btn', title: '更换公开地址？', body: '旧链接会立即失效，已经订阅的人需要改用新地址。', confirm: '更换地址', act: 'rotate' }) + '</div>';
     var base = 'https://rss.example.org/p/' + c.slug;
     return pagehead('公开页面', '把选中的订阅和文件夹汇总到一个只读页面，同时提供 RSS、Atom 和 JSON Feed。访问不需要登录。',
@@ -784,13 +844,13 @@
       group('公开的订阅', '<div class="members">' + members + '</div>', { desc: '选中文件夹会包含其中现有及以后加入的订阅。非公开的 GitHub 仓库不会出现在公开页面。', badge: '<span class="group__count">已选 ' + nFeeds + ' 个订阅</span>' }) +
       group('页面信息', '<div class="formstack">' + field('pub-title', '标题', textInput('pub-title', ' value="' + esc(c.title) + '" maxlength="200" data-act-change="pub" data-field="title"')) +
         field('pub-desc', '简介', '<textarea class="textarea" id="pub-desc" maxlength="1000" rows="2" data-act-change="pub" data-field="description">' + esc(c.description || '') + '</textarea>', '显示在公开页面标题下方，可留空') + '</div>', { pad: true }) +
-      group('输出内容', srow(null, '每篇文章显示', null, seg([['title', '仅标题'], ['summary', '摘要'], ['full', '全文']], c.show_content, 'show-content', '每篇文章显示')) +
+      group('输出内容', srow(null, '每篇文章显示', null, seg([['title', '仅标题'], ['summary', '摘要'], ['full', '全文']], c.show_content, 'show_content', '每篇文章显示', ' data-act-change="pub" data-field="show_content"')) +
         srow('max-items', '最多输出', '更早的文章不会出现在页面和订阅源中', numInput('max-items', c.max_items, '篇', ' min="1" max="500" data-act-change="pub" data-field="max_items"')) +
         switchRow('隐藏来源网站与订阅地址', '只显示订阅名称', c.hide_source_urls, ' data-act-change="pub" data-field="hide_source_urls"') +
         switchRow('禁止搜索引擎索引', null, c.noindex, ' data-act-change="pub" data-field="noindex"') +
         switchRow('公开 OPML', '会暴露所选订阅的地址', c.publish_opml, ' data-act-change="pub" data-field="publish_opml"')) +
       '<p class="page__note">不会公开阅读状态、星标、错误信息或代理配置。</p>' +
-      '<div class="savebar' + (ui.dirty ? ' is-dirty' : '') + '"><span class="savebar__text" tabindex="-1">' + (ui.dirty ? '有未保存的修改' : '所有修改已保存') + '</span><button type="button" class="btn" data-act="discard-public"' + (ui.dirty ? '' : ' disabled') + '>放弃修改</button><button type="button" class="btn btn--primary" data-act="save-public"' + (ui.dirty ? '' : ' disabled') + '>保存</button></div>';
+      savebar('discard-public', 'save-public');
   }
 
   function pageProxies() {
@@ -811,14 +871,14 @@
   }
 
   function proxyForm() {
-    return '<form class="group" data-act-submit="save-proxy"><div class="group__head"><div class="group__title"><h2>添加代理</h2></div></div><div class="group__card group__card--pad"><div class="formgrid">' +
-      field('px-name', '名称', textInput('px-name', ' maxlength="100" required')) +
-      field('px-scheme', '协议', dd('px-scheme', [['socks5h', 'socks5h（代理端解析 DNS，推荐）'], ['socks5', 'socks5'], ['http', 'http'], ['https', 'https']], 'socks5h')) +
-      field('px-host', '主机', textInput('px-host', ' required placeholder="warpsocks" spellcheck="false"')) +
-      field('px-port', '端口', numInput('px-port', 1080, '', ' min="1" max="65535" required')) +
-      field('px-user', '用户名', textInput('px-user', ' autocomplete="off" spellcheck="false"'), '可选') +
-      field('px-pass', '密码', textInput('px-pass', ' type="password" autocomplete="new-password"'), '可选，加密存储') +
-      '</div><div class="formactions formactions--end"><button type="button" class="btn" data-act="add-proxy">取消</button><button class="btn btn--primary">保存</button></div></div></form>';
+    return formCard('save-proxy', '添加代理', '<p class="form__legend">带 <span aria-hidden="true">*</span> 的为必填项。</p><div class="formgrid">' +
+      field('px-name', '名称', textInput('px-name', ' maxlength="100" required'), null, { req: true }) +
+      fieldset('px-scheme', '协议', seg([['socks5h', 'socks5h'], ['socks5', 'socks5'], ['http', 'http'], ['https', 'https']], 'socks5h', 'scheme'), 'socks5h 由代理解析 DNS，推荐') +
+      field('px-host', '主机', textInput('px-host', ' required placeholder="warpsocks"' + IDENT), null, { req: true }) +
+      field('px-port', '端口', numInput('px-port', 1080, '', ' min="1" max="65535" required'), null, { req: true }) +
+      field('px-user', '用户名', textInput('px-user', ' autocomplete="off"' + IDENT)) +
+      field('px-pass', '密码', passInput('px-pass', ' autocomplete="new-password"'), '加密存储') +
+      '</div>', '<button type="button" class="btn" data-act="add-proxy">取消</button><button class="btn btn--primary">添加代理</button>', { note: '保存后可以在列表中测试连接。' });
   }
 
   function pageOpml() {
@@ -836,29 +896,27 @@
     var warnings = { kek_in_data_dir: '加密主密钥与数据库存放在同一目录，建议通过 NANORSS_KEK 或单独挂载的文件提供。', no_https: '未检测到 HTTPS，登录 Cookie 无法使用 Secure 标志。' };
     var proxyOpts = [['', '直连']].concat(db.proxies.map(function (p) { return [String(p.id), p.name]; }));
     return pagehead('通用', null, null) +
-      group('外观', srow(null, '主题', null, seg(THEMES, t, 'set-theme', '主题'))) +
-      '<form class="pageform" data-act-submit="save-settings">' +
-      group('阅读', switchRow('打开文章时标为已读', null, s.mark_read_on_open) +
-        switchRow('键盘快捷键', '按 <kbd>?</kbd> 查看全部快捷键', s.keyboard_shortcuts) +
-        srow('g-page', '每页文章数', null, numInput('g-page', s.page_size, '篇', ' min="10" max="100"'))) +
-      group('抓取', srow('g-interval', '默认抓取间隔', '实际间隔会按订阅更新频率自适应', numInput('g-interval', s.default_interval / 60, '分钟', ' min="5" max="1440"')) +
+      group('外观', srow(null, '主题', null, seg(THEMES, t, 'theme', '主题', ' data-act-change="theme"'))) +
+      group('阅读', switchRow('打开文章时标为已读', null, s.mark_read_on_open, ' data-act-change="gen" data-field="mark_read_on_open"') +
+        switchRow('键盘快捷键', '按 <kbd>?</kbd> 查看全部快捷键', s.keyboard_shortcuts, ' data-act-change="gen" data-field="keyboard_shortcuts"') +
+        srow('g-page', '每页文章数', null, numInput('g-page', s.page_size, '篇', ' min="10" max="100" data-act-change="gen" data-field="page_size"'))) +
+      group('抓取', srow('g-interval', '默认抓取间隔', '实际间隔会按订阅更新频率自适应', numInput('g-interval', s.default_interval / 60, '分钟', ' min="5" max="1440" data-act-change="gen" data-field="default_interval" data-scale="60"')) +
         srow('g-proxy', '默认代理', '订阅没有单独设置网络时使用', dd('g-proxy', proxyOpts, String(s.default_proxy_id || '')))) +
-      group('数据保留', srow('g-read', '已读文章', null, numInput('g-read', s.retain_read_days, '天', ' min="1" max="3650"')) +
-        srow('g-unread', '未读文章', null, numInput('g-unread', s.retain_unread_days, '天', ' min="1" max="3650"')), { note: '星标文章永不清理。' }) +
-      '<div class="formactions formactions--end"><button class="btn btn--primary">保存设置</button></div></form>' +
-      '<div class="pageform">' + st.warnings.map(function (w) { return notice('warn', null, esc(warnings[w])); }).join('') +
+      group('数据保留', srow('g-read', '已读文章', null, numInput('g-read', s.retain_read_days, '天', ' min="1" max="3650" data-act-change="gen" data-field="retain_read_days"')) +
+        srow('g-unread', '未读文章', null, numInput('g-unread', s.retain_unread_days, '天', ' min="1" max="3650" data-act-change="gen" data-field="retain_unread_days"')), { note: '星标文章永不清理。' }) +
+      savebar('discard-settings', 'save-settings') +
+      st.warnings.map(function (w) { return notice('warn', null, esc(warnings[w])); }).join('') +
       group('系统', valueRow('版本', esc(st.version)) + valueRow('启动于', esc(dateTime(st.started_at))) + valueRow('数据库', bytes(st.db_size_bytes)) + valueRow('正在抓取', st.fetching + ' 个订阅') +
-        srow(null, '备份数据库', '写入数据目录下的 <code>backups/</code>', '<button type="button" class="btn' + (ui.busy.backup ? ' is-busy' : '') + '" data-act="backup"' + (ui.busy.backup ? ' aria-busy="true" aria-disabled="true"' : '') + '>' + icon('database') + '立即备份</button>')) + '</div>';
+        srow(null, '备份数据库', '写入数据目录下的 <code>backups/</code>', '<button type="button" class="btn' + (ui.busy.backup ? ' is-busy' : '') + '" data-act="backup"' + (ui.busy.backup ? ' aria-busy="true" aria-disabled="true"' : '') + '>' + icon('database') + '立即备份</button>'));
   }
 
   function pageAccount() {
     return pagehead('账户', null, null) +
-      '<form class="group" data-act-submit="change-password"><div class="group__head"><div class="group__title"><h2>修改密码</h2></div><p class="group__desc">修改后，其他设备上的登录会退出。</p></div><div class="group__card">' +
-      '<input type="text" autocomplete="username" value="' + esc(db.username) + '" hidden readonly>' +
-      srow('a-cur', '当前密码', null, textInput('a-cur', ' type="password" autocomplete="current-password" required')) +
-      srow('a-new', '新密码', '至少 12 个字符，不能与用户名相同', textInput('a-new', ' type="password" autocomplete="new-password" minlength="12" required')) +
-      srow('a-rep', '确认新密码', null, textInput('a-rep', ' type="password" autocomplete="new-password" required')) +
-      '<div class="srow srow--foot"><button class="btn btn--primary">修改密码</button></div></div></form>' +
+      formCard('change-password', '修改密码', '<div class="formstack formstack--narrow">' +
+        '<input type="text" id="a-user" name="username" autocomplete="username" value="' + esc(db.username) + '" hidden readonly>' +
+        field('a-cur', '当前密码', passInput('a-cur', ' name="current_password" autocomplete="current-password" required')) +
+        field('a-new', '新密码', passInput('a-new', ' name="new_password" autocomplete="new-password" minlength="12" required data-differs="a-user"'), '至少 12 个字符，不能与用户名相同') + '</div>',
+        '<button class="btn btn--primary">修改密码</button>', { note: '修改后，其他设备上的登录会退出。' }) +
       group('会话', srow(null, '当前登录', esc(db.username), '<button type="button" class="btn" data-act="goto" data-state="login">' + icon('logout') + '退出登录</button>'));
   }
 
@@ -870,19 +928,18 @@
 
   function login() {
     var limited = ui.limited;
-    return '<main class="auth"><form class="auth__card" data-act-submit="login">' + authHead('/login', '登录 NanoRSS') +
-      field('l-user', '用户名', textInput('l-user', ' autocomplete="username" spellcheck="false" value="' + (limited ? 'reader' : '') + '" required')) +
-      field('l-pass', '密码', textInput('l-pass', ' type="password" autocomplete="current-password" required' + (limited ? ' aria-describedby="login-err"' : ''))) +
-      (limited ? '<div class="notice notice--danger" role="alert" id="login-err">' + icon('alert', 'notice__icon') + '<div class="notice__text"><span>尝试次数过多，请 60 秒后再试</span></div></div>' : '') +
-      '<button class="btn btn--primary btn--block btn--lg' + (ui.busy.login ? ' is-busy' : '') + '"' + (ui.busy.login ? ' aria-busy="true" aria-disabled="true"' : '') + (limited ? ' disabled' : '') + '>登录</button></form></main>';
+    return '<main class="auth"><form method="post" novalidate class="auth__card" data-act-submit="login">' + authHead('/login', '登录 NanoRSS') +
+      field('l-user', '用户名', textInput('l-user', ' name="username" autocomplete="username"' + IDENT + ' value="' + (limited ? 'reader' : '') + '" required')) +
+      field('l-pass', '密码', passInput('l-pass', ' name="password" autocomplete="current-password" enterkeyhint="done" required' + (limited ? ' aria-describedby="login-err"' : ''))) +
+      (limited ? '<div class="notice notice--danger" id="login-err">' + icon('alert', 'notice__icon') + '<div class="notice__text"><span>尝试次数过多，请 60 秒后再试</span></div></div>' : '') +
+      '<button class="btn btn--primary btn--block btn--lg' + (ui.busy.login ? ' is-busy' : '') + '"' + (ui.busy.login || limited ? ' aria-disabled="true"' : '') + (ui.busy.login ? ' aria-busy="true"' : '') + '>登录</button></form></main>';
   }
 
   function setup() {
-    return '<main class="auth"><form class="auth__card" data-act-submit="setup">' + authHead('/setup', '初始化 NanoRSS', '一次性设置令牌已打印在服务启动日志中（<code>setup_token</code>）。') +
-      field('s-token', '设置令牌', textInput('s-token', ' class="input input--mono" autocomplete="off" spellcheck="false" required')) +
-      field('s-user', '用户名', textInput('s-user', ' autocomplete="username" maxlength="64" spellcheck="false" required')) +
-      field('s-pass', '密码', textInput('s-pass', ' type="password" autocomplete="new-password" minlength="12" required'), '至少 12 个字符，避免常见密码') +
-      field('s-rep', '确认密码', textInput('s-rep', ' type="password" autocomplete="new-password" required')) +
+    return '<main class="auth"><form method="post" novalidate class="auth__card" data-act-submit="setup">' + authHead('/setup', '初始化 NanoRSS', '一次性设置令牌已打印在服务启动日志中（<code>setup_token</code>）。') +
+      field('s-token', '设置令牌', textInput('s-token', ' class="input input--mono" name="setup_token" autocomplete="one-time-code"' + IDENT + ' required')) +
+      field('s-user', '用户名', textInput('s-user', ' name="username" autocomplete="username" maxlength="64"' + IDENT + ' required')) +
+      field('s-pass', '密码', passInput('s-pass', ' name="password" autocomplete="new-password" minlength="12" required data-differs="s-user"'), '至少 12 个字符，不能与用户名相同') +
       '<button class="btn btn--primary btn--block btn--lg">创建账户</button></form></main>';
   }
 
@@ -913,7 +970,11 @@
   }
   function syncAttrs(a, b) {
     var i, at;
-    for (i = a.attributes.length - 1; i >= 0; i--) { at = a.attributes[i]; if (!b.hasAttribute(at.name)) a.removeAttribute(at.name); }
+    for (i = a.attributes.length - 1; i >= 0; i--) {
+      at = a.attributes[i];
+      // `open` on a <dialog> belongs to showModal(); removing it would close the modal on every render.
+      if (!b.hasAttribute(at.name) && !(at.name === 'open' && a.tagName === 'DIALOG')) a.removeAttribute(at.name);
+    }
     for (i = 0; i < b.attributes.length; i++) { at = b.attributes[i]; if (a.getAttribute(at.name) !== at.value) a.setAttribute(at.name, at.value); }
   }
   function morph(a, b) {
@@ -948,10 +1009,19 @@
   var fresh = true;
 
   /* custom dropdown: popover placement and option highlight without a full render */
+  // Show a popover="manual" element in the top layer (no-op where the API is missing: it is position: fixed anyway).
+  function topLayer(el, on) {
+    if (!POPOVER || !el.hasAttribute('popover')) return;
+    try {
+      if (on && !el.matches(':popover-open')) el.showPopover();
+      if (!on && el.matches(':popover-open')) el.hidePopover();
+    } catch (e) { /* detached */ }
+  }
   function placeDd() {
     var id = ui.dd.open;
     var btn = id && doc.getElementById(id), menu = id && doc.getElementById(id + '-menu');
     if (!btn || !menu) return;
+    topLayer(menu, true);
     var r = btn.getBoundingClientRect(), vw = doc.documentElement.clientWidth, vh = doc.documentElement.clientHeight, gap = 4, edge = 8;
     menu.style.minWidth = r.width + 'px';
     var below = vh - r.bottom - gap - edge, above = r.top - gap - edge;
@@ -967,6 +1037,7 @@
     var pop = doc.getElementById('pop');
     var a = pop && currentSection().querySelector('[data-pop="' + ui.confirmKey + '"]');
     if (!a) return;
+    topLayer(pop, true);
     var r = a.getBoundingClientRect(), vw = doc.documentElement.clientWidth, vh = doc.documentElement.clientHeight, gap = 6, edge = 8;
     var w = pop.offsetWidth, h = pop.offsetHeight;
     var up = r.bottom + gap + h > vh - edge && r.top - gap - h > edge;
@@ -997,26 +1068,46 @@
     if (refocus) ui.focus = '#' + id;
     render();
   }
-  function ddPick(i) {
-    var id = ui.dd.open, d = DD[id];
-    if (!d) return;
+  function ddSet(id, i) {
+    var d = DD[id];
+    if (!d || i < 0) return;
+    if (ui.dd.values[id] === d.options[i][0] || (ui.dd.values[id] == null && d.value === d.options[i][0])) return;
     ui.dd.values[id] = d.options[i][0];
+    if (id === 'g-proxy') { db.settings.default_proxy_id = d.options[i][0] ? +d.options[i][0] : null; ui.dirty = true; }
+  }
+  function ddPick(i) {
+    var id = ui.dd.open;
+    if (!DD[id]) return;
+    ddSet(id, i);
     ddClose(true);
+  }
+  function ddOpenAt(id, at) {
+    var d = DD[id];
+    if (!d) return;
+    ui.dd.open = id; ui.focus = '#' + id;
+    var cur = 0; d.options.forEach(function (o, i) { if (o[0] === d.value) cur = i; });
+    ui.dd.active = at === 'first' ? 0 : at === 'last' ? d.options.length - 1 : cur;
+    render();
   }
 
   /* tooltip: replaces native title; shows the name and the shortcut */
-  var tipEl = null, tipTimer = 0, tipFor = null;
+  var tipEl = null, tipTimer = 0, tipFor = null, tipOut = 0;
   function tipShow(el) {
     if (!el.isConnected) return;
     if (!tipEl) {
       tipEl = doc.createElement('div');
       tipEl.className = 'tip';
       tipEl.setAttribute('aria-hidden', 'true');
-      doc.body.appendChild(tipEl);
+      if (POPOVER) tipEl.setAttribute('popover', 'manual');
+      tipEl.addEventListener('pointerenter', function () { win.clearTimeout(tipOut); });
+      tipEl.addEventListener('pointerleave', function (ev) { if (!(tipFor && tipFor.contains(ev.relatedTarget))) tipSoon(); });
     }
+    if (tipEl.parentNode !== doc.body) doc.body.appendChild(tipEl);
     var k = el.dataset.tipKey;
     tipEl.innerHTML = '<span>' + esc(el.dataset.tip) + '</span>' + (k ? '<span class="tip__keys">' + keys(k === '?' ? ['?'] : k.split('+')) + '</span>' : '');
     tipEl.hidden = false;
+    topLayer(tipEl, false);
+    topLayer(tipEl, true);
     var r = el.getBoundingClientRect(), vw = doc.documentElement.clientWidth, w = tipEl.offsetWidth, h = tipEl.offsetHeight;
     var top = r.bottom + 6;
     if (top + h > doc.documentElement.clientHeight - 4) top = r.top - 6 - h;
@@ -1024,10 +1115,12 @@
     tipEl.style.left = Math.max(6, Math.min(r.left + r.width / 2 - w / 2, vw - w - 6)) + 'px';
     tipFor = el;
   }
+  function tipSoon() { win.clearTimeout(tipOut); tipOut = win.setTimeout(tipHide, 300); }
   function tipHide() {
     win.clearTimeout(tipTimer);
+    win.clearTimeout(tipOut);
     tipFor = null;
-    if (tipEl) tipEl.hidden = true;
+    if (tipEl) { topLayer(tipEl, false); tipEl.hidden = true; }
   }
   function tipLater(el) {
     tipHide();
@@ -1037,12 +1130,17 @@
   }
   doc.addEventListener('pointerover', function (ev) {
     if (ev.pointerType === 'touch') return;
+    if (tipEl && tipEl.contains(ev.target)) return;
     var el = ev.target.closest && ev.target.closest('[data-tip]');
+    if (el && el === tipFor) { win.clearTimeout(tipOut); return; }
+    if (!el && tipEl && !tipEl.hidden) { tipSoon(); return; }
     if (el !== tipFor) tipLater(el);
   });
   doc.addEventListener('pointerout', function (ev) {
     var el = ev.target.closest && ev.target.closest('[data-tip]');
-    if (el && !el.contains(ev.relatedTarget)) tipHide();
+    if (!el || el.contains(ev.relatedTarget)) return;
+    if (tipEl && !tipEl.hidden && tipEl.contains(ev.relatedTarget)) return;
+    if (tipEl && !tipEl.hidden) tipSoon(); else tipHide();
   });
   doc.addEventListener('focusin', function (ev) {
     var el = ev.target.closest && ev.target.closest('[data-tip]');
@@ -1067,36 +1165,205 @@
     renderedAt = Date.now();
     var html = ui.screen === 'settings' ? settings() : ui.screen === 'login' ? login() : ui.screen === 'setup' ? setup() : reader();
     var tpl = doc.createElement('template');
-    tpl.innerHTML = html + ddMenu() + confirmPop();
+    tpl.innerHTML = html;
     if (fresh) { sec.textContent = ''; fresh = false; }
     patchChildren(sec, tpl.content);
     placeDd();
     placePop();
     tipHide();
     var target = ui.focus ? sec.querySelector(ui.focus) : null;
-    if (!target && ui.dialog && !openDialog) target = sec.querySelector('[role="dialog"] input, [role="dialog"] button');
+    syncDialog(sec);
+    syncDrawer(sec);
+    rovingToolbars(sec);
+    markTruncated(sec);
+    syncListbar(sec);
+    revealCurrentTab(sec);
+    if (!target && ui.dialog && !openDialog) target = sec.querySelector('#dlg input:not([type="hidden"]), #dlg button');
     if (!target && !ui.dialog && openDialog) target = (opener && sec.querySelector(opener)) || sec.querySelector('.entry.is-selected .entry__link, .entry__link');
+    if (!target && navWasOpen && !ui.navOpen && isDrawer()) target = sec.querySelector('.menu-btn');
+    if (!target && !navWasOpen && ui.navOpen && isDrawer()) target = sec.querySelector('#nav-pane [aria-current="page"], #nav-pane a');
+    navWasOpen = !!ui.navOpen;
     if (target) target.focus();
     if (!ui.dialog) opener = null;
     openDialog = ui.dialog || null;
     ui.focus = null;
   }
 
-  function announce(text) {
+  var navWasOpen = false;
+
+  // One polite live region that exists from page load; messages written into it are announced reliably.
+  function announce(text, delay) {
     var a = doc.getElementById('announcer');
     a.textContent = '';
-    win.setTimeout(function () { a.textContent = text; }, 30);
+    win.setTimeout(function () { a.textContent = text; }, delay || 30);
   }
 
+  /*
+   * Toasts live in a named region. Each has a close button; the timer pauses while the pointer or
+   * focus is inside it. The text is announced through the page's live region, not by inserting a new one.
+   * Where popover is supported the region is a manual popover, so it shows above an open modal dialog.
+   */
+  var POPOVER = typeof HTMLElement !== 'undefined' && HTMLElement.prototype.hasOwnProperty('popover');
   function toast(text, action) {
     var box = doc.getElementById('toasts');
+    if (POPOVER && !box.hasAttribute('popover')) box.setAttribute('popover', 'manual');
     var t = doc.createElement('div');
     t.className = 'toast';
-    t.setAttribute('role', 'status');
-    t.innerHTML = '<span class="toast__text">' + esc(text) + '</span>' + (action ? '<button type="button" class="act" data-act="' + action.act + '" data-id="' + (action.id || '') + '">' + esc(action.label) + '</button>' : '');
+    t.innerHTML = '<span class="toast__text">' + esc(text) + '</span>' + (action ? '<button type="button" class="act" data-act="' + action.act + '" data-id="' + (action.id || '') + '">' + esc(action.label) + '</button>' : '') +
+      '<button type="button" class="iconbtn toast__close" data-act="toast-close" aria-label="关闭通知">' + icon('x') + '</button>';
     box.appendChild(t);
-    win.setTimeout(function () { t.remove(); }, 5000);
+    if (POPOVER) { try { if (box.matches(':popover-open')) box.hidePopover(); box.showPopover(); } catch (e) { /* not supported */ } }
+    announce(text);
+    var left = 5000, start = 0, timer = 0;
+    function arm() { start = Date.now(); timer = win.setTimeout(function () { dropToast(t); }, Math.max(left, 1500)); }
+    function hold() { win.clearTimeout(timer); left -= Date.now() - start; }
+    t.addEventListener('pointerenter', hold);
+    t.addEventListener('pointerleave', function () { if (!t.contains(doc.activeElement)) arm(); });
+    t.addEventListener('focusin', function (ev) { if (!t.contains(ev.relatedTarget)) hold(); });
+    t.addEventListener('focusout', function (ev) { if (!t.contains(ev.relatedTarget) && !t.matches(':hover')) arm(); });
+    arm();
   }
+  function dropToast(t) {
+    var box = doc.getElementById('toasts');
+    if (t.contains(doc.activeElement)) return;
+    t.remove();
+    if (POPOVER && !box.children.length) { try { box.hidePopover(); } catch (e) { /* not open */ } }
+  }
+
+  /* modal dialog: open the rendered <dialog> with showModal(); light dismiss where nothing would be lost */
+  function syncDialog(sec) {
+    var d = sec.querySelector('dialog#dlg');
+    if (d && !d.open) { try { d.showModal(); } catch (e) { d.setAttribute('open', ''); } }
+  }
+  function dismissable() { return ui.dialog !== 'add' || (!ui.add.value.trim() && ui.add.step === 'input'); }
+  var downOnBackdrop = false;
+  doc.addEventListener('pointerdown', function (ev) { downOnBackdrop = isBackdrop(ev); }, true);
+  function isBackdrop(ev) {
+    var d = ev.target;
+    if (!d || d.id !== 'dlg' || d.tagName !== 'DIALOG') return false;
+    var r = d.getBoundingClientRect();
+    return ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom;
+  }
+  // Esc and the Android back gesture arrive as a cancel event; the state, not the platform, closes the dialog.
+  doc.addEventListener('cancel', function (ev) {
+    if (ev.target.id !== 'dlg') return;
+    ev.preventDefault();
+    if (ui.dd.open) { ddClose(true); return; }
+    if (ui.confirmKey) { ACT.ask({ dataset: { key: '' } }); return; }
+    ui.dialog = null; render();
+  }, true);
+
+  /* drawer (narrow screens): modal while open */
+  function syncDrawer(sec) {
+    var nav = sec.querySelector('#nav-pane');
+    if (!nav) return;
+    var modal = !!ui.navOpen && isDrawer();
+    nav.toggleAttribute('inert', !ui.navOpen && isDrawer());
+    if (!modal) { nav.removeAttribute('role'); nav.removeAttribute('aria-modal'); nav.removeAttribute('aria-label'); }
+  }
+
+  /* toolbars: one tab stop, arrow keys move between items (roving tabindex) */
+  function toolbarItems(tb) {
+    return Array.prototype.filter.call(tb.querySelectorAll('button, a[href]'), function (b) { return !b.disabled && b.offsetParent !== null; });
+  }
+  function rovingToolbars(sec) {
+    Array.prototype.forEach.call(sec.querySelectorAll('[role="toolbar"]'), function (tb) {
+      var items = toolbarItems(tb);
+      var cur = items.filter(function (b) { return b === doc.activeElement; })[0] || items.filter(function (b) { return b.dataset.act && b.dataset.act === ui.toolbarAt; })[0] || items[0];
+      items.forEach(function (b) { b.tabIndex = b === cur ? 0 : -1; });
+    });
+  }
+  function toolbarKeys(ev, t) {
+    var tb = t.closest && t.closest('[role="toolbar"]');
+    if (!tb || ev.altKey || ev.ctrlKey || ev.metaKey) return false;
+    var items = toolbarItems(tb), i = items.indexOf(t);
+    if (i < 0) return false;
+    var rtl = win.getComputedStyle(tb).direction === 'rtl';
+    var n = { ArrowRight: rtl ? i - 1 : i + 1, ArrowLeft: rtl ? i + 1 : i - 1, Home: 0, End: items.length - 1 }[ev.key];
+    if (n == null) return false;
+    ev.preventDefault();
+    var next = items[(n + items.length) % items.length];
+    items.forEach(function (b) { b.tabIndex = b === next ? 0 : -1; });
+    ui.toolbarAt = next.dataset.act || null;
+    next.focus();
+    return true;
+  }
+
+  /* truncated single-line text: the full text is offered as a tooltip on the control that owns it */
+  var TRUNC = '.navitem__name, .entry__feed, .pager__title, .srow__url, .dd__value, .palette__text, .dd-menu__label';
+  function markTruncated(sec) {
+    Array.prototype.forEach.call(sec.querySelectorAll('[data-tip-auto]'), function (el) { el.removeAttribute('data-tip'); el.removeAttribute('data-tip-auto'); });
+    Array.prototype.forEach.call(sec.querySelectorAll(TRUNC), function (el) {
+      if (el.scrollWidth <= el.clientWidth + 1) return;
+      var host = el.closest('a, button, [role="option"]') || el;
+      if (host.hasAttribute('data-tip')) return;
+      host.setAttribute('data-tip', el.textContent.trim());
+      host.setAttribute('data-tip-auto', '');
+    });
+  }
+  var truncTimer = 0;
+  win.addEventListener('resize', function () {
+    win.clearTimeout(truncTimer);
+    truncTimer = win.setTimeout(function () { var sec = currentSection(); if (sec && ui) { markTruncated(sec); syncListbar(sec); if (ui.navOpen) render(); } }, 150);
+  });
+
+  /* narrow settings: the nav is a horizontal strip; keep the current page in view (scroll the strip only, never the page) */
+  function revealCurrentTab(sec) {
+    var nav = sec.querySelector('.settings__nav'), cur = nav && nav.querySelector('[aria-current="page"]');
+    if (!cur || nav.scrollWidth <= nav.clientWidth) return;
+    var n = nav.getBoundingClientRect(), c = cur.getBoundingClientRect(), pad = 24;
+    if (c.left < n.left + pad) nav.scrollLeft -= n.left + pad - c.left;
+    else if (c.right > n.right - pad) nav.scrollLeft += c.right - (n.right - pad);
+  }
+  /* the day labels stick under the list header, whatever height the header has */
+  function syncListbar(sec) {
+    var pane = sec.querySelector('.pane--list'), bar = pane && pane.querySelector('.listbar');
+    if (bar) pane.style.setProperty('--listbar-h', bar.offsetHeight + 'px');
+  }
+
+  /*
+   * Validation: errors appear only after the user has changed a field and left it, or tried to submit
+   * (the :user-invalid moment). Messages are ours, never the browser bubble (forms are novalidate).
+   */
+  function labelOf(el) {
+    var l = el.id && doc.querySelector('label[for="' + el.id + '"]');
+    return l ? l.textContent.replace('*', '').trim() : '';
+  }
+  function checkField(el) {
+    if (el.dataset.differs) {
+      var o = doc.getElementById(el.dataset.differs);
+      el.setCustomValidity(o && el.value && el.value === o.value ? '不能与用户名相同' : '');
+    }
+    var v = el.validity;
+    if (!el.willValidate || v.valid) return null;
+    if (v.valueMissing) return '请填写' + labelOf(el);
+    if (v.tooShort) return '至少需要 ' + el.minLength + ' 个字符';
+    if (v.patternMismatch) return '只能使用小写字母、数字和连字符，3–64 个字符';
+    if (v.rangeUnderflow || v.rangeOverflow || v.badInput || v.stepMismatch) return '请输入 ' + el.min + '–' + el.max + ' 之间的整数';
+    if (v.customError) return el.validationMessage;
+    return '内容无效';
+  }
+  function validateOne(el, speak) {
+    var was = ui.errors[el.id], err = checkField(el);
+    if (err) ui.errors[el.id] = err; else delete ui.errors[el.id];
+    if (err !== was) { render(); if (err && speak) announce(labelOf(el) + '：' + err, 400); }
+  }
+  function validateForm(form) {
+    var first = null;
+    Array.prototype.forEach.call(form.elements || form.querySelectorAll('input, textarea'), function (el) {
+      if (!el.id || !el.willValidate) return;
+      var err = checkField(el);
+      if (err) { ui.errors[el.id] = err; first = first || el.id; } else delete ui.errors[el.id];
+    });
+    render();
+    if (first) { var f = doc.getElementById(first); if (f) f.focus(); }
+    return !first;
+  }
+  doc.addEventListener('focusout', function (ev) {
+    var el = ev.target;
+    if (!ui || !el.id || !el.willValidate || !ui.touched[el.id]) return;
+    validateOne(el, true);
+  });
 
   function goto(state) {
     win.pfuiParams.apply({ state: state }, { updateUrl: true });
@@ -1174,15 +1441,18 @@
     'refresh-feed': function () { later('feed', 1200, function () { toast('没有新文章'); }); },
     'resume-feed': function (el) { var f = feedById(+el.dataset.id); f.enabled = true; f.paused_reason = null; f.error_count = 0; render(); later('feed', 1200, function () { f.last_success_at = NOW; toast('已恢复抓取，新增 2 篇'); }); },
     'cycle-theme': function () { var t = win.pfuiParams.get().theme; var n = { system: 'light', light: 'dark', dark: 'system' }[t] || 'light'; win.pfuiParams.apply({ theme: n }, { updateUrl: true }); },
-    'set-theme': function (el) { win.pfuiParams.apply({ theme: el.dataset.v }, { updateUrl: true }); },
     'goto': function (el) { nextFocus = el.closest('.settings__nav') ? '.settings__nav [data-state="' + el.dataset.state + '"]' : null; goto(el.dataset.state); },
     'open-add': function () { ui.dialog = 'add'; ui.add = { step: 'input', value: '' }; ui.focus = '#add-url'; render(); },
     'open-add-github': function () { ui.dialog = 'add'; ui.add = { step: 'input', value: '' }; ui.focus = '#add-url'; render(); },
     'close-dialog': function () { ui.dialog = null; render(); },
-    'overlay': function (el, ev) { if (ev.target === el) { ui.dialog = null; render(); } },
+    'toast-close': function (el) { var t = el.closest('.toast'); if (t) { t.remove(); var box = doc.getElementById('toasts'); if (POPOVER && !box.children.length) { try { box.hidePopover(); } catch (e) { /* closed */ } } } },
+    'reveal': function (el) { var id = el.dataset.for; ui.reveal[id] = !ui.reveal[id]; ui.focus = '[data-act="reveal"][data-for="' + id + '"]'; render(); },
     'add-find': function () {
       var v = ui.add.value.trim();
-      later('add', 900, function () { ui.add = /gone/.test(v) ? { step: 'failed', value: v } : { step: 'found', value: v, chosen: db.candidates[0].url }; });
+      later('add', 900, function () {
+        if (/gone/.test(v)) { ui.add = { step: 'failed', value: v }; ui.errors['add-url'] = ADD_FAILED; ui.focus = '#add-url'; announce('网址或 GitHub 仓库：' + ADD_FAILED, 400); }
+        else ui.add = { step: 'found', value: v, chosen: db.candidates[0].url };
+      });
     },
     'add-back': function () { ui.add.step = 'input'; render(); },
     'add-subscribe': function () { later('add', 1100, function () { ui.dialog = null; toast('已订阅 ' + db.candidates[0].title, { act: 'noop', label: '查看' }); }); },
@@ -1201,12 +1471,24 @@
     'unsubscribe': function (el) { var id = +el.dataset.id; var f = feedById(id); db.feeds = db.feeds.filter(function (x) { return x.id !== id; }); ui.editing = null; ui.confirmKey = null; ui.focus = '.search__input'; render(); toast('已退订 ' + f.title); },
     'move-folder': function (el) { var i = +el.dataset.i, d = +el.dataset.d; var a = db.folders; var t = a[i]; a[i] = a[i + d]; a[i + d] = t; render(); },
     'delete-folder': function (el) { var id = +el.dataset.id; var f = folderById(id), i = db.folders.indexOf(f); db.folders = db.folders.filter(function (x) { return x.id !== id; }); var n = db.folders[Math.min(i, db.folders.length - 1)]; ui.focus = n ? '[data-pop="fold' + n.id + '"]' : '#new-folder'; db.feeds.forEach(function (x) { if (x.folder_id === id) x.folder_id = null; }); ui.confirmKey = null; render(); toast('已删除文件夹 ' + f.name); },
-    'delete-token': function () { db.githubToken = { configured: false }; ui.confirmKey = null; ui.focus = '.srow--form .input'; render(); toast('已删除 Token'); },
-    'show-content': function (el) { db.publicPage.show_content = el.dataset.v; ui.dirty = true; render(); },
+    'delete-token': function () { db.githubToken = { configured: false }; ui.confirmKey = null; ui.focus = '#gh-token'; render(); toast('已删除 Token'); },
     'rotate': function () { db.publicPage.slug = 'q4n2w7k3x5m6t2b7r3cdyzpvha'; ui.confirmKey = null; ui.focus = '[data-pop="rotate"]'; render(); toast('已更换地址，旧链接已失效'); },
-    'save-public': function () { ui.publicBase = clone(db.publicPage); ui.dirty = false; ui.focus = '.savebar__text'; render(); toast('已保存'); },
-    'discard-public': function () { db.publicPage = clone(ui.publicBase); ui.dirty = false; ui.focus = '.savebar__text'; render(); },
-    'copy': function (el) { try { win.navigator.clipboard.writeText(el.dataset.text); } catch (e) { /* prototype */ } toast('已复制'); },
+    'save-settings': function () {
+      if (!validateForm(currentSection().querySelector('.settings__inner'))) return; ui.settingsBase = clone(db.settings); ui.dirty = false; ui.focus = '.savebar__text'; render(); toast('已保存'); },
+    'discard-settings': function () { db.settings = clone(ui.settingsBase); ui.errors = {}; ui.touched = {}; delete ui.dd.values['g-proxy']; ui.dirty = false; ui.focus = '.savebar__text'; render(); },
+    'save-public': function () {
+      if (!validateForm(currentSection().querySelector('.settings__inner'))) return; ui.publicBase = clone(db.publicPage); ui.dirty = false; ui.focus = '.savebar__text'; render(); toast('已保存'); },
+    'discard-public': function () { db.publicPage = clone(ui.publicBase); ui.errors = {}; ui.touched = {}; ui.dirty = false; ui.focus = '.savebar__text'; render(); },
+    'copy': function (el) {
+      var text = el.dataset.text, cb = win.navigator.clipboard;
+      function done(ok) {
+        if (!ok) { toast('无法复制，请手动选中地址复制'); return; }
+        ui.copied = text; render(); announce('已复制');
+        win.setTimeout(function () { if (ui.copied === text) { ui.copied = null; render(); } }, 1600);
+      }
+      if (!cb || !cb.writeText) { done(false); return; }
+      cb.writeText(text).then(function () { done(true); }, function () { done(false); });
+    },
     'test-proxy': function (el) { var id = +el.dataset.id; ui.tests = ui.tests || {}; if (ui.tests[id] === 'running') return; ui.tests[id] = 'running'; render(); win.setTimeout(function () { ui.tests[id] = db.proxyTests[id]; render(); }, 900); },
     'delete-proxy': function (el) { var id = +el.dataset.id; var p = db.proxies.find(function (x) { return x.id === id; }); ui.confirmKey = null; ui.focus = '[data-pop="proxy' + id + '"]'; if (p.feeds_using || p.is_default) { ui.proxyError = id; render(); return; } db.proxies = db.proxies.filter(function (x) { return x.id !== id; }); ui.focus = '[data-act="add-proxy"]'; render(); toast('已删除代理 ' + p.name); },
     'add-proxy': function () { ui.proxyForm = !ui.proxyForm; render(); },
@@ -1225,17 +1507,20 @@
   }
 
   var SUBMIT = {
+    'add-find': function () { ACT['add-find'](); },
+    'add-subscribe': function () { ACT['add-subscribe'](); },
+    'add-subscribe-github': function () { ACT['add-subscribe-github'](); },
     'save-feed': function () { ui.editing = null; render(); toast('已保存'); },
     'create-folder': function (form) { var v = form.querySelector('input').value.trim(); if (!v) return; db.folders.push({ id: 99, name: v, position: 99 }); render(); },
-    'save-token': function () { toast('Token 有效，已保存'); },
+    'save-token': function (form) { form.reset(); toast('Token 有效，已保存'); },
     'save-proxy': function () { ui.proxyForm = false; render(); toast('已保存'); },
-    'save-settings': function () { toast('已保存'); },
     'change-password': function () { toast('密码已修改，其他会话已退出'); },
     'login': function () { if (!ui.limited) later('login', 700, function () { goto('reader'); }); },
     'setup': function () { goto('reader-first-run'); }
   };
 
   doc.addEventListener('click', function (ev) {
+    if (ui && ui.dialog && downOnBackdrop && isBackdrop(ev)) { downOnBackdrop = false; if (dismissable()) { ui.dialog = null; render(); } return; }
     if (ui && ui.confirmKey && !ev.target.closest('.pop, [data-pop]')) { ui.confirmKey = null; render(); }
     if (ui && ui.dd.open && !ev.target.closest('.dd-menu, [data-dd="' + ui.dd.open + '"]')) {
       ui.dd.open = null; ui.dd.active = -1; render();
@@ -1243,7 +1528,6 @@
     }
     var el = ev.target.closest('[data-act]');
     if (!el || !ACT[el.dataset.act]) return;
-    if (el.dataset.act === 'overlay' && ev.target !== el) return;
     if (el.tagName === 'A' && !el.target) ev.preventDefault();
     if (el.tagName === 'A' && el.target === '_blank') return;
     ACT[el.dataset.act](el, ev);
@@ -1252,20 +1536,26 @@
     var form = ev.target.closest('[data-act-submit]');
     if (!form) return;
     ev.preventDefault();
+    if (ui.busy.add && form.closest('#dlg')) return;
+    // Rate-limited sign-in: the button stays focusable and says why nothing happens.
+    if (form.dataset.actSubmit === 'login' && ui.limited) { announce('尝试次数过多，请 60 秒后再试'); return; }
+    if (!validateForm(form)) return;
     SUBMIT[form.dataset.actSubmit](form);
   });
   doc.addEventListener('input', function (ev) {
     var el = ev.target;
+    if (el.id && el.willValidate) { ui.touched[el.id] = true; if (ui.errors[el.id]) validateOne(el, false); }
     if (el.dataset.actInput === 'add-url') {
       ui.add.value = el.value;
-      if (ui.add.step === 'failed') ui.add.step = 'input';
+      if (ui.add.step === 'failed') { ui.add.step = 'input'; delete ui.errors['add-url']; }
       render();
     }
     if (el.dataset.actInput === 'cmd') {
       ui.cmd.q = el.value; ui.cmd.active = 0; var at = el.selectionStart; render();
       var ci = doc.getElementById('cmd-input'); if (ci) { ci.focus(); ci.setSelectionRange(at, at); }
     }
-    if (el.dataset.actChange === 'pub' && el.type !== 'checkbox') pubField(el);
+    if (el.dataset.actChange === 'pub' && el.type !== 'checkbox' && el.type !== 'radio') pubField(el);
+    if (el.dataset.actChange === 'gen' && el.type !== 'checkbox' && el.type !== 'radio') genField(el);
     if (el.dataset.actInput === 'feed-query') {
       ui.query = el.value; var pos = el.selectionStart; render();
       var q = doc.querySelector('[data-act-input="feed-query"]'); if (q) { q.focus(); q.setSelectionRange(pos, pos); }
@@ -1276,11 +1566,19 @@
     if (!a) return;
     var c = db.publicPage, id = +el.dataset.id;
     if (a === 'pub') pubField(el);
+    if (a === 'gen') genField(el);
     if (a === 'folder-member') { c.folder_ids = el.checked ? c.folder_ids.concat([id]) : c.folder_ids.filter(function (x) { return x !== id; }); ui.dirty = true; render(); }
     if (a === 'feed-member') { c.feed_ids = el.checked ? c.feed_ids.concat([id]) : c.feed_ids.filter(function (x) { return x !== id; }); ui.dirty = true; render(); }
+    if (a === 'theme') { win.pfuiParams.apply({ theme: el.value }, { updateUrl: true }); return; }
     if (a === 'import') { later('import', 1200, function () { ui.importResult = true; }); }
   });
 
+  function genField(el) {
+    var f = el.dataset.field, k = +el.dataset.scale || 1;
+    db.settings[f] = el.type === 'checkbox' ? el.checked : (+el.value) * k;
+    ui.dirty = true;
+    render();
+  }
   function pubField(el) {
     var f = el.dataset.field;
     db.publicPage[f] = el.type === 'checkbox' ? el.checked : el.type === 'number' ? +el.value : el.value;
@@ -1297,7 +1595,7 @@
       if (k === 'Home' || k === 'End' || k === 'PageUp' || k === 'PageDown') { ev.preventDefault(); ddActive(k === 'Home' || k === 'PageUp' ? 0 : n - 1); return true; }
       if (k === 'Enter' || k === ' ') { ev.preventDefault(); ddPick(ui.dd.active); return true; }
       if (k === 'Escape') { ev.preventDefault(); ev.stopPropagation(); ddClose(true); return true; }
-      if (k === 'Tab') { ui.dd.open = null; ui.dd.active = -1; render(); return true; }
+      if (k === 'Tab') { ddSet(ui.dd.open, ui.dd.active); ui.dd.open = null; ui.dd.active = -1; render(); return true; }
       if (k.length === 1 && /\S/.test(k)) {
         var opts = DD[ui.dd.open].options, start = ui.dd.active + 1;
         for (var i = 0; i < n; i++) { var o = opts[(start + i) % n]; if (o[1].toLowerCase().indexOf(k.toLowerCase()) === 0) { ddActive((start + i) % n); break; } }
@@ -1305,29 +1603,26 @@
       }
       return false;
     }
-    if (t.classList && t.classList.contains('dd') && (k === 'ArrowDown' || k === 'ArrowUp' || k === 'Enter' || k === ' ')) {
-      ev.preventDefault(); ACT['dd-toggle'](t); return true;
+    if (!(t.classList && t.classList.contains('dd'))) return false;
+    if (k === 'ArrowDown' || k === 'ArrowUp' || k === 'Enter' || k === ' ') { ev.preventDefault(); ddOpenAt(t.id, ev.altKey ? null : null); return true; }
+    if (k === 'Home' || k === 'End') { ev.preventDefault(); ddOpenAt(t.id, k === 'Home' ? 'first' : 'last'); return true; }
+    if (k.length === 1 && /\S/.test(k) && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      ev.preventDefault(); ddOpenAt(t.id, null);
+      var opts = DD[t.id].options;
+      for (var j = 0; j < opts.length; j++) { if (opts[j][1].toLowerCase().indexOf(k.toLowerCase()) === 0) { ddActive(j); break; } }
+      return true;
     }
     return false;
   }
-  // Roving focus inside role=radiogroup segmented controls.
-  function radioKeys(ev, t) {
-    if (!t.matches || !t.matches('[role="radiogroup"] [role="radio"]')) return false;
-    var d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[ev.key];
-    if (!d) return false;
-    ev.preventDefault();
-    var all = Array.prototype.slice.call(t.parentNode.querySelectorAll('[role="radio"]'));
-    var next = all[(all.indexOf(t) + d + all.length) % all.length];
-    ui.focus = '[data-act="' + next.dataset.act + '"][data-v="' + next.dataset.v + '"]';
-    next.click();
-    return true;
-  }
-
   var pendingG = false;
   doc.addEventListener('keydown', function (ev) {
+    // While an IME is composing (Chinese, Japanese ...), Enter and the arrows belong to the IME.
+    if (ev.isComposing || ev.keyCode === 229) return;
+    // A visible tooltip is dismissed by Esc without moving focus, and nothing else happens.
+    if (ev.key === 'Escape' && tipEl && !tipEl.hidden) { ev.preventDefault(); ev.stopPropagation(); tipHide(); return; }
     if (!ui || (ui.screen !== 'reader' && ui.screen !== 'settings')) return;
     var t = ev.target;
-    if (ddKeys(ev, t) || radioKeys(ev, t)) return;
+    if (ddKeys(ev, t) || toolbarKeys(ev, t)) return;
     if (ui.confirmKey && ev.key === 'Escape') { ev.preventDefault(); ACT.ask({ dataset: { key: '' } }); return; }
     if (ui.dialog && ev.key === 'Escape') { ev.preventDefault(); ui.dialog = null; render(); return; }
     if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && (ev.key === 'k' || ev.key === 'K')) {
@@ -1369,7 +1664,7 @@
       A: function () { ACT['mark-all'](); }, r: function () { ACT.reload(); },
       g: function () { pendingG = true; },
       '?': function () { ui.dialog = 'help'; render(); },
-      Escape: function () { if (ui.navOpen) ui.navOpen = false; else if (ui.zen) ui.zen = false; else ui.entry = null; render(); }
+      Escape: function () { if (ui.navOpen) ui.navOpen = false; else if (ui.zen) ui.zen = false; else { ui.focus = ui.entry ? '#entry-' + ui.entry + ' .entry__link' : null; ui.entry = null; } render(); }
     };
     if (map[k]) { ev.preventDefault(); map[k](); }
   });
