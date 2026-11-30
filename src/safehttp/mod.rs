@@ -209,6 +209,12 @@ impl SafeHttp {
         Self::with_lookup(policy, opts, Lookup::from_pairs(hosts)).unwrap()
     }
 
+    /// Static policy check (scheme, port, literal addresses); hostnames are
+    /// checked again after DNS resolution on every request.
+    pub fn check_url(&self, url: &Url) -> Result<(), Denied> {
+        self.policy.check_url(url)
+    }
+
     /// Drop the cached client of a deleted proxy.
     pub fn forget_proxy(&self, id: i64) {
         self.proxied.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);

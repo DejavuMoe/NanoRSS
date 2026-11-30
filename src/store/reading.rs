@@ -1,0 +1,241 @@
+//! Reader queries: entry lists with keyset pagination, flags, counters.
+
+use base64::Engine as _;
+use rusqlite::types::Value;
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+pub const MAX_LIMIT: i64 = 100;
+pub const MAX_IDS: usize = 1000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum View {
+    #[default]
+    All,
+    Unread,
+    Starred,
+}
+
+/// Which entries: a view, optionally limited to a feed or a folder.
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+pub struct Scope {
+    #[serde(default)]
+    pub view: View,
+    pub feed_id: Option<i64>,
+    pub folder_id: Option<i64>,
+}
+
+/// Position in the `(sort_at, id)` order; opaque to clients.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cursor {
+    pub sort_at: i64,
+    pub id: i64,
+}
+
+impl Cursor {
+    pub fn encode(self) -> String {
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(format!("{}:{}", self.sort_at, self.id))
+    }
+
+    pub fn decode(s: &str) -> Option<Self> {
+        let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(s).ok()?;
+        let (a, b) = std::str::from_utf8(&raw).ok()?.split_once(':')?;
+        Some(Self { sort_at: a.parse().ok()?, id: b.parse().ok()? })
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EntrySummary {
+    pub id: i64,
+    pub feed_id: i64,
+    pub title: String,
+    pub url: Option<String>,
+    pub author: Option<String>,
+    pub summary_text: Option<String>,
+    pub published_at: Option<i64>,
+    pub sort_at: i64,
+    pub read: bool,
+    pub starred: bool,
+    pub enclosures: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EntryDetail {
+    #[serde(flatten)]
+    pub summary: EntrySummary,
+    pub updated_at: Option<i64>,
+    pub feed_title: String,
+    /// Sanitised at ingestion; the only field the SPA renders as HTML.
+    pub content_html: Option<String>,
+}
+
+const SUMMARY_COLUMNS: &str = "e.id, e.feed_id, e.title, e.url, e.author, e.summary_text, e.published_at, e.sort_at,
+     e.read_at IS NOT NULL, e.starred_at IS NOT NULL, e.enclosures";
+
+fn summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<EntrySummary> {
+    let enclosures: Option<String> = r.get(10)?;
+    Ok(EntrySummary {
+        id: r.get(0)?,
+        feed_id: r.get(1)?,
+        title: r.get(2)?,
+        url: r.get(3)?,
+        author: r.get(4)?,
+        summary_text: r.get(5)?,
+        published_at: r.get(6)?,
+        sort_at: r.get(7)?,
+        read: r.get(8)?,
+        starred: r.get(9)?,
+        enclosures: enclosures.and_then(|e| serde_json::from_str(&e).ok()),
+    })
+}
+
+/// `WHERE` fragments (joined with AND) and their parameters for a scope.
+fn scope_filter(scope: &Scope, sql: &mut Vec<String>, args: &mut Vec<Value>) {
+    match scope.view {
+        View::All => {}
+        View::Unread => sql.push("e.read_at IS NULL".into()),
+        View::Starred => sql.push("e.starred_at IS NOT NULL".into()),
+    }
+    if let Some(feed) = scope.feed_id {
+        sql.push("e.feed_id = ?".into());
+        args.push(Value::Integer(feed));
+    }
+    if let Some(folder) = scope.folder_id {
+        sql.push("e.feed_id IN (SELECT id FROM feeds WHERE folder_id = ?)".into());
+        args.push(Value::Integer(folder));
+    }
+}
+
+/// One page of entries, newest first unless `ascending`, and the cursor
+/// for the next page.
+pub fn list(
+    conn: &Connection,
+    scope: &Scope,
+    after: Option<Cursor>,
+    limit: i64,
+    ascending: bool,
+) -> anyhow::Result<(Vec<EntrySummary>, Option<Cursor>)> {
+    let limit = limit.clamp(1, MAX_LIMIT);
+    let mut sql = Vec::new();
+    let mut args = Vec::new();
+    scope_filter(scope, &mut sql, &mut args);
+    if let Some(c) = after {
+        sql.push(format!("(e.sort_at, e.id) {} (?, ?)", if ascending { ">" } else { "<" }));
+        args.extend([Value::Integer(c.sort_at), Value::Integer(c.id)]);
+    }
+    let filter = if sql.is_empty() { String::new() } else { format!("WHERE {}", sql.join(" AND ")) };
+    let dir = if ascending { "ASC" } else { "DESC" };
+    args.push(Value::Integer(limit + 1));
+    let query =
+        format!("SELECT {SUMMARY_COLUMNS} FROM entries e {filter} ORDER BY e.sort_at {dir}, e.id {dir} LIMIT ?");
+    let mut st = conn.prepare(&query)?;
+    let mut items: Vec<EntrySummary> = st.query_map(params_from_iter(args), summary)?.collect::<Result<_, _>>()?;
+    let next = if items.len() as i64 > limit {
+        items.truncate(limit as usize);
+        items.last().map(|e| Cursor { sort_at: e.sort_at, id: e.id })
+    } else {
+        None
+    };
+    Ok((items, next))
+}
+
+pub fn get(conn: &Connection, id: i64) -> anyhow::Result<Option<EntryDetail>> {
+    let query = format!(
+        "SELECT {SUMMARY_COLUMNS}, e.updated_at, COALESCE(f.user_title, f.title), e.content_html
+         FROM entries e JOIN feeds f ON f.id = e.feed_id WHERE e.id = ?1"
+    );
+    Ok(conn
+        .query_row(&query, [id], |r| {
+            Ok(EntryDetail {
+                summary: summary(r)?,
+                updated_at: r.get(11)?,
+                feed_title: r.get(12)?,
+                content_html: r.get(13)?,
+            })
+        })
+        .optional()?)
+}
+
+/// Set read/starred flags; `false` if the entry does not exist.
+pub fn set_flags(
+    conn: &Connection,
+    id: i64,
+    read: Option<bool>,
+    starred: Option<bool>,
+    now: i64,
+) -> anyhow::Result<bool> {
+    let flag = |v: Option<bool>| v.map(i64::from);
+    let n = conn.execute(
+        "UPDATE entries SET
+           read_at    = CASE ?2 WHEN 1 THEN COALESCE(read_at, ?4)    WHEN 0 THEN NULL ELSE read_at END,
+           starred_at = CASE ?3 WHEN 1 THEN COALESCE(starred_at, ?4) WHEN 0 THEN NULL ELSE starred_at END
+         WHERE id = ?1",
+        params![id, flag(read), flag(starred), now],
+    )?;
+    Ok(n == 1)
+}
+
+pub fn mark_read_ids(conn: &Connection, ids: &[i64], now: i64) -> anyhow::Result<usize> {
+    let mut st = conn.prepare_cached("UPDATE entries SET read_at = ?2 WHERE id = ?1 AND read_at IS NULL")?;
+    let mut n = 0;
+    for id in ids {
+        n += st.execute(params![id, now])?;
+    }
+    Ok(n)
+}
+
+/// Mark everything in `scope` read, up to and including `up_to` (in
+/// newest-first order: entries at or older than that position), so entries
+/// that arrived after the list was loaded stay unread.
+pub fn mark_read_scope(conn: &Connection, scope: &Scope, up_to: Option<Cursor>, now: i64) -> anyhow::Result<usize> {
+    let mut sql = vec!["e.read_at IS NULL".to_owned()];
+    let mut args = vec![Value::Integer(now)];
+    scope_filter(scope, &mut sql, &mut args);
+    if let Some(c) = up_to {
+        sql.push("(e.sort_at, e.id) <= (?, ?)".into());
+        args.extend([Value::Integer(c.sort_at), Value::Integer(c.id)]);
+    }
+    let query = format!("UPDATE entries AS e SET read_at = ? WHERE {}", sql.join(" AND "));
+    Ok(conn.execute(&query, params_from_iter(args))?)
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Count {
+    pub id: i64,
+    pub unread: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Counters {
+    pub unread: i64,
+    pub starred: i64,
+    pub feeds: Vec<Count>,
+    pub folders: Vec<Count>,
+}
+
+pub fn counters(conn: &Connection) -> anyhow::Result<Counters> {
+    let mut st = conn.prepare_cached(
+        "SELECT f.id, f.folder_id, COUNT(e.id) FROM feeds f
+         LEFT JOIN entries e ON e.feed_id = f.id AND e.read_at IS NULL
+         GROUP BY f.id ORDER BY f.id",
+    )?;
+    let rows: Vec<(i64, Option<i64>, i64)> =
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
+    let mut folders: HashMap<i64, i64> = HashMap::new();
+    for (_, folder, n) in &rows {
+        if let Some(f) = folder {
+            *folders.entry(*f).or_default() += n;
+        }
+    }
+    let mut folders: Vec<Count> = folders.into_iter().map(|(id, unread)| Count { id, unread }).collect();
+    folders.sort_by_key(|c| c.id);
+    let starred = conn.query_row("SELECT COUNT(*) FROM entries WHERE starred_at IS NOT NULL", [], |r| r.get(0))?;
+    Ok(Counters {
+        unread: rows.iter().map(|r| r.2).sum(),
+        starred,
+        feeds: rows.into_iter().map(|(id, _, unread)| Count { id, unread }).collect(),
+        folders,
+    })
+}

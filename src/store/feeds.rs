@@ -1,12 +1,12 @@
 //! Feed rows: scheduling state and fetch bookkeeping.
 
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 
 /// Permanent redirects must point to the same URL this many fetches in a row
 /// before the subscription URL is rewritten (docs/design.md §5.3).
 pub const REDIRECT_CONFIRMATIONS: i64 = 3;
 
-#[cfg_attr(not(test), allow(dead_code, reason = "called by the management API (M4)"))]
 #[derive(Debug, Clone)]
 pub struct NewFeed {
     pub url: String,
@@ -16,15 +16,16 @@ pub struct NewFeed {
     pub proxy_id: Option<i64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ProxyMode {
+    #[default]
     Inherit,
     Direct,
     Proxy,
 }
 
 impl ProxyMode {
-    #[cfg_attr(not(test), allow(dead_code, reason = "called by the management API (M4)"))]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Inherit => "inherit",
@@ -42,7 +43,6 @@ impl ProxyMode {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code, reason = "called by the management API (M4)"))]
 pub fn insert(conn: &Connection, feed: &NewFeed, now: i64) -> anyhow::Result<i64> {
     conn.execute(
         "INSERT INTO feeds (kind, url, title, folder_id, proxy_mode, proxy_id, next_fetch_at, created_at, updated_at)
@@ -50,6 +50,135 @@ pub fn insert(conn: &Connection, feed: &NewFeed, now: i64) -> anyhow::Result<i64
         params![feed.url, feed.title, feed.folder_id, feed.proxy_mode.as_str(), feed.proxy_id, now],
     )?;
     Ok(conn.last_insert_rowid())
+}
+
+/// A subscription as shown by the management API.
+#[derive(Debug, Clone, Serialize)]
+pub struct FeedInfo {
+    pub id: i64,
+    pub kind: String,
+    pub url: String,
+    pub site_url: Option<String>,
+    /// `user_title` if set, else the title from the feed.
+    pub title: String,
+    pub source_title: String,
+    pub user_title: Option<String>,
+    pub description: Option<String>,
+    pub folder_id: Option<i64>,
+    pub proxy_mode: ProxyMode,
+    pub proxy_id: Option<i64>,
+    pub enabled: bool,
+    pub interval_override: Option<i64>,
+    pub next_fetch_at: i64,
+    pub last_fetched_at: Option<i64>,
+    pub last_success_at: Option<i64>,
+    pub error_count: i64,
+    pub last_error: Option<String>,
+    pub paused_reason: Option<String>,
+    /// Pending permanent-redirect target (not yet confirmed).
+    pub redirect_to: Option<String>,
+    pub created_at: i64,
+}
+
+const INFO_SELECT: &str = "SELECT id, kind, url, site_url, COALESCE(user_title, title), title, user_title, description,
+        folder_id, proxy_mode, proxy_id, enabled, interval_override, next_fetch_at, last_fetched_at,
+        last_success_at, error_count, last_error, paused_reason, redirect_to, created_at
+     FROM feeds";
+
+fn info(r: &rusqlite::Row<'_>) -> rusqlite::Result<FeedInfo> {
+    Ok(FeedInfo {
+        id: r.get(0)?,
+        kind: r.get(1)?,
+        url: r.get(2)?,
+        site_url: r.get(3)?,
+        title: r.get(4)?,
+        source_title: r.get(5)?,
+        user_title: r.get(6)?,
+        description: r.get(7)?,
+        folder_id: r.get(8)?,
+        proxy_mode: ProxyMode::parse(&r.get::<_, String>(9)?),
+        proxy_id: r.get(10)?,
+        enabled: r.get(11)?,
+        interval_override: r.get(12)?,
+        next_fetch_at: r.get(13)?,
+        last_fetched_at: r.get(14)?,
+        last_success_at: r.get(15)?,
+        error_count: r.get(16)?,
+        last_error: r.get(17)?,
+        paused_reason: r.get(18)?,
+        redirect_to: r.get(19)?,
+        created_at: r.get(20)?,
+    })
+}
+
+pub fn list(conn: &Connection) -> anyhow::Result<Vec<FeedInfo>> {
+    let mut st =
+        conn.prepare_cached(&format!("{INFO_SELECT} ORDER BY COALESCE(user_title, title) COLLATE NOCASE, id"))?;
+    let rows = st.query_map([], info)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+pub fn get(conn: &Connection, id: i64) -> anyhow::Result<Option<FeedInfo>> {
+    Ok(conn.query_row(&format!("{INFO_SELECT} WHERE id = ?1"), [id], info).optional()?)
+}
+
+pub fn id_by_url(conn: &Connection, url: &str) -> anyhow::Result<Option<i64>> {
+    Ok(conn.query_row("SELECT id FROM feeds WHERE url = ?1", [url], |r| r.get(0)).optional()?)
+}
+
+/// A partial update from the management API (already validated).
+#[derive(Debug, Clone, Default)]
+pub struct Changes {
+    pub user_title: Option<Option<String>>,
+    pub folder_id: Option<Option<i64>>,
+    pub proxy: Option<(ProxyMode, Option<i64>)>,
+    pub enabled: Option<bool>,
+    pub interval_override: Option<Option<i64>>,
+}
+
+/// Apply `changes`; `false` if the feed does not exist.
+pub fn update(conn: &Connection, id: i64, changes: &Changes, now: i64) -> anyhow::Result<bool> {
+    if !conn.query_row("SELECT EXISTS (SELECT 1 FROM feeds WHERE id = ?1)", [id], |r| r.get(0))? {
+        return Ok(false);
+    }
+    if let Some(title) = &changes.user_title {
+        conn.execute("UPDATE feeds SET user_title = ?2 WHERE id = ?1", params![id, title])?;
+    }
+    if let Some(folder) = changes.folder_id {
+        conn.execute("UPDATE feeds SET folder_id = ?2 WHERE id = ?1", params![id, folder])?;
+    }
+    if let Some((mode, proxy)) = changes.proxy {
+        // A new route deserves a prompt retry.
+        conn.execute(
+            "UPDATE feeds SET proxy_mode = ?2, proxy_id = ?3, next_fetch_at = MIN(next_fetch_at, ?4) WHERE id = ?1",
+            params![id, mode.as_str(), proxy, now],
+        )?;
+    }
+    if let Some(interval) = changes.interval_override {
+        conn.execute("UPDATE feeds SET interval_override = ?2 WHERE id = ?1", params![id, interval])?;
+    }
+    match changes.enabled {
+        // Resuming clears an automatic pause and fetches right away.
+        Some(true) => conn.execute(
+            "UPDATE feeds SET enabled = 1, paused_reason = NULL, error_count = 0, next_fetch_at = ?2
+             WHERE id = ?1 AND enabled = 0",
+            params![id, now],
+        )?,
+        Some(false) => conn.execute("UPDATE feeds SET enabled = 0 WHERE id = ?1", [id])?,
+        None => 0,
+    };
+    conn.execute("UPDATE feeds SET updated_at = ?2 WHERE id = ?1", params![id, now])?;
+    Ok(true)
+}
+
+/// Entries and tombstones go with the feed (`ON DELETE CASCADE`).
+pub fn delete(conn: &Connection, id: i64) -> anyhow::Result<bool> {
+    Ok(conn.execute("DELETE FROM feeds WHERE id = ?1", [id])? == 1)
+}
+
+/// Make every enabled feed due now; returns how many were rescheduled.
+pub fn refresh_all(conn: &Connection, now: i64) -> anyhow::Result<usize> {
+    Ok(conn.execute("UPDATE feeds SET next_fetch_at = ?1 WHERE enabled = 1 AND next_fetch_at > ?1", [now])?)
 }
 
 /// Enabled feeds whose next fetch is due, oldest first.

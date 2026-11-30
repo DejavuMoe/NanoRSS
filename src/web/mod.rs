@@ -1,21 +1,31 @@
 //! HTTP layer: router, security headers, auth, embedded SPA.
 
+mod admin;
+#[cfg(test)]
+mod api_tests;
 mod auth;
+mod feeds;
+mod reading;
 mod security;
 mod static_files;
 
 use crate::config::Config;
+use crate::fetch::Fetcher;
 use crate::secret::KekSource;
 use crate::store::Store;
-use axum::extract::{FromRequest, Request, State};
+use axum::extract::{DefaultBodyLimit, FromRequest, FromRequestParts, Query, Request};
+use axum::http::request::Parts;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router, middleware};
 use serde::de::DeserializeOwned;
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// JSON request bodies; OPML import has its own, larger limit.
+const MAX_JSON_BODY: usize = 64 * 1024;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -25,6 +35,7 @@ pub struct AppState {
 struct Inner {
     config: Config,
     store: Store,
+    fetcher: Arc<Fetcher>,
     hasher: crate::auth::Hasher,
     kek_source: KekSource,
     /// One-time token printed at startup while no user exists.
@@ -32,12 +43,15 @@ struct Inner {
     /// `Origin` value of our own pages.
     origin: String,
     started_at: u64,
+    /// Last "refresh all" (Unix seconds), for rate limiting.
+    last_refresh_all: Mutex<i64>,
 }
 
 impl AppState {
     pub fn new(
         config: Config,
         store: Store,
+        fetcher: Arc<Fetcher>,
         hasher: crate::auth::Hasher,
         kek_source: KekSource,
         setup_token: Option<String>,
@@ -48,13 +62,31 @@ impl AppState {
             inner: Arc::new(Inner {
                 config,
                 store,
+                fetcher,
                 hasher,
                 kek_source,
                 setup_token: Mutex::new(setup_token),
                 origin,
                 started_at,
+                last_refresh_all: Mutex::new(0),
             }),
         }
+    }
+
+    /// State over a fresh database in `dir`, fetching through `http`.
+    #[cfg(test)]
+    pub async fn for_tests(
+        dir: &std::path::Path,
+        vars: &[(&str, &str)],
+        http: crate::safehttp::SafeHttp,
+        setup_token: Option<String>,
+    ) -> Self {
+        let store = Store::open(dir).unwrap();
+        let kek = crate::secret::Kek::from_bytes(&[7u8; 32]).unwrap();
+        let keyring = store.write(move |tx| crate::secret::Keyring::init(tx, &kek, 1)).await.unwrap();
+        let fetcher = Fetcher::new(store.clone(), Arc::new(http), Arc::new(keyring), 4, 2);
+        let config = Config::for_tests_with(dir, vars);
+        Self::new(config, store, fetcher, crate::auth::Hasher::for_tests(), KekSource::External, setup_token)
     }
 
     fn setup_token(&self) -> Option<String> {
@@ -74,11 +106,30 @@ pub fn router(state: AppState) -> Router {
     let protected = Router::new()
         .route("/auth/logout", post(auth::logout))
         .route("/auth/password", post(auth::change_password))
-        .route("/system/status", get(system_status))
+        .route("/counters", get(reading::counters))
+        .route("/folders", get(feeds::list_folders).post(feeds::create_folder))
+        .route("/folders/{id}", patch(feeds::update_folder).delete(feeds::delete_folder))
+        .route("/feeds", get(feeds::list_feeds).post(feeds::create_feed))
+        .route("/feeds/discover", post(feeds::discover))
+        .route("/feeds/refresh", post(feeds::refresh_all))
+        .route("/feeds/{id}", get(feeds::get_feed).patch(feeds::update_feed).delete(feeds::delete_feed))
+        .route("/feeds/{id}/refresh", post(feeds::refresh_feed))
+        .route("/entries", get(reading::list_entries))
+        .route("/entries/mark-read", post(reading::mark_read))
+        .route("/entries/{id}", get(reading::get_entry).patch(reading::update_entry))
+        .route("/proxies", get(admin::list_proxies).post(admin::create_proxy))
+        .route("/proxies/{id}", patch(admin::update_proxy).delete(admin::delete_proxy))
+        .route("/proxies/{id}/test", post(admin::test_proxy))
+        .route("/settings", get(admin::get_settings).patch(admin::update_settings))
+        .route("/opml/export", get(feeds::export_opml))
+        .route("/opml/import", post(feeds::import_opml).layer(DefaultBodyLimit::max(crate::opml::MAX_BYTES)))
+        .route("/system/status", get(admin::system_status))
+        .route("/system/backup", post(admin::backup))
         .route_layer(middleware::from_fn_with_state(state.clone(), auth::require_session));
     let api = public
         .merge(protected)
         .fallback(api_not_found)
+        .layer(DefaultBodyLimit::max(MAX_JSON_BODY))
         .layer(middleware::from_fn_with_state(state.clone(), auth::origin_guard));
 
     Router::new()
@@ -93,33 +144,6 @@ pub fn router(state: AppState) -> Router {
 
 async fn healthz() -> &'static str {
     "ok"
-}
-
-#[derive(serde::Serialize)]
-struct SystemStatus {
-    version: &'static str,
-    started_at: u64,
-    db_size_bytes: u64,
-    https: bool,
-    warnings: Vec<&'static str>,
-}
-
-async fn system_status(State(state): State<AppState>) -> Json<SystemStatus> {
-    let s = &state.inner;
-    let mut warnings = Vec::new();
-    if s.kek_source == KekSource::DataDir {
-        warnings.push("kek_in_data_dir");
-    }
-    if !s.config.is_https() {
-        warnings.push("no_https");
-    }
-    Json(SystemStatus {
-        version: crate::VERSION,
-        started_at: s.started_at,
-        db_size_bytes: s.store.size_bytes(),
-        https: s.config.is_https(),
-        warnings,
-    })
 }
 
 /// JSON error body `{"error": {"code", "message"}}`.
@@ -138,6 +162,19 @@ impl ApiError {
 
     pub fn not_found() -> Self {
         Self::new(StatusCode::NOT_FOUND, "not_found", "not found")
+    }
+
+    /// 422: well-formed but semantically invalid input.
+    pub fn invalid(code: &'static str, message: impl Into<Cow<'static, str>>) -> Self {
+        Self::new(StatusCode::UNPROCESSABLE_ENTITY, code, message)
+    }
+
+    pub fn conflict(code: &'static str, message: impl Into<Cow<'static, str>>) -> Self {
+        Self::new(StatusCode::CONFLICT, code, message)
+    }
+
+    pub fn rate_limited(code: &'static str, message: impl Into<Cow<'static, str>>, retry_after: i64) -> Self {
+        Self { retry_after: Some(retry_after.max(1)), ..Self::new(StatusCode::TOO_MANY_REQUESTS, code, message) }
     }
 
     pub fn too_many_attempts(retry_after: i64) -> Self {
@@ -180,6 +217,20 @@ impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for ApiJson<T> {
     }
 }
 
+/// `Query<T>` whose rejections are [`ApiError`]s.
+pub struct ApiQuery<T>(pub T);
+
+impl<S: Send + Sync, T: DeserializeOwned> FromRequestParts<S> for ApiQuery<T> {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        match Query::<T>::from_request_parts(parts, state).await {
+            Ok(Query(v)) => Ok(Self(v)),
+            Err(e) => Err(ApiError::new(StatusCode::BAD_REQUEST, "bad_request", e.body_text())),
+        }
+    }
+}
+
 async fn api_not_found() -> ApiError {
     ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such endpoint")
 }
@@ -197,9 +248,8 @@ mod tests {
     async fn send(uri: &str, accept: &str) -> Response {
         use tower::ServiceExt as _;
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(dir.path()).unwrap();
-        let config = Config::for_tests(dir.path());
-        let app = router(AppState::new(config, store, crate::auth::Hasher::for_tests(), KekSource::External, None));
+        let http = crate::safehttp::SafeHttp::for_tests(Default::default(), Default::default(), &[]);
+        let app = router(AppState::for_tests(dir.path(), &[], http, None).await);
         let req = Request::get(uri).header(header::ACCEPT, accept).body(Body::empty()).unwrap();
         app.oneshot(req).await.unwrap()
     }
