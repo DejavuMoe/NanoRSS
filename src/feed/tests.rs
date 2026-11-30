@@ -127,3 +127,57 @@ fn link_normalisation() {
     assert_eq!(n("HTTPS://Example.COM/a?utm_campaign=1#x"), "https://example.com/a");
     assert_eq!(n("https://e.x/a?b=2&a=1&fbclid=z"), "https://e.x/a?a=1&b=2");
 }
+
+/// GitHub's `tags.atom` carries an empty `<content></content>` in every entry,
+/// which feed-rs rejects; found while testing v0.1.0 against rust-lang/rust.
+const GITHUB_TAGS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/" xml:lang="en-US">
+  <id>tag:github.com,2008:https://github.com/o/r/releases</id>
+  <link type="text/html" rel="alternate" href="https://github.com/o/r/releases"/>
+  <title>Tags from r</title>
+  <updated>2026-11-27T19:31:34Z</updated>
+  <entry>
+    <id>tag:github.com,2008:Repository/1/1.0.1</id>
+    <updated>2026-11-27T19:31:41Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/o/r/releases/tag/1.0.1"/>
+    <title>1.0.1</title>
+    <content></content>
+    <author><name>bot</name></author>
+    <media:thumbnail height="30" width="30" url="https://avatars.example/u/1"/>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1/1.0.0</id>
+    <updated>2026-11-12T18:19:42Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/o/r/releases/tag/1.0.0"/>
+    <title>1.0.0</title>
+    <content type="html">
+    </content>
+    <summary/>
+  </entry>
+</feed>"#;
+
+#[test]
+fn empty_atom_text_constructs_are_accepted() {
+    let p = parse(GITHUB_TAGS.as_bytes(), &url()).unwrap();
+    assert_eq!(p.meta.title.as_deref(), Some("Tags from r"));
+    assert_eq!(p.entries.len(), 2);
+    assert_eq!(p.entries[0].title, "1.0.1");
+    assert_eq!(p.entries[0].content_html, None);
+    assert_eq!(p.entries[1].title, "1.0.0");
+}
+
+#[test]
+fn empty_construct_scrub_is_targeted() {
+    let keep = |s: &str| assert_eq!(&drop_empty_text_constructs(s.as_bytes())[..], s.as_bytes(), "{s}");
+    let drop = |s: &str, want: &str| assert_eq!(&drop_empty_text_constructs(s.as_bytes())[..], want.as_bytes(), "{s}");
+    drop("<e><content></content></e>", "<e></e>");
+    drop("<e><atom:summary type='text' /></e>", "<e></e>");
+    drop("<e><title>\n </title><x/></e>", "<e><x/></e>");
+    // Out-of-line content, namespaced media elements, real text and CDATA stay.
+    keep(r#"<e><content type="image/png" src="https://x.example/a.png"></content></e>"#);
+    keep(r#"<e><media:content url="https://x.example/v.mp4"/><media:title></media:title></e>"#);
+    keep("<e><content>hi</content><contents></contents></e>");
+    keep("<e><![CDATA[<content></content>]]><!-- <summary/> --></e>");
+    keep(r#"<e><title a=">">x</title><title a="/">x</title></e>"#);
+    keep(r#"{"version":"https://jsonfeed.org/version/1.1","items":[]}"#);
+}
