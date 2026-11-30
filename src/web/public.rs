@@ -48,6 +48,9 @@ impl Limiter {
     }
 }
 
+/// A collection with the entries or member feeds a response needs.
+type Loaded = (Collection, Vec<PublicEntry>, Vec<PublicFeed>);
+
 /// What a request asks for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Format {
@@ -137,7 +140,7 @@ async fn render(
     let loaded = state
         .inner
         .store
-        .read(move |c| -> anyhow::Result<Option<(Collection, Vec<PublicEntry>, Vec<PublicFeed>)>> {
+        .read(move |c| -> anyhow::Result<Option<Loaded>> {
             let Some(col) = collections::published(c, &slug)? else { return Ok(None) };
             let (entries, feeds) = match format {
                 Format::Html => {

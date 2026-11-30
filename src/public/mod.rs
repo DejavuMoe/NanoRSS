@@ -119,7 +119,8 @@ pub fn cursor(last: &PublicEntry) -> String {
 pub fn parse_cursor(s: &str) -> Option<(i64, &str)> {
     let (at, ident) = s.split_once('.')?;
     let ok = ident.len() == 32 && ident.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-    Some((at.parse().ok()?, ident)).filter(|_| ok)
+    ok.then_some(())?;
+    Some((at.parse().ok()?, ident))
 }
 
 // ---- time ----
