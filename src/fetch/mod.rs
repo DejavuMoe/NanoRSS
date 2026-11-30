@@ -113,7 +113,16 @@ impl Fetcher {
             tokio::spawn(async move {
                 let global_permit = this.global.clone().acquire_owned().await;
                 let host_permit = this.host_slot(&host).acquire_owned().await;
-                if let Err(e) = this.fetch_one(id).await {
+                // The due list may predate a fetch of this feed that finished
+                // in the meantime; only a fresh read (after our in-flight
+                // claim, hence after that fetch committed) is authoritative.
+                let now = store::now();
+                let result = match this.store.read(move |c| feeds::is_due(c, id, now)).await {
+                    Ok(true) => this.fetch_one(id).await.map(drop),
+                    Ok(false) => Ok(()),
+                    Err(e) => Err(e),
+                };
+                if let Err(e) = result {
                     tracing::warn!(feed = id, error = %format!("{e:#}"), "fetch bookkeeping failed");
                 }
                 lock(&this.inflight).remove(&id);
