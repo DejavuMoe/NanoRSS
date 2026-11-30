@@ -14,6 +14,8 @@ pub mod maintenance;
 mod migrate;
 pub mod proxies;
 pub mod reading;
+#[cfg(test)]
+mod scale_tests;
 pub mod settings;
 
 use anyhow::{Context, anyhow};
