@@ -202,6 +202,7 @@ impl Keyring {
         format!("{table}.{column}:{row_id}")
     }
 
+    #[cfg_attr(not(test), allow(dead_code, reason = "used by the proxy API (M4)"))]
     pub fn seal(&self, aad: &str, plaintext: &[u8]) -> Vec<u8> {
         let nonce = random_bytes::<NONCE_LEN>();
         let mut out = Vec::with_capacity(HEADER_LEN + plaintext.len() + AES_256_GCM.tag_len());
