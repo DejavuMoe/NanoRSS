@@ -1,0 +1,204 @@
+//! Single-user authentication (docs/design.md §8.1–§8.2): password hashing,
+//! sessions and login throttling. HTTP glue lives in `web::auth`.
+
+pub mod session;
+pub mod throttle;
+
+use argon2::password_hash::{PasswordHasher as _, PasswordVerifier as _};
+use argon2::{Algorithm, Argon2, Params, Version};
+use std::sync::Arc;
+use tokio::sync::Semaphore;
+
+pub const MIN_PASSWORD_CHARS: usize = 12;
+pub const MAX_PASSWORD_CHARS: usize = 1024;
+pub const MAX_USERNAME_CHARS: usize = 64;
+
+/// Commonly used passwords of acceptable length (lower-cased).
+const WEAK_PASSWORDS: &[&str] = &[
+    "123456789012",
+    "1234567890123",
+    "12345678901234",
+    "123456789012345",
+    "1234567890123456",
+    "111111111111",
+    "000000000000",
+    "abc123456789",
+    "abcdefghijkl",
+    "administrator",
+    "changemenow!",
+    "iloveyou1234",
+    "letmein12345",
+    "password1234",
+    "password12345",
+    "password123456",
+    "passwordpassword",
+    "qwerty123456",
+    "qwertyuiopas",
+    "1234567890qwerty",
+    "qwerty1234567890",
+    "1q2w3e4r5t6y",
+    "q1w2e3r4t5y6",
+    "welcome12345",
+    "nanorss12345",
+    "nanorssnanorss",
+];
+
+/// Why a new password was refused (message is user-facing).
+pub fn password_problem(password: &str, username: &str) -> Option<&'static str> {
+    let chars = password.chars().count();
+    if chars < MIN_PASSWORD_CHARS {
+        return Some("password must be at least 12 characters");
+    }
+    if chars > MAX_PASSWORD_CHARS {
+        return Some("password must be at most 1024 characters");
+    }
+    let lower = password.to_lowercase();
+    let mut distinct: Vec<char> = lower.chars().collect();
+    distinct.sort_unstable();
+    distinct.dedup();
+    if distinct.len() < 4 || WEAK_PASSWORDS.contains(&lower.as_str()) || lower == username.to_lowercase() {
+        return Some("password is too common or too simple");
+    }
+    None
+}
+
+pub fn username_problem(username: &str) -> Option<&'static str> {
+    let chars = username.chars().count();
+    if chars == 0 || chars > MAX_USERNAME_CHARS {
+        return Some("username must be 1–64 characters");
+    }
+    if username.trim() != username || username.chars().any(char::is_control) {
+        return Some("username must not contain control characters or surrounding spaces");
+    }
+    None
+}
+
+/// argon2id with a global concurrency of one, so the login endpoint cannot be
+/// used to exhaust memory.
+#[derive(Clone)]
+pub struct Hasher {
+    params: Params,
+    slot: Arc<Semaphore>,
+    /// PHC string verified for unknown users so timing does not reveal
+    /// whether a user exists.
+    dummy: Arc<str>,
+}
+
+impl Hasher {
+    /// m = 64 MiB, t = 3 (19 MiB, t = 2 when the machine or cgroup has
+    /// less than 256 MiB).
+    pub fn for_this_machine() -> Self {
+        let low_memory = memory_limit().is_some_and(|bytes| bytes < 256 << 20);
+        let params = if low_memory { Params::new(19 * 1024, 2, 1, None) } else { Params::new(64 * 1024, 3, 1, None) };
+        Self::new(params.expect("static argon2 parameters are valid"))
+    }
+
+    #[cfg(test)]
+    pub fn for_tests() -> Self {
+        Self::new(Params::new(8, 1, 1, None).expect("valid test parameters"))
+    }
+
+    fn new(params: Params) -> Self {
+        // Same parameters as real hashes, so verifying it costs the same; the
+        // all-zero output never matches. Built without hashing (startup cost).
+        let dummy = format!(
+            "$argon2id$v=19$m={},t={},p={}${}${}",
+            params.m_cost(),
+            params.t_cost(),
+            params.p_cost(),
+            "A".repeat(22),
+            "A".repeat(43)
+        );
+        Self { params, slot: Arc::new(Semaphore::new(1)), dummy: Arc::from(dummy) }
+    }
+
+    fn argon(&self) -> Argon2<'static> {
+        Argon2::new(Algorithm::Argon2id, Version::V0x13, self.params.clone())
+    }
+
+    fn hash_blocking(&self, password: &str) -> String {
+        let salt = crate::secret::random_bytes::<16>();
+        self.argon()
+            .hash_password_with_salt(password.as_bytes(), &salt)
+            .expect("argon2 hashing with valid parameters cannot fail")
+            .to_string()
+    }
+
+    /// PHC string for `password`.
+    pub async fn hash(&self, password: String) -> anyhow::Result<String> {
+        let _slot = self.slot.acquire().await?;
+        let this = self.clone();
+        Ok(tokio::task::spawn_blocking(move || this.hash_blocking(&password)).await?)
+    }
+
+    /// Verify `password` against `phc`, or against a dummy hash when there
+    /// is no user (same cost either way).
+    pub async fn verify(&self, password: String, phc: Option<String>) -> anyhow::Result<bool> {
+        let _slot = self.slot.acquire().await?;
+        let dummy = self.dummy.clone();
+        let argon = self.argon();
+        Ok(tokio::task::spawn_blocking(move || {
+            let ok = argon.verify_password(password.as_bytes(), phc.as_deref().unwrap_or(&dummy)).is_ok();
+            ok && phc.is_some()
+        })
+        .await?)
+    }
+
+    /// The stored hash uses other parameters than the current ones.
+    pub fn needs_rehash(&self, phc: &str) -> bool {
+        let p = &self.params;
+        let current = format!("$argon2id$v=19$m={},t={},p={}$", p.m_cost(), p.t_cost(), p.p_cost());
+        !phc.starts_with(&current)
+    }
+}
+
+/// Memory available to this process: the cgroup v2 limit if set, otherwise
+/// the machine's total memory.
+fn memory_limit() -> Option<u64> {
+    let cgroup = std::fs::read_to_string("/sys/fs/cgroup/memory.max").ok().and_then(|s| s.trim().parse::<u64>().ok());
+    let total = std::fs::read_to_string("/proc/meminfo").ok().and_then(|s| {
+        s.lines()
+            .find_map(|l| l.strip_prefix("MemTotal:"))
+            .and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<u64>().ok())
+            .map(|kib| kib * 1024)
+    });
+    match (cgroup, total) {
+        (Some(c), Some(t)) => Some(c.min(t)),
+        (c, t) => c.or(t),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn password_rules() {
+        assert!(password_problem("short", "u").is_some());
+        assert!(password_problem("Password1234", "u").is_some(), "common, case-insensitive");
+        assert!(password_problem("aaaaaaaaaaaaaaaa", "u").is_some(), "too few distinct characters");
+        assert!(password_problem("alice-the-admin", "Alice-The-Admin").is_some(), "same as username");
+        assert!(password_problem(&"x".repeat(2000), "u").is_some());
+        assert_eq!(password_problem("correct horse battery", "u"), None);
+        assert_eq!(username_problem("ann"), None);
+        assert!(username_problem("").is_some());
+        assert!(username_problem(" ann").is_some());
+        assert!(username_problem("a\nb").is_some());
+    }
+
+    #[tokio::test]
+    async fn hash_verify_rehash() {
+        let h = Hasher::for_tests();
+        let phc = h.hash("correct horse battery".into()).await.unwrap();
+        assert!(phc.starts_with("$argon2id$v=19$m=8,t=1,p=1$"), "{phc}");
+        assert!(h.verify("correct horse battery".into(), Some(phc.clone())).await.unwrap());
+        assert!(!h.verify("wrong".into(), Some(phc.clone())).await.unwrap());
+        assert!(!h.verify("anything".into(), None).await.unwrap(), "no user never verifies");
+        // The dummy must parse, or unknown users would be rejected faster.
+        assert!(argon2::password_hash::phc::PasswordHash::new(&h.dummy).is_ok(), "{}", h.dummy);
+        assert!(!h.needs_rehash(&phc));
+        let stronger = Hasher::new(Params::new(16, 1, 1, None).unwrap());
+        assert!(stronger.needs_rehash(&phc));
+        assert!(stronger.verify("correct horse battery".into(), Some(phc)).await.unwrap(), "old params still verify");
+    }
+}

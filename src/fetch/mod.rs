@@ -5,11 +5,12 @@ pub mod schedule;
 #[cfg(test)]
 mod tests;
 
-use crate::feed;
 use crate::safehttp::{self, ProxyScheme, ProxySpec, Request, Route, SafeHttp};
+use crate::secret::Keyring;
 use crate::store::feeds::{self, FetchState, ProxyMode};
 use crate::store::settings::Settings;
 use crate::store::{self, Store, entries, maintenance};
+use crate::{auth, feed};
 use reqwest::StatusCode;
 use reqwest::header::{ACCEPT, ETAG, HeaderName, HeaderValue, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED};
 use std::collections::{HashMap, HashSet};
@@ -34,6 +35,8 @@ const ACCEPT_FEEDS: &str = "application/atom+xml, application/rss+xml, applicati
 pub struct Fetcher {
     store: Store,
     http: Arc<SafeHttp>,
+    /// Decrypts proxy passwords.
+    keyring: Arc<Keyring>,
     wake: Notify,
     inflight: Mutex<HashSet<i64>>,
     global: Arc<Semaphore>,
@@ -53,10 +56,17 @@ pub enum Outcome {
 }
 
 impl Fetcher {
-    pub fn new(store: Store, http: Arc<SafeHttp>, concurrency: usize, per_host: usize) -> Arc<Self> {
+    pub fn new(
+        store: Store,
+        http: Arc<SafeHttp>,
+        keyring: Arc<Keyring>,
+        concurrency: usize,
+        per_host: usize,
+    ) -> Arc<Self> {
         Arc::new(Self {
             store,
             http,
+            keyring,
             wake: Notify::new(),
             inflight: Mutex::default(),
             global: Arc::new(Semaphore::new(concurrency.max(1))),
@@ -227,10 +237,16 @@ impl Fetcher {
             (Some(pid), None) => return Err(Failure::new(format!("proxy {pid} does not exist"), None)),
             (Some(_), Some(row)) => {
                 let scheme = row.scheme.parse::<ProxyScheme>().map_err(|e| Failure::new(e, None))?;
-                if row.password_enc.is_some() {
-                    // TODO(M3): decrypt with the keyring once secrets land.
-                    return Err(Failure::new("proxy password cannot be decrypted yet".into(), None));
-                }
+                let password = match &row.password_enc {
+                    None => None,
+                    Some(sealed) => {
+                        let aad = Keyring::aad("proxies", "password_enc", row.id);
+                        let plain = self.keyring.open_string(&aad, sealed).map_err(|e| {
+                            Failure::new(format!("proxy {} password cannot be decrypted: {e}", row.id), None)
+                        })?;
+                        Some(plain.as_str().to_owned())
+                    }
+                };
                 Some(ProxySpec {
                     id: row.id,
                     updated_at: row.updated_at,
@@ -238,7 +254,7 @@ impl Fetcher {
                     host: row.host.clone(),
                     port: row.port,
                     username: row.username.clone(),
-                    password: None,
+                    password,
                 })
             }
         };
@@ -283,7 +299,10 @@ impl Fetcher {
             .store
             .write(move |tx| {
                 let settings = Settings::load(tx)?;
-                maintenance::purge(tx, &settings, now)
+                let purged = maintenance::purge(tx, &settings, now)?;
+                auth::session::purge_expired(tx, now)?;
+                auth::throttle::purge(tx, now)?;
+                Ok(purged)
             })
             .await?;
         self.store.write_untransacted(maintenance::optimize).await?;
