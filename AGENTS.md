@@ -48,6 +48,8 @@ Prefer GitHub Actions over slow local runs. Push to a branch / open a PR and rea
 requests use the faster `ci` Cargo profile, master and tags the full `release` profile) → `image` (budgets + hardened
 smoke test) → `publish` (GHCR, pushes only) → `release` (tags only). `ci-ok` is the single required check;
 `warm-pr-cache` keeps the PR dependency cache warm on master. `docker-source.yml` verifies the from-source Dockerfile.
+`codeql.yml` runs CodeQL code scanning (Rust, TypeScript, workflows); it reports under Security → Code scanning and
+does not gate `ci-ok`.
 
 Keep CI green: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `pnpm check` (no warnings),
 cargo-deny, and the budgets in `docs/design.md` §1.3 (image ≤ 12 MiB gzip, idle RSS ≤ 25 MiB, cold start ≤ 300 ms,
