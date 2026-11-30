@@ -51,6 +51,18 @@ Keep CI green: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo 
 cargo-deny, and the budgets in `docs/design.md` §1.3 (image ≤ 12 MiB gzip, idle RSS ≤ 25 MiB, cold start ≤ 300 ms,
 frontend ≤ 60 KiB gzip).
 
+## UI changes
+
+UI/UX work follows the project-local skill `.agents/skills/prototype-first-ui/SKILL.md` (v3.0.0): prototypes live
+in `designs/**` (records in `design-review.json`, `ui-contract.json`, `docs/ui/**`), and production UI under `web/`
+changes only after the user explicitly approves the reviewed prototype. Do not edit the vendored skill; upgrade it by
+replacing the folder with a newer release.
+
+## Releases
+
+Version tags are `vX.Y.Z` (first release: `v0.1.0`), pushed only with the user's approval. CI publishes
+`ghcr.io/dejavumoe/nanorss` as `edge` for every green `master` build, and `vX.Y.Z` plus `latest` for a release tag.
+
 ## Conventions
 
 - Code comments, identifiers, commit messages: English. User-facing docs (README, design doc): Chinese.

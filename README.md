@@ -2,7 +2,7 @@
 
 极其小巧、安全、快速的个人自托管 RSS 阅读器。单容器、单二进制、只依赖 SQLite。
 
-> 状态：v0.1 开发中。设计见 [`docs/design.md`](docs/design.md)，调研见 [`docs/research/`](docs/research/)。
+> 状态：v0.1.0 开发中，尚未发布正式版本（目前只有 `edge` 镜像）。设计见 [`docs/design.md`](docs/design.md)，调研见 [`docs/research/`](docs/research/)。
 
 ## 特性
 
@@ -28,7 +28,7 @@ docker compose logs nanorss    # 首次启动会打印一次性 setup token
 1. 在前面放一个 TLS 反向代理（Caddy / nginx / Traefik），并把 `NANORSS_BASE_URL` 设为外部的 `https://` 地址。HTTPS 下会话 cookie 才会带 `Secure` 并使用 `__Host-` 前缀。
 2. 反代会设置 `X-Forwarded-For` 时，把反代所在网段写进 `NANORSS_TRUSTED_PROXIES`，登录限速和公开页限流才能拿到真实客户端 IP。
 3. 建议把密钥加密密钥（KEK）放在数据卷之外：`openssl rand -out secrets/nanorss_kek 32`，再按 `compose.yaml` 里的注释启用 `secrets`。不设置时首次启动会在 `/data/kek` 自动生成并在状态页告警——此时备份数据卷就等于备份了密钥。
-4. 生产环境建议按 digest 固定镜像（`ghcr.io/dejavumoe/nanorss@sha256:…`），而不是跟随 `edge`。
+4. 生产环境建议固定正式版本（`ghcr.io/dejavumoe/nanorss:v0.1.0`）或 digest（`…@sha256:…`），不要跟随 `edge`。
 
 数据卷 `/data` 必须位于本地文件系统（SQLite WAL 不支持 NFS / SMB）。
 
@@ -38,9 +38,9 @@ docker compose logs nanorss    # 首次启动会打印一次性 setup token
 
 | 标签 | 含义 |
 |---|---|
-| `edge` | `master` 最新通过 CI 的构建 |
-| `sha-<短哈希>` | 指定提交 |
-| `X.Y.Z` / `X.Y` | 正式版本 |
+| `latest` | 最新正式版本 |
+| `vX.Y.Z` | 指定正式版本（如 `v0.1.0`） |
+| `edge` | `master` 最新通过 CI 的构建，用于尝鲜和测试 |
 
 容器以 65532 用户运行，只读根文件系统、去掉全部 capabilities、`no-new-privileges`；健康检查使用内置的 `nanorss healthcheck`，不依赖 shell。
 
