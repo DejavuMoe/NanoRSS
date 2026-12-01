@@ -205,10 +205,3 @@
     </Srow>
   </Group>
 {/if}
-<!-- product credit: fixed wording, not translated -->
-<p class="credit">
-  <Icon id="logo" cls="credit__mark" /><span
-    ><a class="link" href={REPO} target="_blank" rel="noopener noreferrer">NanoRSS</a> by
-    <a class="link" href="https://dejavu.moe" target="_blank" rel="noopener noreferrer">DejavuMoe</a></span
-  >
-</p>

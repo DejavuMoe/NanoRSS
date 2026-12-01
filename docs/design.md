@@ -457,6 +457,7 @@ safehttp.get(url, proxy, {If-None-Match, If-Modified-Since})
 | `GET /p/{slug}/feed.json` | JSON Feed 1.1（仅 `publish_feeds=1`） |
 | `GET /p/{slug}/subscriptions.opml` | OPML（仅 `publish_opml=1`） |
 | `GET /p/{slug}?before={cursor}` | HTML 翻页；cursor 为 `{sort_at}.{条目标识}`，不含内部 ID |
+| `GET /p/{slug}/{sort_at}-{条目标识}` | 单篇文章页（HTML，零 JS；`show_content=title` 时 404） |
 | `GET /p/style.css` | 公共样式（slug 不能含 `.`，不会冲突） |
 
 ### 7.2 行为
@@ -472,6 +473,9 @@ safehttp.get(url, proxy, {If-None-Match, If-Modified-Since})
 - `/p/*` 路由层**不挂会话中间件**，不读取任何 cookie。
 - 简单限流：每 IP 每分钟 120 次（内存令牌桶，每秒回填 2 个；超出返回 429 + `Retry-After`）。客户端 IP 取法同登录限速（仅信任 `NANORSS_TRUSTED_PROXIES` 的 `X-Forwarded-For`）。
 - `/p/` 下未知路径一律 404（包括 SPA 回退）；不认识的查询参数也返回 404。
+- 单篇文章页：`show_content` 为 `summary`/`full` 时，列表标题链接到站内单篇页（地址同样只含 `sort_at` 与条目标识）；页面依次是返回列表链接、来源、标题、作者 · 时间 · 原文域名、内容（按 `show_content`），底部是与管理端阅读器相同的“上一篇 / 下一篇”卡片（上一篇＝列表中更新的一篇，两端显示“没有了”）。`show_content=title` 时没有单篇页，标题直接指向原文。条目不在集合可见范围内（订阅停用、仓库转私有、已清理）一律 404。
+- 外链：离开 NanoRSS 的链接（原文、来源站点、正文里的链接、附件）一律新标签页打开（`target="_blank"` + `rel="noopener noreferrer nofollow"`）；站内链接（单篇页、翻页、上一篇 / 下一篇）留在当前页。
+- 页脚：公开页面和管理端（阅读侧栏底部、设置导航底部、登录 / 初始化页底部）统一显示居中的 `Powered by [标志] NanoRSS`，链接到项目仓库；固定文案，不翻译。
 - 语言：HTML 页面的界面文字（标题、日期分组、翻页、空状态）按 `Accept-Language` 选择简体中文或英文（都不匹配时用英文），并加 `Vary: accept-language`；feed/OPML 输出与语言无关。
 - 管理界面：v0.1 的设置页只管理一个公开页面（“设置 → 公开页面”，即第一个集合）；数据模型与 API 仍支持多个集合。
 

@@ -3,6 +3,7 @@
   import { tr } from '../lib/i18n.svelte';
   import { session } from '../lib/stores/session.svelte';
   import { Validator } from '../lib/validate.svelte';
+  import Credit from '../ui/Credit.svelte';
   import Field from '../ui/Field.svelte';
   import Icon from '../ui/Icon.svelte';
   import Notice from '../ui/Notice.svelte';
@@ -53,4 +54,5 @@
     {#if error}<Notice kind="danger" role="alert" body={error} />{/if}
     <button class="btn btn--primary btn--block btn--lg" class:is-busy={busy} aria-busy={busy || undefined}>{tr('创建账户')}</button>
   </form>
+  <Credit />
 </main>

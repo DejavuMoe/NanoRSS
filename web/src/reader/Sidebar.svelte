@@ -9,6 +9,7 @@
   import { applyTheme, NEXT_THEME, theme, THEME_ICON, THEME_NAME } from '../lib/theme.svelte';
   import { MOD } from '../lib/ui.svelte';
   import { feedStatus } from './status';
+  import Credit from '../ui/Credit.svelte';
   import Icon from '../ui/Icon.svelte';
   import IconButton from '../ui/IconButton.svelte';
   import FeedIcon from '../ui/FeedIcon.svelte';
@@ -100,5 +101,6 @@
         onclick={() => applyTheme(NEXT_THEME[theme.current])}
       />
     </div>
+    <Credit />
   </div>
 </nav>
