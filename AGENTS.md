@@ -72,7 +72,7 @@ replacing the folder with a newer release.
 ## Releases
 
 Version tags are `vX.Y.Z`, pushed only with the user's approval. Before tagging, set the version in `Cargo.toml`,
-`Cargo.lock` and `web/package.json`, and move the `Unreleased` notes in `CHANGELOG.md` (English + Chinese) under the
+`Cargo.lock`, `web/package.json` and the image tag in `compose.yaml`, and move the `Unreleased` notes in `CHANGELOG.md` (English + Chinese) under the
 new version; CI refuses a tag that disagrees with either. CI publishes `ghcr.io/dejavumoe/nanorss` as `edge` for every
 green `master` build and `vX.Y.Z` plus `latest` for a release tag, then creates the GitHub Release with static
 binaries, `SHA256SUMS` and that version's changelog section as notes.

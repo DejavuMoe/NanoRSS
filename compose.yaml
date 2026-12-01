@@ -1,22 +1,15 @@
-# Hardened deployment. Put a TLS reverse proxy in front and set
-# NANORSS_BASE_URL to the external https:// URL.
+# NanoRSS, hardened. Data lives in ./data next to this file.
 #
-# Optional egress proxy: uncomment the `warpsocks` service (Cloudflare WARP as
-# SOCKS5, https://github.com/DejavuMoe/warpsocks; it registers a free WARP
-# identity itself, no account needed), then in NanoRSS add a proxy
-# `socks5h://warpsocks:1080` (DNS resolved through WARP) under Settings →
-# Proxies and make it the default or pick it per feed. NanoRSS never falls back to a
-# direct connection when a proxy fails.
-x-logging: &logging
-  driver: json-file
-  options:
-    max-size: "10m"
-    max-file: "3"
-
+# First start:
+#   mkdir data && sudo chown 65532:65532 data    # the container runs as UID 65532
+#   docker compose up -d
+#   docker compose logs nanorss                  # prints the one-time setup token
+#
+# Upgrade: change the image tag below, then `docker compose pull && docker compose up -d`.
+# For production, put a TLS reverse proxy in front (README, "Reverse proxy").
 services:
   nanorss:
-    image: ghcr.io/dejavumoe/nanorss:latest   # or pin a release / digest
-    # build: .                      # or build from source
+    image: ghcr.io/dejavumoe/nanorss:v0.1.1
     restart: unless-stopped
     user: "65532:65532"
     read_only: true
@@ -27,26 +20,36 @@ services:
       - /tmp:rw,noexec,nosuid,nodev,size=16m
     environment:
       NANORSS_BASE_URL: "http://localhost:8080"
-      # Only needed behind a reverse proxy that sets X-Forwarded-For:
+      # Behind a reverse proxy on the host:
+      # NANORSS_BASE_URL: "https://rss.example.com"
       # NANORSS_TRUSTED_PROXIES: "172.16.0.0/12"
-      # Keep the key-encryption key outside the data volume (recommended):
-      # NANORSS_KEK_FILE: /run/secrets/nanorss_kek
     volumes:
-      - nanorss-data:/data   # must be a local filesystem (SQLite WAL), not NFS/SMB
+      - ./data:/data    # must be a local filesystem (SQLite WAL), not NFS/SMB
+      # Recommended: keep the key-encryption key outside ./data. Create it first:
+      #   openssl rand -out nanorss_kek 32
+      #   sudo chown 65532:65532 nanorss_kek && sudo chmod 400 nanorss_kek
+      # - ./nanorss_kek:/run/secrets/nanorss_kek:ro
     ports:
       - "127.0.0.1:8080:8080"
     pids_limit: 128
     mem_limit: 256m
-    logging: *logging
-    # secrets:
-    #   - nanorss_kek
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     # depends_on: [warpsocks]
 
+  # Optional egress proxy: Cloudflare WARP as SOCKS5
+  # (https://github.com/DejavuMoe/warpsocks). It registers a free WARP identity
+  # itself. Uncomment, then add the proxy `socks5h://warpsocks:1080` under
+  # Settings → Proxies. NanoRSS never falls back to a direct connection when a
+  # proxy fails.
   # warpsocks:
   #   image: ghcr.io/dejavumoe/warpsocks:latest
   #   restart: unless-stopped
-  #   # As in warpsocks' own compose.yaml: NET_ADMIN for wg0/routes/nftables,
-  #   # the rest to run its SOCKS server as an unprivileged user.
+  #   # NET_ADMIN for wg0, routes and nftables; the rest to run its SOCKS
+  #   # server as an unprivileged user.
   #   cap_drop: [ALL]
   #   cap_add: [NET_ADMIN, CHOWN, SETUID, SETGID, KILL, DAC_OVERRIDE]
   #   security_opt:
@@ -54,18 +57,14 @@ services:
   #   sysctls:
   #     net.ipv6.conf.all.disable_ipv6: 0
   #     net.ipv6.conf.default.disable_ipv6: 0
-  #   # No published ports: only NanoRSS reaches it (TCP 1080) over the
-  #   # compose network. Feed fetching needs no UDP relay.
+  #   # No published ports: only NanoRSS reaches it, over the compose network.
   #   environment:
   #     SOCKS_USER: nanorss
-  #     SOCKS_PASS: change-me     # enter the same credentials in NanoRSS
+  #     SOCKS_PASS: change-me    # enter the same credentials in NanoRSS
   #   volumes:
-  #     - ./warpsocks-data:/data  # WARP identity; keep it to avoid re-registering
-  #   logging: *logging
-
-volumes:
-  nanorss-data:
-
-# secrets:
-#   nanorss_kek:
-#     file: ./secrets/nanorss_kek   # 32 random bytes: `openssl rand -out secrets/nanorss_kek 32`
+  #     - ./warpsocks-data:/data    # WARP identity; keep it to avoid re-registering
+  #   logging:
+  #     driver: json-file
+  #     options:
+  #       max-size: "10m"
+  #       max-file: "3"

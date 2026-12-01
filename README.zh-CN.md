@@ -8,6 +8,16 @@
 [![Release](https://img.shields.io/github/v/release/DejavuMoe/NanoRSS)](https://github.com/DejavuMoe/NanoRSS/releases)
 [![License](https://img.shields.io/github/license/DejavuMoe/NanoRSS)](LICENSE)
 
+![NanoRSS 阅读界面：订阅、文章列表和正文](docs/screenshots/zh-CN/reader.png)
+
+<p align="center">
+  <img src="docs/screenshots/zh-CN/reader-dark.png" width="43%" alt="深色主题">
+  <img src="docs/screenshots/zh-CN/phone.png" width="13.4%" alt="手机布局">
+  <img src="docs/screenshots/zh-CN/public.png" width="43%" alt="公开页面">
+</p>
+
+深色主题、手机布局和公开页面。
+
 ## 特性
 
 - **单用户、零外部依赖**：SQLite（WAL）、静态 musl 二进制、distroless 镜像。CI 校验三项预算：
@@ -37,23 +47,75 @@
 ## 快速开始
 
 ```bash
+mkdir nanorss && cd nanorss
 curl -fsSLO https://raw.githubusercontent.com/DejavuMoe/NanoRSS/master/compose.yaml
+mkdir data && sudo chown 65532:65532 data    # 容器以 UID 65532 运行
 docker compose up -d
-docker compose logs nanorss    # 首次启动会打印一次性 setup token
+docker compose logs nanorss                  # 首次启动会打印一次性 setup token
 ```
 
 打开 `http://localhost:8080`，用日志里的 setup token 创建账户。
 
+所有数据都在 `./data` 里，它必须位于本地文件系统（SQLite WAL 不支持 NFS / SMB）。如果日志里出现 `unable to open database file`，说明该目录对 UID 65532 不可写，执行上面的 `chown` 即可。
+
 ### 正式部署清单
 
-1. **启用 HTTPS**：在前面放一个 TLS 反向代理（Caddy / nginx / Traefik），并把 `NANORSS_BASE_URL` 设为外部的 `https://` 地址。这样会话 cookie 才会带 `Secure`，并使用 `__Host-` 前缀。
-2. **信任反向代理**：反代会设置 `X-Forwarded-For` 时，把它所在的网段写进 `NANORSS_TRUSTED_PROXIES`。这样登录限速和公开页限流才能拿到真实客户端 IP。
-3. **把密钥加密密钥（KEK）放在数据卷之外**：用 `openssl rand -out secrets/nanorss_kek 32` 生成，再按 `compose.yaml` 里的注释启用 `secrets`。
-   - 不设置时，首次启动会在 `/data/kek` 自动生成，并在状态页告警。
-   - 这种情况下，备份数据卷就等于连密钥一起备份了。
-4. **固定版本**：使用 `ghcr.io/dejavumoe/nanorss:v0.1.0` 或 digest，不要跟随 `edge`。
+1. **启用 HTTPS**：在前面放一个 TLS 反向代理，做法见[反向代理](#反向代理)。只有使用 `https://` 地址时，会话 cookie 才会带 `Secure` 并使用 `__Host-` 前缀。
+2. **把密钥加密密钥（KEK）放在数据目录之外**：先生成文件，再取消 `compose.yaml` 里对应那一行的注释：
+   ```bash
+   openssl rand -out nanorss_kek 32
+   sudo chown 65532:65532 nanorss_kek && sudo chmod 400 nanorss_kek
+   ```
+   不设置时，首次启动会自动生成 `data/kek` 并在状态页告警，因为这样备份 `./data` 就等于连密钥一起备份了。
+3. **有计划地升级**：`compose.yaml` 固定了发布版本。升级时改掉镜像标签，再执行 `docker compose pull && docker compose up -d`。
 
-数据卷 `/data` 必须位于本地文件系统（SQLite WAL 不支持 NFS / SMB）。
+### 反向代理
+
+`compose.yaml` 只把 NanoRSS 发布在 `127.0.0.1:8080`，由宿主机上的反向代理负责 TLS。需要告诉 NanoRSS 它的外部地址，并允许它信任反代传来的 `X-Forwarded-For`：
+
+```yaml
+    environment:
+      NANORSS_BASE_URL: "https://rss.example.com"
+      NANORSS_TRUSTED_PROXIES: "172.16.0.0/12"
+```
+
+来自宿主机的请求会经 Docker 网桥的网关到达容器，这个网关默认位于 `172.16.0.0/12` 内。这样设置后，登录限速和公开页限流才能拿到真实客户端 IP。
+
+**Caddy**（自动申请证书）：
+
+```caddyfile
+rss.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+**nginx**（证书由 certbot 申请）：
+
+```nginx
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name rss.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/rss.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/rss.example.com/privkey.pem;
+
+    client_max_body_size 2m;    # OPML 导入
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name rss.example.com;
+    return 301 https://$host$request_uri;
+}
+```
 
 ### 镜像
 
@@ -62,7 +124,7 @@ docker compose logs nanorss    # 首次启动会打印一次性 setup token
 | 标签 | 含义 |
 |---|---|
 | `latest` | 最新正式版本 |
-| `vX.Y.Z` | 指定正式版本（如 `v0.1.0`） |
+| `vX.Y.Z` | 指定正式版本（如 `v0.1.2`）；`compose.yaml` 固定为最新的一个 |
 | `edge` | `master` 最新通过 CI 的构建，用于尝鲜和测试 |
 
 容器经过加固，不需要 shell：
@@ -140,7 +202,7 @@ flowchart LR
 | `LISTEN` | `0.0.0.0:8080` | 监听地址 |
 | `DATA_DIR` | `/data` | 数据目录 |
 | `KEK_FILE` | `/run/secrets/nanorss_kek` | 32 字节 KEK（原始字节或 base64） |
-| `TRUSTED_PROXIES` | 空 | 可信反向代理 CIDR，逗号分隔 |
+| `TRUSTED_PROXIES` | 空 | 可信反向代理的 CIDR，逗号分隔；只有来自这些地址的 `X-Forwarded-For` 才被采信 |
 | `PASSWORD_HASH` | `standard` | 密码哈希强度（Argon2id）：`standard` 每次登录临时占用 19 MiB；`strong` 占用 64 MiB，计算也更久。修改后在下次登录时生效 |
 | `FETCH_CONCURRENCY` / `FETCH_PER_HOST` | `8` / `2` | 全局 / 单主机抓取并发 |
 | `FETCH_TIMEOUT` | `20s` | 单次请求超时 |
@@ -157,7 +219,7 @@ flowchart LR
 
 1. 在 `compose.yaml` 中启用 sidecar：
    - 取消 `warpsocks` 服务的注释，修改 `SOCKS_PASS`；
-   - 给 `nanorss` 加上 `depends_on: [warpsocks]`。
+   - 取消 `nanorss` 下 `depends_on: [warpsocks]` 的注释。
 
    sidecar 不需要映射到宿主机端口，NanoRSS 通过 compose 网络访问它。
 2. `docker compose up -d`。
@@ -208,7 +270,7 @@ Token 建议使用 fine-grained personal access token：Repository access 选 �
 
 “设置 → 通用 → 系统 → 立即备份”会在数据目录生成一致的 SQLite 快照。
 
-备份时请同时保存 KEK（`NANORSS_KEK_FILE` 或 `/data/kek`），否则加密存储的 GitHub Token、代理密码无法解开。
+备份时请同时保存 KEK（`nanorss_kek`；没有单独创建时是 `data/kek`），否则加密存储的 GitHub Token、代理密码无法解开。
 
 ## 开发
 
@@ -240,7 +302,7 @@ flowchart LR
   gate -- "tag vX.Y.Z" --> ghrel["GitHub Release：二进制、校验和、中英文说明"]
 ```
 
-PR 使用链接更快的构建配置；`master` 和版本 tag 使用完整优化的 release 构建。
+PR 使用链接更快的构建配置；`master` 和版本 tag 使用完整优化的 release 构建。另有独立的 workflow 在 PR、`master` 推送和每周定时运行 CodeQL 代码扫描。
 
 技术栈：Rust（axum · rusqlite · reqwest · ammonia · feed-rs）+ Svelte 5 SPA（Vite · TypeScript）。参与开发前请阅读 [`CONTRIBUTING.md`](CONTRIBUTING.md)（流程、测试、发版）和 [`AGENTS.md`](AGENTS.md)，测试策略见 [`docs/testing.md`](docs/testing.md)。安全漏洞请按 [`SECURITY.md`](SECURITY.md) 私下报告。变更记录见 [`CHANGELOG.md`](CHANGELOG.md)。
 
