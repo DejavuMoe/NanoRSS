@@ -363,6 +363,81 @@ async fn site_icons_are_fetched_stored_and_served() {
     assert_eq!(api.get(&format!("/feeds/{id}/icon")).await.status, StatusCode::NOT_FOUND);
 }
 
+fn article(text: &str) -> Vec<u8> {
+    let para = format!("<p>{}</p>", format!("{text} and a good deal more of the same sentence. ").repeat(6));
+    html(&format!(
+        "<html><head><title>T</title></head><body><nav><a href=/>Home</a></nav>\
+         <article><h1>T</h1>{para}{para}<p><a href=\"/next\" onclick=\"x()\">next</a></p></article>\
+         <script>track()</script></body></html>"
+    ))
+}
+
+#[tokio::test]
+async fn full_text_on_request_and_for_feeds_that_ask() {
+    let api = Api::new().await;
+    let link = |i: &str| {
+        format!(
+            "<item><title>{i}</title><guid>{i}</guid><link>{}</link><description>short {i}</description></item>",
+            api.url(&format!("/posts/{i}"))
+        )
+    };
+    let feed = |items: &[&str]| {
+        let items: String = items.iter().map(|i| link(i)).collect();
+        resp(
+            "200 OK",
+            "Content-Type: application/rss+xml\r\n",
+            format!(r#"<rss version="2.0"><channel><title>Short</title>{items}</channel></rss>"#).as_bytes(),
+        )
+    };
+    api.serve("/short.xml", feed(&["one", "two"]));
+    let id = api.post("/feeds", json!({"url": api.url("/short.xml")})).await.body["id"].as_i64().unwrap();
+    let list = api.get(&format!("/entries?view=all&feed_id={id}")).await;
+    let entry = |title: &str| {
+        list.body["items"].as_array().unwrap().iter().find(|e| e["title"] == title).unwrap()["id"].as_i64().unwrap()
+    };
+    let (one, two) = (entry("one"), entry("two"));
+    assert!(api.get(&format!("/entries/{one}")).await.body["full_html"].is_null());
+
+    // On request: the article's page, reduced and sanitised; the feed's own content stays.
+    api.serve("/posts/one", article("The whole first article"));
+    let r = api.post(&format!("/entries/{one}/fulltext"), json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let full = r.body["full_html"].as_str().unwrap();
+    assert!(full.contains("The whole first article") && full.contains(&api.url("/next")), "{full}");
+    assert!(!full.contains("onclick") && !full.contains("track()") && !full.contains("Home"), "{full}");
+    assert!(r.body["content_html"].as_str().unwrap().contains("short one"));
+    assert!(api.get(&format!("/entries/{one}")).await.body["full_html"].is_string());
+
+    // A page that is missing, or holds no article, says why and stores nothing.
+    let r = api.post(&format!("/entries/{two}/fulltext"), json!({})).await;
+    assert_eq!((r.status, r.code()), (StatusCode::UNPROCESSABLE_ENTITY, "no_fulltext"), "{:?}", r.body);
+    assert!(r.body["error"]["message"].as_str().unwrap().contains("404"), "{:?}", r.body);
+    api.serve("/posts/two", html("<html><body><p>Please enable cookies.</p></body></html>"));
+    assert_eq!(api.post(&format!("/entries/{two}/fulltext"), json!({})).await.code(), "no_fulltext");
+    assert!(api.get(&format!("/entries/{two}")).await.body["full_html"].is_null());
+    assert_eq!(api.post("/entries/999999/fulltext", json!({})).await.status, StatusCode::NOT_FOUND);
+    // A later failure keeps what was found before.
+    api.serve("/posts/one", html("gone"));
+    assert_eq!(api.post(&format!("/entries/{one}/fulltext"), json!({})).await.code(), "no_fulltext");
+    assert!(api.get(&format!("/entries/{one}")).await.body["full_html"].is_string());
+
+    // A feed that asks for it: every entry not tried yet gets one attempt after a fetch.
+    let r = api.patch(&format!("/feeds/{id}"), json!({"fulltext": true})).await;
+    assert_eq!(r.body["fulltext"], true, "{:?}", r.body);
+    api.serve("/short.xml", feed(&["one", "two", "three"]));
+    api.serve("/posts/three", article("The whole third article"));
+    api.sql("UPDATE feeds SET last_fetched_at = 0").await;
+    let r = api.post(&format!("/feeds/{id}/refresh"), json!({})).await;
+    assert_eq!(r.body["inserted"], 1, "{:?}", r.body);
+    api.state.inner.fetcher.fulltext_backlog(id).await.unwrap();
+    let list = api.get(&format!("/entries?view=all&feed_id={id}")).await;
+    let three =
+        list.body["items"].as_array().unwrap().iter().find(|e| e["title"] == "three").unwrap()["id"].as_i64().unwrap();
+    let full = api.get(&format!("/entries/{three}")).await;
+    assert!(full.body["full_html"].as_str().unwrap().contains("The whole third article"));
+    assert_eq!(api.sql_count("SELECT count(*) FROM entries WHERE full_at IS NULL").await, 0);
+}
+
 #[tokio::test]
 async fn entries_paging_flags_and_counters() {
     let api = Api::new().await;

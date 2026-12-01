@@ -507,5 +507,16 @@
  "提供订阅源": "Publish feeds",
  "关闭后，RSS、Atom 和 JSON Feed 地址返回 404，页面上也不再列出它们": "When off, the RSS, Atom and JSON Feed URLs return 404 and the page no longer lists them",
  "获取网站图标": "Fetch site icons",
- "按每个订阅的网络设置（含代理）获取并保存在服务器上，浏览器不会访问来源网站": "Fetched with each feed’s network setting (proxy included) and stored on the server; your browser never contacts the source site"
+ "按每个订阅的网络设置（含代理）获取并保存在服务器上，浏览器不会访问来源网站": "Fetched with each feed’s network setting (proxy included) and stored on the server; your browser never contacts the source site",
+ "抓取全文 / 显示 Feed 原文": "Fetch full text / show the feed’s version",
+ "无法抓取全文": "Couldn’t fetch the full text",
+ "已抓取全文": "Full text fetched",
+ "已显示 Feed 原文": "Showing the feed’s version",
+ "原网页返回 HTTP {status}": "The article page answered HTTP {status}",
+ "原网页里没有找到正文": "No article text was found on the page",
+ "显示 Feed 原文": "Show the feed’s version",
+ "抓取全文": "Fetch full text",
+ "{error}。下面显示的仍是 Feed 提供的内容。": "{error}. The feed’s own content is still shown below.",
+ "自动抓取全文": "Fetch full text automatically",
+ "默认使用 Feed 提供的内容。开启后，每篇新文章都会打开原网页提取正文，适合只给摘要的 Feed。": "By default the feed’s own content is used. When on, each new article’s page is opened to extract the text, for feeds that only send summaries."
 }

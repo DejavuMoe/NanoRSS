@@ -8,6 +8,7 @@
   import { MOD } from '../lib/ui.svelte';
   import Icon from '../ui/Icon.svelte';
   import IconButton from '../ui/IconButton.svelte';
+  import Notice from '../ui/Notice.svelte';
   import FeedIcon from '../ui/FeedIcon.svelte';
 
   let {
@@ -24,6 +25,10 @@
     onread,
     onstar,
     onzen,
+    full,
+    fullBusy,
+    fullError,
+    onfull,
   }: {
     entry: EntrySummary | null;
     detail: EntryDetail | null;
@@ -38,6 +43,11 @@
     onread: () => void;
     onstar: () => void;
     onzen: () => void;
+    /** The article's own page is shown instead of what the feed sent. */
+    full: boolean;
+    fullBusy: boolean;
+    fullError: string | null;
+    onfull: () => void;
   } = $props();
 
   const f = $derived(entry ? data.feedById.get(entry.feed_id) : undefined);
@@ -55,7 +65,7 @@
     for (const b of list) b.tabIndex = b === cur ? 0 : -1;
   }
   $effect(() => {
-    void [entry?.id, prev, next, zen];
+    void [entry?.id, prev, next, zen, fullBusy];
     rove();
   });
   function keys(ev: KeyboardEvent): void {
@@ -125,6 +135,20 @@
           onclick={onstar}><Icon id="star" /><span class="act__label">{tr('星标')}</span></button
         >
         {#if url}
+          <!-- fetched from the article's own page on request; pressed while it is what is shown -->
+          <button
+            type="button"
+            class="act full-btn"
+            class:is-on={full}
+            aria-pressed={full}
+            aria-busy={fullBusy || undefined}
+            data-tip={full ? tr('显示 Feed 原文') : tr('抓取全文')}
+            data-tip-key="d"
+            aria-keyshortcuts="d"
+            onclick={onfull}
+            >{#if fullBusy}<span class="spinner" aria-hidden="true"></span>{:else}<Icon id="file-text" />{/if}<span class="act__label">{tr('全文')}</span
+            ></button
+          >
           <a class="act" href={url} target="_blank" rel="noopener noreferrer" data-tip={tr('打开原文')} data-tip-key="v" aria-keyshortcuts="v"
             ><Icon id="external" /><span class="act__label">{tr('原文')}</span></a
           >
@@ -143,11 +167,20 @@
           {#if entry.author}<span dir="auto">{entry.author}</span>{/if}
           <time datetime={iso(entry.published_at ?? entry.sort_at)}>{dateTime(entry.published_at ?? entry.sort_at)}</time>
           {#if url}<span>{hostname(url)}</span>{/if}
+          {#if full}<span>{tr('已抓取全文')}</span>{/if}
         </p>
       </header>
+      {#if fullError}
+        <div class="fullerror">
+          <Notice kind="danger" role="alert" title={tr('无法抓取全文')} body={tr('{error}。下面显示的仍是 Feed 提供的内容。', { error: fullError })} />
+          <button type="button" class="btn btn--sm" onclick={onfull}><Icon id="refresh" /><span class="btn__label">{tr('重试')}</span></button>
+        </div>
+      {/if}
       <div class="prose" dir="auto">
-        {#if detail?.content_html}
-          <!-- sanitised by the server (ammonia) before storage -->
+        {#if full && detail?.full_html}
+          <!-- both fields are sanitised by the server (ammonia) before storage -->
+          {@html detail.full_html}
+        {:else if detail?.content_html}
           {@html detail.content_html}
         {:else if entry.summary_text}<p>{entry.summary_text}</p>
         {:else if detail}<p class="muted">{tr('（没有正文）')}</p>

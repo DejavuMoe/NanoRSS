@@ -120,14 +120,18 @@
           "/api/v1/collections*",
           "/api/v1/settings",
           "/api/v1/opml/*",
-          "/api/v1/system/*"
+          "/api/v1/system/*",
+          "/api/v1/feeds/bulk*",
+          "/api/v1/feeds/{id}/icon",
+          "/api/v1/entries/{id}/fulltext"
         ],
         "tests": [
           "pnpm check (svelte-check, no warnings)",
-          "pnpm build + bundle budget (CI)"
+          "pnpm build + bundle budget (CI)",
+          "src/web/api_tests.rs (feed address, bulk, site icons, full text, publish_feeds)"
         ]
       },
-      "status": "approved"
+      "status": "implemented"
     },
     {
       "id": "public-page",
@@ -167,7 +171,7 @@
           "src/web/public.rs (html_varies_by_language)"
         ]
       },
-      "status": "approved"
+      "status": "implemented"
     }
   ]
 }

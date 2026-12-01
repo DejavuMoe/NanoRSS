@@ -44,6 +44,8 @@ export interface Feed {
   github: GithubRef | null;
   /** Version of the stored site icon (see ui/FeedIcon.svelte); null: none. */
   icon: number | null;
+  /** Fetch the full text of every new entry from the article's own page. */
+  fulltext: boolean;
 }
 
 export type GithubKind = 'releases' | 'commits' | 'tags';
@@ -89,8 +91,10 @@ export interface EntrySummary {
 export interface EntryDetail extends EntrySummary {
   updated_at: number | null;
   feed_title: string;
-  /** Sanitised by the server; the only field rendered as HTML. */
+  /** Sanitised by the server; with full_html, the only fields rendered as HTML. */
   content_html: string | null;
+  /** The article's own page reduced to its text, when it was fetched. */
+  full_html: string | null;
 }
 
 export interface EntryPage {

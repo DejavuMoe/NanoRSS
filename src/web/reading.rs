@@ -80,6 +80,19 @@ pub struct Flags {
     starred: Option<bool>,
 }
 
+/// Fetch the article's own page over the feed's route, keep its readable part next to what the feed sent,
+/// and return the entry with it. Nothing readable there (or no page) is 422 `no_fulltext`, with the reason.
+pub async fn fetch_fulltext(State(state): State<AppState>, Path(id): Path<i64>) -> Result<Json<EntryDetail>, ApiError> {
+    let s = &state.inner;
+    match s.fetcher.fulltext(id).await? {
+        Ok(false) => return Err(ApiError::not_found()),
+        Ok(true) => {}
+        Err(crate::fetch::fulltext::Failure(why)) => return Err(ApiError::invalid("no_fulltext", why)),
+    }
+    let entry = s.store.read(move |c| reading::get(c, id)).await?;
+    entry.map(Json).ok_or_else(ApiError::not_found)
+}
+
 pub async fn update_entry(
     State(state): State<AppState>,
     Path(id): Path<i64>,
