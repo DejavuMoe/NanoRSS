@@ -9,7 +9,7 @@ type Control = HTMLInputElement | HTMLTextAreaElement;
 
 function labelOf(el: Control): string {
   const l = el.id ? document.querySelector(`label[for="${el.id}"]`) : null;
-  return l?.textContent?.replace('*', '').trim() ?? '';
+  return l?.textContent?.replace(/\*/g, '').trim() ?? '';
 }
 
 function message(el: Control): string | null {
