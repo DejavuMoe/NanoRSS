@@ -49,6 +49,9 @@ mise run web-test  # node --test over web/src/lib/model (frontend state models)
 
 The scale budget (`cargo test --profile ci -- --ignored scale_`) and the image budgets run in CI.
 
+Browser tests (Playwright, in `e2e/`: Chromium, Firefox, WebKit against the real binary) are not a required check.
+The `Browsers` workflow runs them on demand and when `e2e/` changes; see `e2e/README.md`.
+
 ## Rules that are not negotiable
 
 - All outbound HTTP goes through `src/safehttp`; never a direct-connection fallback for proxies.
@@ -73,6 +76,7 @@ Weakening any of these needs a design-doc change in the same PR.
 
 1. Set the version in `Cargo.toml`, `Cargo.lock`, `web/package.json` and the image tag in `compose.yaml`.
 2. Move `## [Unreleased]` in `CHANGELOG.md` under `## [X.Y.Z] - YYYY-MM-DD` (both languages) and update the links.
+   Run the `Browsers` workflow on that branch if the interface changed since the last release.
 3. Merge, then push the tag `vX.Y.Z`. CI refuses a tag that disagrees with those files, then publishes the image
    (`vX.Y.Z`, `latest`) and the GitHub Release with static binaries, `SHA256SUMS` and that version's notes.
 
