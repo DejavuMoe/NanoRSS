@@ -127,11 +127,37 @@ fn escape(s: &str) -> String {
     out
 }
 
+/// Elements that separate words in plain text: `<p>a</p><p>b</p>` reads "a b".
+#[rustfmt::skip]
+const BLOCK_TAGS: &[&str] = &[
+    "address", "article", "aside", "blockquote", "br", "dd", "div", "dl", "dt", "figcaption", "figure", "footer", "h1",
+    "h2", "h3", "h4", "h5", "h6", "header", "hr", "li", "main", "ol", "p", "pre", "section", "table", "td", "th", "tr",
+    "ul",
+];
+
 /// Plain text of an HTML fragment, whitespace collapsed, at most `max` chars.
 pub fn text(html: &str, max: usize) -> String {
-    let cleaned =
-        Builder::empty().clean_content_tags(DROP_WITH_CONTENT.iter().copied().collect()).clean(html).to_string();
-    let decoded = decode_entities(&cleaned);
+    // Block tags survive cleaning (without attributes) only to become spaces.
+    let cleaned = Builder::empty()
+        .tags(BLOCK_TAGS.iter().copied().collect())
+        .clean_content_tags(DROP_WITH_CONTENT.iter().copied().collect())
+        .clean(html)
+        .to_string();
+    // Text is entity-escaped by the serializer, so every `<...>` left is one of those tags.
+    let mut spaced = String::with_capacity(cleaned.len());
+    let mut in_tag = false;
+    for c in cleaned.chars() {
+        match c {
+            '<' => {
+                in_tag = true;
+                spaced.push(' ');
+            }
+            '>' if in_tag => in_tag = false,
+            c if !in_tag => spaced.push(c),
+            _ => {}
+        }
+    }
+    let decoded = decode_entities(&spaced);
     let mut out = String::new();
     for word in decoded.split_whitespace() {
         if !out.is_empty() {
@@ -216,12 +242,30 @@ mod tests {
             text("<p>Hello&nbsp;<b>world</b> &amp; <i>more</i></p><script>x</script>", 100),
             "Hello world & more"
         );
+        // Blocks separate words even without whitespace between them; inline tags do not.
+        assert_eq!(
+            text("<p>One.</p><p>Two</p><ul><li>a</li><li>b</li></ul>c<br>d<h2>e</h2>f", 100),
+            "One. Two a b c d e f"
+        );
+        assert_eq!(text("<table><tr><td>a</td><td>b</td></tr><tr><th>c</th></tr></table>", 100), "a b c");
+        assert_eq!(text("H<sub>2</sub>O is <b>wa</b>ter, 1 &lt; 2 &gt; 0", 100), "H2O is water, 1 < 2 > 0");
         assert_eq!(text("<p>a b c d e f</p>", 5), "a b…");
         assert_eq!(text("<p>a b c</p>", 5), "a b c");
         assert_eq!(text_to_html("a < b\n\nsecond\nline"), "<p>a &lt; b</p><p>second<br>line</p>");
     }
 
     proptest::proptest! {
+        /// Paragraphs written without whitespace between them never merge
+        /// their words (summaries read "there.Next" before).
+        #[test]
+        fn blocks_keep_words_apart(
+            words in proptest::collection::vec("[a-z]{1,8}", 1..12),
+            tag in proptest::sample::select(vec!["p", "div", "li", "h2", "blockquote", "pre"]),
+        ) {
+            let html: String = words.iter().map(|w| format!("<{tag}>{w}</{tag}>")).collect();
+            proptest::prop_assert_eq!(text(&html, 1000), words.join(" "));
+        }
+
         /// Whatever the feed sends, no script, event handler, frame, style or
         /// `javascript:` URL survives sanitising.
         #[test]

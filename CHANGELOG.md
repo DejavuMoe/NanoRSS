@@ -11,6 +11,9 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 **Changed**
 - Password hashing now uses Argon2id with 19 MiB and two passes by default (one of the OWASP-recommended settings) instead of 64 MiB and three passes, so a login no longer needs a 64 MiB burst of memory. Set `NANORSS_PASSWORD_HASH=strong` to keep the previous cost. Stored passwords are converted at the next login; that one login still uses the old cost. Hashing strength no longer depends on how much memory the machine has.
 
+**Fixed**
+- Summaries no longer run paragraphs together ("…the end.Next paragraph…") when a feed's HTML has no whitespace between blocks. Entries stored before the upgrade keep their old summary.
+
 **Development**
 - CodeQL code scanning for Rust, TypeScript and the workflows, on pull requests, `master` and weekly. Dependabot alerts and security updates and private vulnerability reporting are switched on for the repository.
 
@@ -18,6 +21,9 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 **变更**
 - 密码哈希默认改为 Argon2id 19 MiB、2 轮（OWASP 推荐配置之一），原为 64 MiB、3 轮，登录时不再需要瞬时占用 64 MiB 内存。设置 `NANORSS_PASSWORD_HASH=strong` 可保留原来的强度。已保存的密码在下次登录时自动转换，那一次登录仍按旧强度计算。哈希强度不再随机器内存大小自动变化。
+
+**修复**
+- 源的 HTML 在段落之间没有空白时，摘要不再把相邻段落的文字连在一起（如“…the end.Next paragraph…”）。升级前已入库的条目保留原来的摘要。
 
 **开发**
 - 新增 CodeQL 代码扫描，覆盖 Rust、TypeScript 和 workflow，在 PR、`master` 推送和每周定时运行。仓库已开启 Dependabot 告警与安全更新、私密漏洞报告。
