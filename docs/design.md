@@ -547,7 +547,8 @@ Svelte 5（runes）+ TypeScript 6 + Vite 8；pnpm；无 UI 框架、无 CSS 框�
 ### 10.2 结构
 ```
 web/
-  index.html                 图标 sprite、读屏播报区
+  index.html                 图标 sprite（品牌标志 i-logo + Lucide）、读屏播报区
+  public/favicon*.svg        品牌标志 favicon（亮 / 暗两版，按 prefers-color-scheme 切换）
   public/i18n/en.json        英文词表（中文 msgid 为键；运行时按需加载）
   src/
     main.ts  App.svelte      启动、鉴权分流、全局对话框
@@ -567,6 +568,9 @@ web/
     ui/                      自有控件（按钮、下拉、开关、分段、数字框、分组行……）
     styles/                  tokens.css（设计令牌）app.css
 ```
+
+### 10.2.1 品牌标志
+几何小写 **n** 的拱形罩住一个实心点（原型与批准记录：`designs/brand/`）。n 取自 Nano；拱形是一道订阅信号波，比通用 RSS 图标少一道，对应「nano」；实心点是信号源，也是阅读器里的未读点。始终为单色：亮色主题为 graphite 方块白色字形，暗色主题反相。不使用通用 RSS 图标作为品牌标志（`i-rss` 仍用于「订阅源」语义）。
 
 ### 10.3 路由
 | 路径 | 页面 |
