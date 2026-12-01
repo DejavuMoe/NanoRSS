@@ -62,6 +62,8 @@
     try {
       if (editing) await api<Proxy>('PATCH', `/proxies/${editing}`, body);
       else await api<Proxy>('POST', '/proxies', body);
+      // an edited proxy makes the server retry the feeds that were failing
+      if (editing) data.watchFetches();
       editing = null;
       await data.loadProxies();
       announce(tr('已保存'));

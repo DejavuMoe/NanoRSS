@@ -350,7 +350,7 @@ floor    = max(ttl_floor, Cache-Control max-age, Expires) // 不早于
 next     = now + max(target, floor) ± 10% 抖动（自适应时抖动后仍 ≥ 300 s）
 若落在 skip_hours/skip_days → 推到下一个允许时刻；next ≤ now + 24 h
 ```
-失败：`Retry-After` 最优先；429/503 无该头 → 5 min 起指数退避（×2，上限 6 h）；其他错误同样退避；`error_count ≥ 10` 且最近一次成功 > 7 天 → 自动暂停，写 `paused_reason`，UI 显示。成功 → `error_count = 0`。
+失败：`Retry-After` 最优先；429/503 无该头 → 5 min 起指数退避（×2，上限 6 h）；其他错误同样退避；`error_count ≥ 10` 且最近一次成功 > 7 天 → 自动暂停，写 `paused_reason`，UI 显示。成功 → `error_count = 0`。网络设置变了（默认代理改变、某个代理被编辑）→ 所有启用且出错中的订阅立即重试，不等退避：失败的原因可能已经消失。
 
 ### 5.3 单次抓取流程
 ```
@@ -558,7 +558,7 @@ Cache-Control: no-store                        (/api/v1/*)
 | GET/PATCH/DELETE | `/collections/{id}` | 含成员 `feed_ids`、`folder_ids`（整体替换）与 `publish_feeds`；`slug` 自定义，`rotate_slug: true` 换成新的随机地址；非公开仓库的子源拒绝加入（`private_feed`） |
 | GET | `/opml/export` | `text/x-opml` 下载 |
 | POST | `/opml/import` | 请求体即 OPML 原文（非 multipart），≤ 2 MiB；拒绝含内部子集的 DOCTYPE；返回 `{ imported, existing, failed }`；导入的 feed 不同步抓取，由调度器立即处理 |
-| GET | `/system/status` | 版本、启动时间、在途抓取（`fetching`）、DB 大小、警告（KEK 同卷、未 https） |
+| GET | `/system/status` | 版本、启动时间、在途抓取（`fetching`）、到期待抓取的订阅数（`queued`，含排队中和在途的；两者都为 0 表示抓取已追平，界面据此在后台抓取期间轮询订阅状态）、DB 大小、警告（KEK 同卷、未 https） |
 | POST | `/system/backup` | `VACUUM INTO` 到 `${DATA_DIR}/backups/nanorss-<unix>.db`（0600）；机密仍为密文，恢复需同一 KEK |
 
 非 API：`GET /healthz`（无鉴权，返回 `ok`），`GET /assets/*`（长期缓存），其余 `GET /*` 回退 SPA `index.html`（`/p/*`、`/api/*` 除外）。

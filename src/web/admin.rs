@@ -4,7 +4,7 @@ use super::{ApiError, ApiJson, AppState};
 use crate::safehttp::{self, ProxyScheme};
 use crate::secret::{KekSource, Keyring};
 use crate::store;
-use crate::store::feeds::ProxyMode;
+use crate::store::feeds::{self as store_feeds, ProxyMode};
 use crate::store::proxies::{self, Deleted, Fields, ProxyInfo};
 use crate::store::settings::{Patch, Settings};
 use axum::Json;
@@ -170,10 +170,13 @@ pub async fn update_proxy(
             let now = store::now();
             proxies::update(tx, id, &fields, now)?;
             apply_password(tx, &keyring, id, &password, now)?;
+            // The edit may be the fix for feeds that failed over this proxy: do not sit out their back-off.
+            store_feeds::retry_failing(tx, now)?;
             Ok(proxies::get(tx, id, default)?.ok_or_else(ApiError::not_found))
         })
         .await
         .map_err(duplicate_proxy)??;
+    state.inner.fetcher.wake();
     Ok(Json(info))
 }
 
@@ -230,7 +233,7 @@ pub async fn update_settings(
     if let Some((field, (lo, hi))) = patch.out_of_range() {
         return Err(ApiError::invalid("out_of_range", format!("{field} must be between {lo} and {hi}")));
     }
-    let settings = state
+    let (settings, rerouted) = state
         .inner
         .store
         .write(move |tx| {
@@ -239,10 +242,20 @@ pub async fn update_settings(
             {
                 return Ok(Err(ApiError::invalid("invalid_proxy", "no such proxy")));
             }
+            let before = Settings::load(tx)?;
             patch.apply(tx)?;
-            Ok(Ok(Settings::load(tx)?))
+            let after = Settings::load(tx)?;
+            let rerouted = after.default_proxy_id != before.default_proxy_id;
+            if rerouted {
+                // A new default route: feeds that failed over the old one are tried again now.
+                store_feeds::retry_failing(tx, store::now())?;
+            }
+            Ok(Ok((after, rerouted)))
         })
         .await??;
+    if rerouted {
+        state.inner.fetcher.wake();
+    }
     Ok(Json(settings))
 }
 
@@ -256,11 +269,16 @@ pub struct SystemStatus {
     https: bool,
     /// Feeds being fetched right now.
     fetching: usize,
+    /// Enabled feeds that are due: waiting for a fetch slot or being fetched. With `fetching`, zero means the
+    /// fetcher has caught up.
+    queued: usize,
     warnings: Vec<&'static str>,
 }
 
-pub async fn system_status(State(state): State<AppState>) -> Json<SystemStatus> {
+pub async fn system_status(State(state): State<AppState>) -> Result<Json<SystemStatus>, ApiError> {
     let s = &state.inner;
+    let now = store::now();
+    let queued = s.store.read(move |c| store_feeds::due_count(c, now)).await?;
     let mut warnings = Vec::new();
     if s.kek_source == KekSource::DataDir {
         warnings.push("kek_in_data_dir");
@@ -268,14 +286,15 @@ pub async fn system_status(State(state): State<AppState>) -> Json<SystemStatus> 
     if !s.config.is_https() {
         warnings.push("no_https");
     }
-    Json(SystemStatus {
+    Ok(Json(SystemStatus {
         version: crate::VERSION,
         started_at: s.started_at,
         db_size_bytes: s.store.size_bytes(),
         https: s.config.is_https(),
         fetching: s.fetcher.inflight(),
+        queued,
         warnings,
-    })
+    }))
 }
 
 #[derive(Serialize)]

@@ -237,6 +237,23 @@ pub fn refresh_all(conn: &Connection, now: i64) -> anyhow::Result<usize> {
     Ok(conn.execute("UPDATE feeds SET next_fetch_at = ?1 WHERE enabled = 1 AND next_fetch_at > ?1", [now])?)
 }
 
+/// Make every enabled feed whose last fetch failed due now. For when the network settings change: the reason
+/// for the failure may be gone, and the back-off (up to six hours) would hide that. Returns how many were
+/// rescheduled.
+pub fn retry_failing(conn: &Connection, now: i64) -> anyhow::Result<usize> {
+    Ok(conn.execute(
+        "UPDATE feeds SET next_fetch_at = ?1 WHERE enabled = 1 AND error_count > 0 AND next_fetch_at > ?1",
+        [now],
+    )?)
+}
+
+/// How many enabled feeds are due: waiting for a fetch slot or being fetched.
+pub fn due_count(conn: &Connection, now: i64) -> anyhow::Result<usize> {
+    let n: i64 =
+        conn.query_row("SELECT COUNT(*) FROM feeds WHERE enabled = 1 AND next_fetch_at <= ?1", [now], |r| r.get(0))?;
+    Ok(n as usize)
+}
+
 /// Enabled feeds whose next fetch is due, oldest first.
 pub fn due(conn: &Connection, now: i64, limit: usize) -> anyhow::Result<Vec<(i64, String)>> {
     let mut st = conn.prepare_cached(

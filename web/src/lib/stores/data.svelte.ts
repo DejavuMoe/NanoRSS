@@ -1,7 +1,11 @@
 // Subscriptions, folders, unread counters and settings shared by all views.
 
 import { api } from '../api/client';
-import type { Counters, Feed, Folder, Proxy, Settings } from '../api/types';
+import type { Counters, Feed, Folder, Proxy, Settings, SystemStatus } from '../api/types';
+
+/** How often queued fetches are looked at, and for how long at most. */
+const WATCH_EVERY = 2500;
+const WATCH_MAX = 3 * 60_000;
 
 class Data {
   folders = $state<Folder[]>([]);
@@ -24,6 +28,40 @@ class Data {
 
   async loadProxies(): Promise<void> {
     this.proxies = await api<Proxy[]>('GET', '/proxies');
+  }
+
+  /** 0: idle, 1: following queued fetches, 2: asked again meanwhile. */
+  #watch = 0;
+
+  /**
+   * Follow fetches the server runs on its own time (refresh all, a resumed feed, a new route, an import):
+   * reload the subscriptions until none is queued, so each one turns to its result without a page reload.
+   */
+  watchFetches(): void {
+    if (this.#watch) {
+      this.#watch = 2;
+      return;
+    }
+    this.#watch = 1;
+    void (async () => {
+      try {
+        let until = Date.now() + WATCH_MAX;
+        for (let busy = true; busy && Date.now() < until; ) {
+          await new Promise((r) => setTimeout(r, WATCH_EVERY));
+          if (this.#watch === 2) until = Date.now() + WATCH_MAX;
+          const again = this.#watch === 2;
+          this.#watch = 1;
+          const st = await api<SystemStatus>('GET', '/system/status');
+          await this.loadFeeds();
+          busy = again || st.fetching + st.queued > 0;
+        }
+        await this.loadCounters();
+      } catch {
+        // signed out or offline: the next reload catches up
+      } finally {
+        this.#watch = 0;
+      }
+    })();
   }
 
   /** Replace one feed in place (after an edit or a refresh). */

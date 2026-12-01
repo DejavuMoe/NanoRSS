@@ -656,6 +656,51 @@ async fn status_and_backup() {
     assert_eq!(n, 1);
 }
 
+/// Regression: a feed in its failure back-off waited it out (up to six hours) after the proxy it failed over
+/// was fixed, and nothing told the interface when queued fetches were done.
+#[tokio::test]
+async fn failing_feeds_are_retried_when_the_network_changes() {
+    let api = Api::new().await;
+    let failing = api.subscribe("/f", &["a"]).await;
+    api.subscribe("/g", &["b"]).await;
+    async fn queued(api: &Api) -> i64 {
+        api.get("/system/status").await.body["queued"].as_i64().unwrap()
+    }
+    let back_off = format!(
+        "UPDATE feeds SET error_count = 4, last_error = 'HTTP 403 Forbidden', next_fetch_at = unixepoch() + 9000
+         WHERE id = {failing}"
+    );
+    api.sql_owned(back_off.clone()).await;
+    assert_eq!(queued(&api).await, 0);
+
+    let proxy = json!({"name": "warp", "scheme": "socks5h", "host": "127.0.0.1", "port": 9});
+    let pid = api.post("/proxies", proxy).await.body["id"].as_i64().unwrap();
+    assert_eq!(queued(&api).await, 0, "a new proxy nobody uses changes no route");
+
+    // The same default as before is not a change.
+    let r = api.patch("/settings", json!({"page_size": 20, "default_proxy_id": null})).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(queued(&api).await, 0);
+
+    // A new default route: the failing feed is due now, the healthy one keeps its schedule.
+    let r = api.patch("/settings", json!({"default_proxy_id": pid})).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(queued(&api).await, 1);
+
+    // So does an edit of the proxy.
+    api.sql_owned(back_off.clone()).await;
+    assert_eq!(queued(&api).await, 0);
+    let r = api.patch(&format!("/proxies/{pid}"), json!({"scheme": "socks5"})).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(queued(&api).await, 1);
+
+    // Paused feeds stay paused.
+    api.sql_owned(back_off).await;
+    api.sql("UPDATE feeds SET enabled = 0").await;
+    api.patch(&format!("/proxies/{pid}"), json!({"scheme": "socks5h"})).await;
+    assert_eq!(queued(&api).await, 0);
+}
+
 // ---- GitHub ----
 
 fn atom(entries: &[(&str, &str)]) -> Vec<u8> {
