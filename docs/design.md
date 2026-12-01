@@ -608,7 +608,8 @@ web/
                              boot（启动阶段）、load（页面打开时读取的数据：加载中 / 就绪 / 失败）、feeds（订阅页的筛选、分组、选择修剪，
                              编辑表单与保存 / 测试抓取 / 重新订阅所发送的内容）、
                              settings（通用页表单与服务端设置的互转）、async（latest 序号、single 互斥、newest 只发最新、
-                             optimistic 先显示后保存并可回退）；约定见 model/README.md
+                             optimistic 先显示后保存并可回退）、press（按下期间不做会改变布局的事：
+                             字段错误等点击结束后再显示）；约定见 model/README.md
       stores/*.svelte.ts     session、data、entries、shell（对话框与阅读器动作）；entries 是 model 的 $state 包装
       task.svelte.ts         Task：一次只运行一个的操作及其 busy 状态
       ui.svelte.ts           原地确认（arm）、就地结果（flash）、toast、读屏播报、媒体查询（media）
