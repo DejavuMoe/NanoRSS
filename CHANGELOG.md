@@ -12,6 +12,7 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 - A subscription's status no longer stays stale after an action the server carries out on its own time. "Refresh all", a bulk refresh, resuming or re-routing subscriptions, a changed address and an OPML import now update each row as its fetch finishes, without reloading the page.
 - Resuming a paused subscription no longer answers "this feed is being fetched" and leaves the old status: the interface waits for the fetch the server starts and shows its result.
 - Subscriptions that are failing are tried again at once when the default network changes or a proxy is edited, instead of sitting out their back-off of up to six hours.
+- Opening a subscription's editor by its link (`/settings/feeds?edit=<id>`, which is also where "Edit" in a feed's article list leads) showed a blank page.
 
 ### 中文
 
@@ -19,6 +20,7 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 - 由服务器在后台执行的操作完成后，订阅状态不再停留在旧值。「全部刷新」、批量刷新、恢复抓取、修改网络、修改订阅地址和导入 OPML 之后，每个订阅抓取完成时所在的行会自动更新，不需要刷新页面。
 - 恢复已暂停的订阅时，不再提示「这个订阅正在抓取」并停留在旧状态：界面会等服务器发起的那次抓取结束，然后显示结果。
 - 修改默认网络或编辑代理后，出错中的订阅会立即重试，不再等最长 6 小时的退避时间。
+- 通过链接直接打开某个订阅的编辑面板（`/settings/feeds?edit=<id>`，订阅文章列表里的「编辑」也是跳到这里）时页面空白。
 
 ## [0.1.4] - 2026-12-01
 
