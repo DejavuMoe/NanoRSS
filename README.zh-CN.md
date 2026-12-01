@@ -88,7 +88,7 @@ docker compose logs nanorss                  # 首次启动会打印一次性 se
 1. 启动：`docker compose up -d`。
 2. 打印 NanoRSS 看到的网关，例如 `172.18.0.1`：
    ```bash
-   docker inspect "$(docker compose ps -q nanorss)" \
+   docker inspect nanorss \
      -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}'
    ```
 3. 设置 `NANORSS_TRUSTED_PROXIES: "172.18.0.1"`，再执行一次 `docker compose up -d`。

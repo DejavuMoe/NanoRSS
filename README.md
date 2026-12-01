@@ -88,7 +88,7 @@ Requests from the host reach the container from the gateway of its Docker networ
 1. Start the stack: `docker compose up -d`.
 2. Print the gateway NanoRSS sees, e.g. `172.18.0.1`:
    ```bash
-   docker inspect "$(docker compose ps -q nanorss)" \
+   docker inspect nanorss \
      -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}'
    ```
 3. Set `NANORSS_TRUSTED_PROXIES: "172.18.0.1"` and run `docker compose up -d` again.
