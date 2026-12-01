@@ -439,6 +439,15 @@ pub async fn update_feed(
     Ok(Json(info))
 }
 
+/// The stored site icon. Its URL carries the icon's version (`FeedInfo::icon`), so it can be cached for good.
+pub async fn feed_icon(State(state): State<AppState>, Path(id): Path<i64>) -> Result<Response, ApiError> {
+    let icon = state.inner.store.read(move |c| crate::store::icons::get(c, id)).await?;
+    let Some((mime, data)) = icon else { return Err(ApiError::not_found()) };
+    let mime = HeaderValue::from_str(&mime).unwrap_or(HeaderValue::from_static("application/octet-stream"));
+    let cache = HeaderValue::from_static("private, max-age=31536000, immutable");
+    Ok(([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, cache)], data).into_response())
+}
+
 pub async fn delete_feed(State(state): State<AppState>, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
     let deleted = state.inner.store.write(move |tx| store_feeds::delete(tx, id)).await?;
     if deleted { Ok(StatusCode::NO_CONTENT) } else { Err(ApiError::not_found()) }

@@ -8,7 +8,7 @@
   import { MOD } from '../lib/ui.svelte';
   import Icon from '../ui/Icon.svelte';
   import IconButton from '../ui/IconButton.svelte';
-  import Mono from '../ui/Mono.svelte';
+  import FeedIcon from '../ui/FeedIcon.svelte';
 
   let {
     entry,
@@ -135,7 +135,7 @@
     </header>
     <div class="article">
       <header class="article__head">
-        {#if f}<a class="article__feed" href="/feed/{f.id}"><Mono title={f.title} /><span dir="auto">{f.title}</span></a>{/if}
+        {#if f}<a class="article__feed" href="/feed/{f.id}"><FeedIcon feed={f} /><span dir="auto">{f.title}</span></a>{/if}
         <h1 class="article__title" dir="auto">
           {#if url}<a href={url} target="_blank" rel="noopener noreferrer">{entry.title || tr('（无标题）')}</a>{:else}{entry.title || tr('（无标题）')}{/if}
         </h1>

@@ -1,6 +1,7 @@
 <script lang="ts">
   // Command palette (Ctrl/⌘+K): what the reader can already do, plus feeds and folders as jump targets.
   // No article full-text search: the backend has no search API.
+  import type { Feed } from '../lib/api/types';
   import { tr } from '../lib/i18n.svelte';
   import { phone, router } from '../lib/router.svelte';
   import { data } from '../lib/stores/data.svelte';
@@ -8,13 +9,13 @@
   import { applyTheme, NEXT_THEME, theme, THEME_ICON, THEME_NAME } from '../lib/theme.svelte';
   import Icon from '../ui/Icon.svelte';
   import Modal from '../ui/Modal.svelte';
-  import Mono from '../ui/Mono.svelte';
+  import FeedIcon from '../ui/FeedIcon.svelte';
 
   interface Cmd {
     group: string;
     label: string;
     icon?: string;
-    mono?: string;
+    feed?: Feed;
     meta?: string;
     keys?: string[];
     run: () => void;
@@ -82,7 +83,7 @@
       ...data.feeds.map(
         (f): Cmd => ({
           group: tr('订阅'),
-          mono: f.title,
+          feed: f,
           label: f.title,
           meta: data.feedUnread[f.id] ? tr('{n} 篇未读', { n: data.feedUnread[f.id] }) : '',
           run: () => go(`/feed/${f.id}`),
@@ -156,7 +157,7 @@
             onclick={() => run(i)}
             onpointermove={() => (active = i)}
           >
-            {#if c.mono}<Mono title={c.mono} />{:else}<Icon id={c.icon ?? 'dot'} />{/if}
+            {#if c.feed}<FeedIcon feed={c.feed} />{:else}<Icon id={c.icon ?? 'dot'} />{/if}
             <span class="palette__text" dir="auto">{c.label}</span>
             {#if c.meta}<span class="palette__meta">{c.meta}</span>{/if}
             {#if c.keys}<span class="palette__keys">{#each c.keys as k (k)}<kbd>{k}</kbd>{/each}</span>{/if}

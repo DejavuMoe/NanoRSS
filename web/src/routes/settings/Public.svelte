@@ -15,7 +15,7 @@
   import Group from '../../ui/Group.svelte';
   import Icon from '../../ui/Icon.svelte';
   import IconButton from '../../ui/IconButton.svelte';
-  import Mono from '../../ui/Mono.svelte';
+  import FeedIcon from '../../ui/FeedIcon.svelte';
   import NumInput from '../../ui/NumInput.svelte';
   import PageHead from '../../ui/PageHead.svelte';
   import Savebar from '../../ui/Savebar.svelte';
@@ -171,7 +171,7 @@
       checked={(viaFolder || c.feed_ids.includes(f.id)) && !priv(f)}
       disabled={priv(f) || viaFolder}
       onchange={(ev) => toggle('feed_ids', f.id, ev.currentTarget.checked)}
-    /><Mono title={f.title} /><span class="member__name" dir="auto">{f.title}</span
+    /><FeedIcon feed={f} /><span class="member__name" dir="auto">{f.title}</span
     >{#if priv(f)}<span class="member__note member__note--warn">{tr('仓库非公开')}</span>{:else if viaFolder}<span class="member__note"
         >{tr('随文件夹')}</span
       >{/if}{#if !f.enabled}<span class="member__note">{tr('已停用，不会输出')}</span>{/if}</label
