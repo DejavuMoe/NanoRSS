@@ -28,6 +28,7 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 - The dark theme is a softer graphite instead of near black, with dimmer reading text.
 - Next and previous article at the end of an article, and on phones, read left to right.
 - Controls that share a row share a height.
+- Memory no longer climbs with every refresh. Threads that go idle after a burst (the async workers and the database writer) now hand their freed memory back, which the allocator otherwise only does when a thread allocates again. With 200 feeds re-parsed five times, resident memory at rest went from 60 MiB and rising to a steady 23 MiB.
 
 **Fixed**
 - The groups on the public page settings were stuck together without spacing.
@@ -54,6 +55,7 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 - 暗色主题由接近纯黑改为更柔和的石墨灰，正文文字更暗一级。
 - 文章末尾和手机端的上一篇、下一篇改为左右方向。
 - 同一行里的控件高度一致。
+- 内存不再随每轮刷新不断上涨。突发之后转入空闲的线程（异步工作线程和数据库写线程）现在会主动归还已释放的内存；此前分配器只在线程再次分配时才回收。200 个订阅重复解析五轮后，静止时的常驻内存从 60 MiB 且持续上涨变为稳定在 23 MiB。
 
 **修复**
 - 公开页面设置里的各个分组贴在一起，没有间距。
