@@ -1210,7 +1210,7 @@ dialog[open]:where(:not([data-closing]))::backdrop { background-color: var(--scr
 .arm.is-armed .arm__trigger { visibility: hidden; }
 .arm__live {
   position: absolute; inset-inline-end: 0; top: 50%; translate: 0 -50%; z-index: 1; display: flex; align-items: center; gap: var(--s2);
-  width: max-content; max-width: min(34rem, 88vw); padding-inline-start: var(--s6);
+  width: max-content; max-width: min(34rem, 88vw); padding-block: var(--s1); padding-inline-start: var(--s6);
   background: linear-gradient(to right, transparent, var(--arm-bg, var(--surface)) var(--s5));
 }
 .arm__note { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); font-size: var(--fs-sm); }
