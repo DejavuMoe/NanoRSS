@@ -553,7 +553,7 @@ python .agents/skills/prototype-first-ui/scripts/pfui.py serve designs/nanorss -
 - 原型里的图标是合成图形；生产只接受位图（PNG、GIF、JPEG、ICO、WebP），不接受 SVG。
 - GitHub 订阅的回执没有「重新订阅」（它们不是通过地址订阅的）。
 - 批量栏的「移动到」「网络」沿用下拉控件的语义（原型的保留偏差仍然成立）。
-- 前端体积：#27 后 86,743 B，#28 后 86,997 B，#29 后 87,759 B，超出 85 KiB（87,040 B）预算 719 B，需要决定是否调整 `docs/design.md` §1.3 的预算。
+- 前端体积：#27 后 86,743 B，#28 后 86,997 B，#29 后 87,759 B，超出原 85 KiB（87,040 B）预算 719 B；预算已调整为 88 KiB（`docs/design.md` §1.3）。
 
 在真实实例上核对过的内容见各拉取请求的说明。
 
