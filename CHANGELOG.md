@@ -6,6 +6,8 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 ## [Unreleased]
 
+## [0.1.8] - 2026-12-02
+
 ### English
 
 **Added**
@@ -46,7 +48,8 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 - The toolbars of the list and of the article stay put and only the content under them scrolls; they no longer blur what is behind them. On a phone, the page itself no longer scrolls behind an open article.
 - A settings page's actions sit at the top right of its heading. The save bar is a plain line at the end of the page until something is unsaved; then it floats.
 - Secondary text in the dark theme is slightly lighter, so it keeps a contrast of 4.68:1 on selected and hovered rows (was 4.35:1).
-- The frontend's state transitions are plain TypeScript models with unit tests (`pnpm test`, run in CI), and a test holds the stylesheets to the design tokens. The bundle is 2.3 KiB smaller than in 0.1.7, although it gained these states: components list the attributes they pass on instead of spreading them.
+- The frontend's state transitions are plain TypeScript models with unit tests (`pnpm test`, run in CI), and a test holds the stylesheets to the design tokens. The bundle is 2 KiB smaller than in 0.1.7, although it gained these states: components list the attributes they pass on instead of spreading them.
+- The flows that are checked by hand before a release (setup, adding a feed, reading with the keyboard, forms, folder order, phone width, signing in) are also Playwright tests against the real binary in Chromium, Firefox and WebKit (`e2e/`). They run on demand, not on every change.
 
 ### 中文
 
@@ -88,7 +91,8 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 - 列表和文章的工具栏固定不动，只有下面的内容滚动，工具栏不再对背后内容做模糊。手机上打开文章时，页面本身不再跟着滚动。
 - 设置页的操作按钮固定在页面标题的右上角。没有未保存修改时，保存条是页面末尾的普通一行；有修改时才浮起。
 - 暗色主题的次要文字略微调亮，在选中行和悬停行上的对比度保持在 4.68:1（原为 4.35:1）。
-- 前端的状态迁移改为纯 TypeScript 模型并带单元测试（`pnpm test`，CI 中运行），另有一组测试约束样式表只使用设计令牌。虽然多了上面这些状态，包体比 0.1.7 小 2.3 KiB：组件改为逐个列出要透传的属性，不再整体展开。
+- 前端的状态迁移改为纯 TypeScript 模型并带单元测试（`pnpm test`，CI 中运行），另有一组测试约束样式表只使用设计令牌。虽然多了上面这些状态，包体比 0.1.7 小 2 KiB：组件改为逐个列出要透传的属性，不再整体展开。
+- 发版前人工核对的流程（初始化、添加订阅、键盘阅读、表单、文件夹排序、手机宽度、登录）另有一套 Playwright 测试，对真实二进制在 Chromium、Firefox、WebKit 上运行（`e2e/`）。按需运行，不随每次提交执行。
 
 ## [0.1.7] - 2026-12-01
 
@@ -376,7 +380,8 @@ First public release. / 首个正式版本。
 - amd64 / arm64 静态 musl 二进制，GHCR 上的 distroless 镜像附带 SBOM 和 provenance；Release 附带二进制和 SHA-256 校验和。
 - CI 预算：镜像 ≤ 12 MiB（gzip）、空闲内存 ≤ 25 MiB、冷启动 ≤ 300 ms、前端 ≤ 85 KiB（gzip）、500 订阅 / 50 万条目下时间线 p95 < 50 ms。
 
-[Unreleased]: https://github.com/DejavuMoe/NanoRSS/compare/v0.1.7...HEAD
+[Unreleased]: https://github.com/DejavuMoe/NanoRSS/compare/v0.1.8...HEAD
+[0.1.8]: https://github.com/DejavuMoe/NanoRSS/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/DejavuMoe/NanoRSS/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/DejavuMoe/NanoRSS/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/DejavuMoe/NanoRSS/compare/v0.1.4...v0.1.5
