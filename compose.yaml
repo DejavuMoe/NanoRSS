@@ -22,7 +22,7 @@ services:
       NANORSS_BASE_URL: "http://localhost:8080"
       # Behind a reverse proxy on the host:
       # NANORSS_BASE_URL: "https://rss.example.com"
-      # NANORSS_TRUSTED_PROXIES: "172.16.0.0/12"
+      # NANORSS_TRUSTED_PROXIES: "172.16.0.0/12"   # or just the gateway (README, "Reverse proxy")
     volumes:
       - ./data:/data    # must be a local filesystem (SQLite WAL), not NFS/SMB
       # Recommended: keep the key-encryption key outside ./data. Create it first:

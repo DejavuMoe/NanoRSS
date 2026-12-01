@@ -79,7 +79,44 @@ Everything is stored in `./data`, which must be on a local filesystem (SQLite WA
       NANORSS_TRUSTED_PROXIES: "172.16.0.0/12"
 ```
 
-Requests from the host reach the container from Docker's bridge gateway, which is inside `172.16.0.0/12` by default. With that setting, login throttling and public-page rate limiting see the real client IP.
+Requests from the host reach the container from the gateway of its Docker network, which is inside `172.16.0.0/12` by default. With that setting, login throttling and public-page rate limiting see the real client IP.
+
+`172.16.0.0/12` is the quick default. It is broad: any peer in that range that can reach port 8080 may set `X-Forwarded-For`, and it misses networks Docker places elsewhere (`192.168.*` once the 172 range is used up, or custom `default-address-pools`). To trust only the gateway, use one of these:
+
+**Option A: look up the current gateway** (no compose changes)
+
+1. Start the stack: `docker compose up -d`.
+2. Print the gateway NanoRSS sees, e.g. `172.18.0.1`:
+   ```bash
+   docker inspect "$(docker compose ps -q nanorss)" \
+     -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}'
+   ```
+3. Set `NANORSS_TRUSTED_PROXIES: "172.18.0.1"` and run `docker compose up -d` again.
+
+The address stays the same while the network exists. After `docker compose down`, Docker may assign a different subnet, so repeat steps 2–3.
+
+**Option B: pin the subnet** (stable across `down`/`up`)
+
+1. Pick a free `/24` that does not overlap your LAN, VPN or other Docker networks (`docker network inspect $(docker network ls -q) -f '{{.Name}} {{range .IPAM.Config}}{{.Subnet}}{{end}}'` lists those in use).
+2. Add to `compose.yaml`:
+   ```yaml
+   services:
+     nanorss:
+       environment:
+         NANORSS_TRUSTED_PROXIES: "172.30.10.1"
+       networks: [nanorss]
+
+   networks:
+     nanorss:
+       ipam:
+         config:
+           - subnet: 172.30.10.0/24
+             gateway: 172.30.10.1
+   ```
+   If you enable `warpsocks`, put it on the same network (`networks: [nanorss]`).
+3. Recreate the stack: `docker compose down && docker compose up -d`.
+
+Either way, keep the port published on `127.0.0.1` only, so nothing can bypass the reverse proxy.
 
 **Caddy** (obtains the certificate itself):
 
