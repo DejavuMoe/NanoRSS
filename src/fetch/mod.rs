@@ -32,7 +32,7 @@ const PAUSE_AFTER_ERRORS: i64 = 10;
 const PAUSE_AFTER_SECS: i64 = 7 * DAY;
 const MAX_ERROR_LEN: usize = 300;
 
-const ACCEPT_FEEDS: &str = "application/atom+xml, application/rss+xml, application/feed+json, \
+pub(crate) const ACCEPT_FEEDS: &str = "application/atom+xml, application/rss+xml, application/feed+json, \
                             application/xml;q=0.9, text/xml;q=0.9, application/json;q=0.8, */*;q=0.5";
 
 pub struct Fetcher {
@@ -226,25 +226,28 @@ impl Fetcher {
     }
 
     /// GET an arbitrary URL over the route a feed with these proxy settings
-    /// would use (discovery, proxy test). `Ok(Err(_))` is a network failure.
+    /// would use (discovery, proxy test). A request that names no
+    /// `User-Agent` gets the global one. `Ok(Err(_))` is a network failure.
     pub async fn get_via(
         &self,
         req: Request,
         mode: ProxyMode,
         proxy_id: Option<i64>,
     ) -> anyhow::Result<Result<safehttp::Fetched, String>> {
-        let (pid, row) = self
+        let (pid, row, global_ua) = self
             .store
             .read(move |c| {
+                let settings = Settings::load(c)?;
                 let pid = match mode {
                     ProxyMode::Direct => None,
                     ProxyMode::Proxy => proxy_id,
-                    ProxyMode::Inherit => Settings::load(c)?.default_proxy_id,
+                    ProxyMode::Inherit => settings.default_proxy_id,
                 };
                 let row = pid.map(|p| feeds::proxy(c, p)).transpose()?.flatten();
-                Ok((pid, row))
+                Ok((pid, row, settings.user_agent))
             })
             .await?;
+        let req = if req.user_agent.is_none() { req.with_user_agent(global_ua.as_deref()) } else { req };
         let spec = match self.proxy_spec(pid, row.as_ref()) {
             Ok(s) => s,
             Err(e) => return Ok(Err(e)),
@@ -426,7 +429,9 @@ impl Fetcher {
     fn prepare(&self, ctx: &Context) -> Result<(Option<ProxySpec>, Request), Failure> {
         let url = Url::parse(&ctx.state.url).map_err(|e| Failure::new(format!("invalid URL: {e}"), None))?;
         let spec = self.proxy_spec(ctx.proxy_id, ctx.proxy.as_ref()).map_err(|e| Failure::new(e, None))?;
-        let mut req = Request::get(url);
+        // The feed's own name, else the global one, else the built-in default.
+        let ua = ctx.state.user_agent.as_deref().or(ctx.settings.user_agent.as_deref());
+        let mut req = Request::get(url).with_user_agent(ua);
         req.headers.insert(ACCEPT, HeaderValue::from_static(ACCEPT_FEEDS));
         let validator = |v: &Option<String>| v.as_deref().and_then(|s| HeaderValue::from_str(s).ok());
         if let Some(v) = validator(&ctx.state.etag) {

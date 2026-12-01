@@ -46,6 +46,8 @@ export interface Feed {
   icon: number | null;
   /** Fetch the full text of every new entry from the article's own page. */
   fulltext: boolean;
+  /** This feed's own User-Agent; null follows the global setting. */
+  user_agent: string | null;
 }
 
 export type GithubKind = 'releases' | 'commits' | 'tags';
@@ -145,6 +147,20 @@ export interface Settings {
   mark_read_on_open: boolean;
   page_size: number;
   fetch_favicons: boolean;
+  /** null: the built-in one. */
+  user_agent: string | null;
+  /** What is sent while `user_agent` is null. Read-only: a PATCH must not name it. */
+  default_user_agent: string;
+}
+
+/** One fetch of a feed with settings to try; nothing is saved. */
+export interface FeedTest {
+  ok: boolean;
+  status: number | null;
+  elapsed_ms: number;
+  /** The network error, or what is wrong with the document; null for a plain HTTP error status. */
+  error: string | null;
+  user_agent: string;
 }
 
 export interface Candidate {

@@ -1,5 +1,5 @@
 /*
- * NanoRSS application styles, from the approved prototype (designs/nanorss/app.css, round 8): "quiet tool", graphite monochrome.
+ * NanoRSS application styles, from the approved prototype (designs/nanorss/app.css, round 10): "quiet tool", graphite monochrome.
  * Three panes on neutral surfaces. Ink is the only emphasis: the primary
  * button, the unread dot, the current row's bar. Colour is reserved for
  * status. Every control has a hover, a pressed state and a visible focus ring.
@@ -530,7 +530,10 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 }
 .entry { position: relative; margin: 0 var(--s2); }
 .entry__link {
-  display: grid; grid-template-columns: 0.875rem minmax(0, 1fr); column-gap: var(--s2); row-gap: 2px;
+  /* every row is the same height: source line, two title lines, one summary line. A one-line title hands its
+     spare line to the summary, which the row clips at a line boundary, so nothing in the list changes height */
+  display: grid; grid-template-columns: 0.875rem minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); column-gap: var(--s2); row-gap: 2px;
+  height: calc(2 * var(--s3) + 4px + var(--fs-xs) * 1.5 + var(--fs-md) * 1.4 * 2 + var(--fs-sm) * 1.45);
   padding: var(--s3) var(--s3) var(--s3) var(--s2); border-radius: var(--r);
   transition: background-color var(--t-fast) var(--ease);
 }
@@ -559,7 +562,8 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .entry__untitled { color: var(--ink-3); }
 .entry__summary {
   color: var(--ink-3); font-size: var(--fs-sm); line-height: 1.45;
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere;
+  align-self: stretch; min-height: 0;
 }
 .entry__quick {
   position: absolute; top: 0.5rem; right: var(--s2); display: flex; gap: 2px; padding-left: var(--s2);
@@ -812,6 +816,9 @@ html:has(.savebar) { scroll-padding-bottom: 5.5rem; }
 .srow--value { min-height: 2.75rem; padding-block: var(--s2); }
 .srow--value .srow__label { font-weight: 400; color: var(--ink-2); }
 .srow__value { color: var(--ink); text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+/* a long value (a User-Agent): the control takes the full line under its label */
+.srow--wide .srow__control { flex: 1 1 100%; }
+.srow--wide .srow__control > .input { flex: 1 1 auto; width: auto; min-width: 0; }
 .srow--stack { display: block; }
 .srow--stack .pw { flex: 1 1 16rem; }
 .srow--link {
@@ -1222,25 +1229,59 @@ dialog[open]:where(:not([data-closing]))::backdrop { background-color: var(--scr
 .table__row--feed .table__sub { margin-top: 0; gap: 0 var(--s3); min-width: 0; }
 .table__row--feed .table__sub > * { min-width: 0; }
 .table__host { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.table__row.is-picked, .table__row.is-picked:hover { background: var(--selected); --arm-bg: var(--selected); }
+/* a long error keeps the row at one line: the status gives way with an ellipsis, the notes after it stay whole.
+   The editor shows the error in full, with what to try */
+.table__row--feed .table__sub .status { max-width: 100%; }
+.table__row--feed .table__sub .status__text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (width >= 48em) {
+  .table__row--feed .table__sub { flex-wrap: nowrap; }
+  .table__row--feed .table__sub > * { flex: none; white-space: nowrap; }
+  .table__row--feed .table__sub > .table__host { max-width: 40%; }
+  .table__row--feed .table__sub > .status { flex: 0 1 auto; }
+}
+.table__row.is-picked, .table__row.is-picked:hover { --pick-bg: color-mix(in srgb, var(--selected) 45%, var(--surface)); background: var(--pick-bg); --arm-bg: var(--pick-bg); }
 .table__editmeta { display: flex; flex-wrap: wrap; gap: 0 var(--s2); color: var(--ink-3); font-size: var(--fs-sm); }
 .table__receipt { gap: var(--s2); padding-block: var(--s2); color: var(--ink-2); font-size: var(--fs-sm); background: var(--canvas); }
 .table__receipt:hover { background: var(--canvas); }
 .table__receipt-icon { width: 1rem; height: 1rem; flex: none; color: var(--ok); }
 .table__receipt-text { flex: 1; min-width: 10rem; overflow-wrap: anywhere; }
 .formgrid__wide { grid-column: 1 / -1; }
+/* try the form once before saving: the button, then what came back. The result has room for two lines from the
+   start, so the buttons below never move when the answer arrives */
+.formtest { display: flex; align-items: center; gap: var(--s3); }
+.formtest .btn { flex: none; }
+.formtest__result { flex: 1; min-height: calc(var(--fs-sm) * 1.45 * 2); margin: 0; align-items: center; color: var(--ink-3); font-size: var(--fs-sm); line-height: 1.45; }
+.formtest__result.status--ok { color: var(--ink-2); }
+.formtest__result.status--danger { color: var(--danger); }
+.formtest__result :is(.status__dot, .spinner) { flex: none; }
+.formtest__text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .input[readonly] { background: var(--sunken); color: var(--ink-2); }
 .dd--filter { width: auto; min-width: 9rem; max-width: 14rem; flex: 0 1 auto; }
 .dd--menu { width: auto; flex: none; }
 .filterbar > .search { flex: 1 1 12rem; }
 
-/* two fixed rows (what is selected, then what to do with it): one shape in every language and width */
+/* bulk toolbar: count, then organise | fetching | remove, close at the end. One row where it fits; when narrow the
+   actions take a second row of their own, so the count and close never move between languages */
+.bulkdock { position: sticky; bottom: calc(var(--s4) + env(safe-area-inset-bottom, 0px)); z-index: 3; container-type: inline-size; }
 .bulkbar {
-  position: sticky; bottom: calc(var(--s4) + env(safe-area-inset-bottom, 0px)); z-index: 3; display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2);
-  padding: var(--s2) var(--s2) var(--s2) var(--s4); border-radius: var(--r-lg); background: var(--raised); box-shadow: var(--shadow-pop);
+  display: grid; grid-template-columns: 1fr auto auto; grid-template-areas: "text acts close"; align-items: center; gap: var(--s2);
+  min-height: 3rem; padding: var(--s2) var(--s2) var(--s2) var(--s4); border-radius: var(--r-lg); background: var(--raised); box-shadow: var(--shadow-pop);
 }
-.bulkbar__text { flex: 1 1 8rem; color: var(--ink); font-size: var(--fs-sm); font-weight: 500; font-variant-numeric: tabular-nums; }
-.bulkbar__acts { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.bulkbar__text { grid-area: text; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-size: var(--fs-sm); font-weight: 600; font-variant-numeric: tabular-nums; }
+.bulkbar__acts { grid-area: acts; display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1); }
+.bulkbar__close { grid-area: close; }
+.bulkbar__sep { width: 1px; height: 1rem; margin-inline: var(--s1); background: var(--line); }
+.bulkbar .dd--menu { min-height: 1.75rem; padding: 0 var(--s1) 0 var(--s2); gap: var(--s1); border-color: transparent; background: transparent; font-size: var(--fs-sm); border-radius: var(--r-sm); }
+.bulkbar .dd--menu:hover, .bulkbar .dd--menu[aria-expanded="true"] { background: var(--sunken); }
+.btn--quiet { border-color: transparent; background: transparent; }
+.btn--quiet:hover:not(:disabled) { border-color: transparent; background: var(--sunken); }
+.btn--quiet.btn--danger:hover:not(:disabled) { border-color: transparent; background: var(--danger-wash); }
+.btn--quiet[aria-disabled="true"]:not(.is-busy), .btn--quiet[aria-disabled="true"]:not(.is-busy):hover { color: var(--ink-3); background: transparent; border-color: transparent; cursor: default; }
+@container (width < 42rem) {
+  .bulkbar { grid-template-columns: 1fr auto; grid-template-areas: "text close" "acts acts"; row-gap: var(--s1); padding-block: var(--s1) var(--s2); }
+  .bulkbar__acts { margin-inline-start: calc(-1 * var(--s2)); }
+}
+@container (width < 30rem) { .bulkbar__sep { display: none; } }
 html:has(.bulkbar) { scroll-padding-bottom: 7.5rem; }
 @keyframes bulk-in { from { opacity: 0; transform: translateY(0.5rem); } }
 @media (prefers-reduced-motion: no-preference) {
@@ -1276,8 +1317,7 @@ html:has(.bulkbar) { scroll-padding-bottom: 7.5rem; }
 .credit__mark { width: 1.125rem; height: 1.125rem; color: var(--ink-2); }
 
 @media (width < 48em) {
-  .bulkbar { bottom: calc(var(--s3) + env(safe-area-inset-bottom, 0px)); padding: var(--s2); }
-  .bulkbar__text { padding-inline: var(--s2); }
+  .bulkdock { bottom: calc(var(--s3) + env(safe-area-inset-bottom, 0px)); }
   .arm__note { display: none; }
   .formactions--armed .arm__note { display: block; flex-basis: 100%; }
   .dd--filter { flex: 1 1 8rem; max-width: none; }

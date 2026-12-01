@@ -24,6 +24,13 @@ export function feedStatus(f: Feed): { kind: StatusKind; text: string } {
   return { kind: 'ok', text: tr('正常，{time}更新', { time: relative(f.last_success_at) }) };
 }
 
+/** The server's error stays in its own words. For causes we know, one sentence says what to try. */
+export function errorHint(error: string | null): string {
+  if (/^HTTP 403\b/.test(error ?? '')) return tr('可能被站点防火墙拦截，可以尝试更换网络或 User-Agent，并用「测试抓取」验证。');
+  if (/address type not supported/.test(error ?? '')) return tr('代理没能解析这个域名：域名可能已经失效，或代理的 DNS 暂时不可用。');
+  return '';
+}
+
 export const STATUS_CLASS: Record<StatusKind, string> = {
   paused: 'status status--warn',
   error: 'status status--danger',

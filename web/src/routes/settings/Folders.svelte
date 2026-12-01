@@ -92,6 +92,7 @@
     </div>
   </Field>
 </form>
+{#if data.folders.length}
 <ul class="table">
   {#each data.folders as f, i (f.id)}
     <li class="table__row table__row--center">
@@ -157,3 +158,10 @@
   {/each}
 </ul>
 <p class="page__note">{tr('删除文件夹不会删除其中的订阅，它们会变为未分类。')}</p>
+{:else}
+  <div class="empty empty--inline">
+    <Icon id="folder" cls="empty__icon" />
+    <p class="empty__title">{tr('还没有文件夹')}</p>
+    <p class="empty__body">{tr('新建文件夹后，可以在订阅页把订阅移进去。')}</p>
+  </div>
+{/if}

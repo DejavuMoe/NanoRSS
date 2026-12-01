@@ -143,11 +143,20 @@
     'settings-feed-edit': { screen: 'settings', section: 'feeds', filter: 'all', editing: 5 },
     'settings-feed-unsub': { screen: 'settings', section: 'feeds', filter: 'all', editing: 5, armed: 'unsub5' },
     'settings-feed-unsub-failed': { screen: 'settings', section: 'feeds', filter: 'all', editing: 5, rowError: 5 },
+    'settings-feed-edit-403': { screen: 'settings', section: 'feeds', filter: 'all', editing: 5, data: 'feed-403' },
+    'settings-feed-edit-proxy-dns': { screen: 'settings', section: 'feeds', filter: 'all', editing: 5, data: 'feed-proxy-dns' },
+    'settings-feed-test-403': { screen: 'settings', section: 'feeds', filter: 'all', editing: 5, data: 'feed-403',
+      feedTest: { 5: { ok: false, status: 403, elapsed_ms: 287, error: null } } },
+    'settings-feed-test-ok': { screen: 'settings', section: 'feeds', filter: 'all', editing: 5, data: 'feed-403',
+      values: { 'ef-ua': 'Mozilla/5.0 (compatible; NanoRSS/0.1.3; +https://github.com/DejavuMoe/NanoRSS)' },
+      feedTest: { 5: { ok: true, status: 200, elapsed_ms: 318, error: null } } },
     'settings-feeds-bulk': { screen: 'settings', section: 'feeds', filter: 'all', sel: { 1: true, 2: true, 6: true } },
+    'settings-feeds-bulk-all': { screen: 'settings', section: 'feeds', filter: 'all', selAll: true },
     'settings-feeds-bulk-unsub': { screen: 'settings', section: 'feeds', filter: 'all', dialog: 'bulk-unsub',
       sel: { 1: true, 2: true, 3: true, 4: true, 5: true, 6: true, 7: true, 8: true, 9: true, 10: true, 11: true, 12: true } },
     'settings-feeds-folder': { screen: 'settings', section: 'feeds', filter: 'all', folderFilter: 'f1' },
     'settings-folders': { screen: 'settings', section: 'folders' },
+    'settings-folders-empty': { screen: 'settings', section: 'folders', data: 'no-folders' },
     'settings-folder-delete': { screen: 'settings', section: 'folders', armed: 'fold2' },
     'settings-github': { screen: 'settings', section: 'github' },
     'settings-public': { screen: 'settings', section: 'public' },
@@ -175,6 +184,10 @@
     ui = clone(SCENARIOS[stateId] || SCENARIOS.reader);
     ui.id = stateId;
     if (ui.data === 'first-run') { db.feeds = []; db.folders = []; db.entries = []; db.unread = {}; }
+    if (ui.data === 'no-folders') { db.folders = []; db.feeds.forEach(function (f) { f.folder_id = null; }); }
+    if (ui.data === 'feed-403') feedById(5).last_error = 'HTTP 403 Forbidden';
+    if (ui.data === 'feed-proxy-dns') feedById(5).last_error = 'error sending request: client error (Connect): error connecting to socks proxy: SOCKS error: address type not supported';
+    ui.feedTest = ui.feedTest || {};  // feed id -> 'running' or the result of a test fetch
     if (ui.data === 'caught-up') { db.entries.forEach(function (e) { e.read = true; }); db.unread = {}; }
     ui.collapsed = {};
     ui.busy = {};
@@ -193,6 +206,7 @@
     ui.cmd = { q: '', active: 0 };
     ui.dd = { open: ui.ddOpen || null, active: -1, values: {} };
     ui.sel = ui.sel || {};          // feeds picked for a bulk action
+    if (ui.selAll) db.feeds.forEach(function (f) { ui.sel[f.id] = true; });
     ui.fcollapsed = {};             // collapsed folder groups on the feeds page
     ui.folderFilter = ui.folderFilter || 'all';
     ui.receipts = [];               // in-place "unsubscribed" rows
@@ -268,7 +282,7 @@
   function statusHtml(f) {
     var s = feedStatus(f);
     var cls = { paused: ' status--warn', error: ' status--danger', pending: '', ok: ' status--ok' }[s.kind];
-    return '<span class="status' + cls + '"><span class="status__dot" aria-hidden="true"></span>' + esc(s.text) + '</span>';
+    return '<span class="status' + cls + '"><span class="status__dot" aria-hidden="true"></span><span class="status__text">' + esc(s.text) + '</span></span>';
   }
   function proxyLabel(f) {
     if (f.proxy_mode === 'direct') return tr('直连');
@@ -308,7 +322,8 @@
   function notice(kind, title, body, role) {
     var ic = { danger: 'alert', warn: 'alert', ok: 'check-circle' }[kind] || 'alert';
     return '<div class="notice notice--' + kind + '"' + (role ? ' role="' + role + '"' : '') + '>' + icon(ic, 'notice__icon') + '<div class="notice__text">' +
-      (title ? '<span class="notice__title">' + title + '</span>' : '') + (body ? '<span>' + body + '</span>' : '') + '</div></div>';
+      (title ? '<span class="notice__title">' + title + '</span>' : '') +
+      [].concat(body || []).filter(Boolean).map(function (line) { return '<span>' + line + '</span>'; }).join('') + '</div></div>';
   }
   function closeBtn() { return iconBtn('close-dialog', 'x', tr('关闭 (Esc)')); }
   // Identifier fields: no autocorrect, no capitalisation, no spellcheck squiggles.
@@ -442,8 +457,8 @@
       (hint ? '<span class="field__hint" id="' + id + '-hint">' + hint + '</span>' : '') + control + '</fieldset>';
   }
   // Settings row: label and hint on the left, control on the right.
-  function srow(id, label, hint, control) {
-    return '<div class="srow"><div class="srow__text">' + (id ? '<label class="srow__label" id="' + id + '-label" for="' + id + '">' + label + '</label>' : '<span class="srow__label">' + label + '</span>') +
+  function srow(id, label, hint, control, cls) {
+    return '<div class="srow' + (cls ? ' ' + cls : '') + '"><div class="srow__text">' + (id ? '<label class="srow__label" id="' + id + '-label" for="' + id + '">' + label + '</label>' : '<span class="srow__label">' + label + '</span>') +
       (hint ? '<span class="srow__hint"' + (id ? ' id="' + id + '-hint"' : '') + '>' + hint + '</span>' : '') + (id ? fieldError(id) : '') + '</div><div class="srow__control">' + (id ? wire(control, id, hint) : control) + '</div></div>';
   }
   function switchRow(label, hint, checked, attrs) {
@@ -946,7 +961,7 @@
       return '<li class="table__group" data-key="g' + g.key + '">' +
         box(all, n > 0 && !all, ' data-act-change="sel-group" data-group="' + g.key + '" aria-label="' + tr('选择「{name}」中的全部订阅', { name: esc(g.name) }) + '"' + (g.feeds.length ? '' : ' disabled')) +
         '<button type="button" class="table__fold" data-act="fold-group" data-group="' + g.key + '" aria-expanded="' + open + '">' + icon('chevron-right') + '<span class="table__foldname">' + esc(g.name) + '</span><span class="count">' + g.feeds.length + '</span></button>' +
-        (n ? '<span class="table__picked">' + tr('已选 {n} 个', { n: n }) + '</span>' : '') + '</li>' + g.receipts + (open ? g.feeds.map(feedRow).join('') : '');
+        (n && !all ? '<span class="table__picked">' + tr('已选 {n} 个', { n: n }) + '</span>' : '') + '</li>' + g.receipts + (open ? g.feeds.map(feedRow).join('') : '');
     }).join('');
     return pagehead(tr('订阅'), ui.flash.feeds ? esc(ui.flash.feeds) : tr('{n} 个订阅，{unread} 篇未读', { n: db.feeds.length, unread: totalUnread() }),
       '<button type="button" class="btn" data-act="refresh-all">' + icon('refresh') + lbl(tr('全部刷新')) + '</button><button type="button" class="btn btn--primary" data-act="open-add">' + icon('plus') + lbl(tr('添加订阅')) + '</button>') +
@@ -990,17 +1005,22 @@
     var n = selectedFeeds().length;
     if (!n) return '';
     var busy = ui.busy.bulk ? ' is-busy" aria-busy="true" aria-disabled="true' : '';
-    return '<div class="bulkbar" role="region" aria-label="' + tr('批量操作') + '">' +
+    var sel = selectedFeeds();
+    var anyOn = sel.some(function (f) { return f.enabled; }), anyOff = sel.some(function (f) { return !f.enabled; });
+    var off = function (on) { return on ? '' : ' aria-disabled="true"'; };
+    // one toolbar: what is picked, then three groups (organise, fetching, remove); two rows only when narrow
+    return '<div class="bulkdock"><div class="bulkbar" role="region" aria-label="' + tr('批量操作') + '">' +
       '<span class="bulkbar__text">' + (ui.bulkMsg ? esc(ui.bulkMsg) : tr('已选 {n} 个订阅', { n: n })) + '</span>' +
-      iconBtn('sel-none', 'x', tr('取消选择')) +
       '<div class="bulkbar__acts">' +
-      '<span class="sr" id="bulk-move-label">' + tr('移动到文件夹') + '</span>' + dd('bulk-move', folderOptions(), null, { menu: tr('移动到') }) +
+      '<span class="sr" id="bulk-move-label">' + tr('移到文件夹') + '</span>' + dd('bulk-move', folderOptions(), null, { menu: tr('移到文件夹') }) +
       '<span class="sr" id="bulk-net-label">' + tr('网络') + '</span>' + dd('bulk-net', networkOptions(), null, { menu: tr('网络') }) +
-      '<button type="button" class="btn" data-act="bulk" data-kind="pause">' + icon('pause') + lbl(tr('暂停')) + '</button>' +
-      '<button type="button" class="btn" data-act="bulk" data-kind="resume">' + icon('play') + lbl(tr('恢复')) + '</button>' +
-      '<button type="button" class="btn' + busy + '" data-act="bulk" data-kind="refresh">' + icon('refresh') + lbl(tr('刷新')) + '</button>' +
-      '<button type="button" class="btn btn--danger" data-act="bulk-unsub" aria-haspopup="dialog">' + tr('退订') + '</button>' +
-      '</div></div>';
+      '<span class="bulkbar__sep" aria-hidden="true"></span>' +
+      '<button type="button" class="btn btn--sm btn--quiet" data-act="bulk" data-kind="pause"' + off(anyOn) + '>' + tr('暂停抓取') + '</button>' +
+      '<button type="button" class="btn btn--sm btn--quiet" data-act="bulk" data-kind="resume"' + off(anyOff) + '>' + tr('恢复抓取') + '</button>' +
+      '<button type="button" class="btn btn--sm btn--quiet' + busy + '" data-act="bulk" data-kind="refresh">' + tr('立即刷新') + '</button>' +
+      '<span class="bulkbar__sep" aria-hidden="true"></span>' +
+      '<button type="button" class="btn btn--sm btn--quiet btn--danger" data-act="bulk-unsub" aria-haspopup="dialog">' + tr('退订') + '</button>' +
+      '</div>' + iconBtn('sel-none', 'x', tr('取消选择'), '', 'bulkbar__close') + '</div></div>';
   }
   var bulkTimer = 0;
   function bulkDone(msg) {
@@ -1076,7 +1096,7 @@
           '<span class="spacer"></span><button type="button" class="btn" data-act="edit-feed" data-id="' + f.id + '">' + tr('取消') + '</button><button class="btn btn--primary">' + tr('保存') + '</button></div>';
       html += '<form method="post" novalidate class="table__edit" data-act-submit="save-feed">' +
         (ui.rowError === f.id ? notice('danger', tr('退订失败'), tr('网络连接失败，订阅没有变化。可以再试一次。'), 'alert') : '') +
-        (st.kind === 'error' || st.kind === 'paused' ? notice(st.kind === 'error' ? 'danger' : 'warn', esc(st.text), tr('上次成功 {success}，上次尝试 {attempt}', { success: esc(relative(f.last_success_at)), attempt: esc(relative(f.last_fetched_at)) }))
+        (st.kind === 'error' || st.kind === 'paused' ? notice(st.kind === 'error' ? 'danger' : 'warn', esc(st.text), [st.kind === 'error' ? errorHint(f.last_error) : '', tr('上次成功 {success}，上次尝试 {attempt}', { success: esc(relative(f.last_success_at)), attempt: esc(relative(f.last_fetched_at)) })])
           : '<p class="table__editmeta">' + tr('上次成功 {success}', { success: esc(relative(f.last_success_at)) }) + (f.enabled ? '<span aria-hidden="true">·</span>' + tr('下次 {time}', { time: esc(relative(f.next_fetch_at)) }) : '') + '</p>') +
         '<div class="formgrid">' +
         '<div class="formgrid__wide">' + field('ef-url', tr('订阅地址'), textInput('ef-url', ' class="input input--mono" type="url" inputmode="url" value="' + esc(f.url) + '" maxlength="8192" required' + IDENT + (f.github ? ' readonly' : '')),
@@ -1085,17 +1105,44 @@
         field('ef-folder', trc('field', '文件夹'), dd('ef-folder', folderOptions(), f.folder_id == null ? '' : String(f.folder_id))) +
         field('ef-net', tr('网络'), dd('ef-net', networkOptions(), networkValue(f.proxy_mode, f.proxy_id))) +
         field('ef-interval', tr('抓取间隔'), numInput('ef-interval', f.interval_override ? f.interval_override / 60 : 0, tr('分钟'), ' min="0" max="1440"'), tr('0 表示按更新频率自适应')) +
+        '<div class="formgrid__wide">' + field('ef-ua', 'User-Agent', textInput('ef-ua', ' class="input input--mono" value="' + esc(ui.values['ef-ua'] != null ? ui.values['ef-ua'] : f.user_agent || '') + '" maxlength="512" pattern="[ -~]*" data-pattern-msg="' + tr('只能使用英文字母、数字和常见符号') + '" placeholder="' + esc(db.settings.user_agent || db.settings.default_user_agent) + '"' + IDENT), tr('留空则跟随全局设置')) + '</div>' +
         '</div>' +
         check(tr('启用抓取'), f.enabled, { hint: f.enabled ? '' : tr('恢复启用会清除自动暂停并立即抓取') }) +
         (f.github ? '' : check(tr('自动抓取全文'), f.fulltext, { name: 'fulltext', hint: tr('默认使用 Feed 提供的内容。开启后，每篇新文章都会打开原网页提取正文，适合只给摘要的 Feed。') })) +
+        feedTestRow(f) +
         actions + '</form>';
     }
     return html + '</li>';
   }
 
+  // The server's error stays in its own words. For causes we know, one sentence says what to try.
+  function errorHint(err) {
+    if (/^HTTP 403\b/.test(err || '')) return tr('可能被站点防火墙拦截，可以尝试更换网络或 User-Agent，并用「测试抓取」验证。');
+    if (/address type not supported/.test(err || '')) return tr('代理没能解析这个域名：域名可能已经失效，或代理的 DNS 暂时不可用。');
+    return '';
+  }
+  // Try the form as it stands (address, network, User-Agent) once, without saving. The result has two lines of room
+  // from the start, so nothing below it moves when the answer arrives.
+  function feedTestRow(f) {
+    var t = ui.feedTest[f.id], running = t === 'running', cls = '', dot = '<span class="status__dot" aria-hidden="true"></span>', text;
+    if (running) { dot = '<span class="spinner" aria-hidden="true"></span>'; text = tr('测试中…'); }
+    else if (!t) { dot = ''; text = tr('用上面填写的地址、网络和 User-Agent 抓取一次，不会保存。'); }
+    else if (t.ok) { cls = ' status--ok'; text = tr('可以正常抓取（HTTP {status}，{ms} ms）', { status: String(t.status), ms: t.elapsed_ms }); }
+    else {
+      cls = ' status--danger';
+      text = t.error && t.status ? tr('有响应（HTTP {status}），但内容不是有效的订阅源', { status: String(t.status) })
+        : t.error ? esc(t.error) : tr('站点返回 HTTP {status}（{ms} ms）', { status: String(t.status), ms: t.elapsed_ms });
+      var hint = errorHint(t.error || 'HTTP ' + t.status);
+      if (hint) text += ' ' + tr('换一种网络或 User-Agent 再试。');
+    }
+    return '<div class="formtest"><button type="button" class="btn' + (running ? ' is-busy' : '') + '" data-act="test-feed" data-id="' + f.id + '"' + (running ? ' aria-busy="true" aria-disabled="true"' : '') + '>' +
+      icon('activity') + lbl(tr('测试抓取')) + '</button><p class="formtest__result status' + cls + '" role="status">' + dot + '<span class="formtest__text">' + text + '</span></p></div>';
+  }
+
   function pageFolders() {
     return pagehead(tr('文件夹'), tr('按文件夹整理和阅读订阅；整个文件夹也可以加入公开页面。'), null) +
       '<form method="post" novalidate class="inlineform" data-act-submit="create-folder">' + field('new-folder', tr('新建文件夹'), '<div class="inlinerow">' + textInput('new-folder', ' maxlength="100" required') + '<button class="btn btn--primary">' + icon('plus') + lbl(tr('创建')) + '</button></div>') + '</form>' +
+      (!db.folders.length ? '<div class="empty empty--inline">' + icon('folder', 'empty__icon') + '<p class="empty__title">' + tr('还没有文件夹') + '</p><p class="empty__body">' + tr('新建文件夹后，可以在订阅页把订阅移进去。') + '</p></div>' :
       '<ul class="table">' + db.folders.map(function (f, i) {
         return '<li class="table__row table__row--center" data-key="d' + f.id + '"><div class="table__main"><div class="table__title"><span class="table__lead">' + icon('folder') + '</span><a class="table__name" href="/folder/' + f.id + '">' + esc(f.name) + '</a><span class="table__meta">' + tr('{n} 个订阅', { n: feedsIn(f.id).length }) + '</span></div></div>' +
           '<div class="table__actions">' + iconBtn('move-folder', 'arrow-up', tr('上移 {name}', { name: esc(f.name) }), ' data-i="' + i + '" data-d="-1"' + (i === 0 ? ' disabled' : '')) +
@@ -1103,7 +1150,7 @@
           iconBtn('manage-folder', 'rss', tr('管理 {name} 中的订阅', { name: esc(f.name) }), ' data-id="' + f.id + '"') +
           iconBtn('noop', 'edit', tr('重命名 {name}', { name: esc(f.name) })) + armBtn('fold' + f.id, icon('trash'), { cls: 'iconbtn iconbtn--danger', name: tr('删除 {name}', { name: esc(f.name) }), confirm: tr('确认删除'), note: tr('其中的订阅会变为未分类'), act: 'delete-folder', data: ' data-id="' + f.id + '"' }) +
           '</div></li>';
-      }).join('') + '</ul><p class="page__note">' + tr('删除文件夹不会删除其中的订阅，它们会变为未分类。') + '</p>';
+      }).join('') + '</ul><p class="page__note">' + tr('删除文件夹不会删除其中的订阅，它们会变为未分类。') + '</p>');
   }
 
   function pageGithub() {
@@ -1242,6 +1289,8 @@
         srow('g-page', tr('每页文章数'), null, numInput('g-page', s.page_size, tr('篇'), ' min="10" max="100" data-act-change="gen" data-field="page_size"'))) +
       group(tr('抓取'), srow('g-interval', tr('默认抓取间隔'), tr('实际间隔会按订阅更新频率自适应'), numInput('g-interval', s.default_interval / 60, tr('分钟'), ' min="5" max="1440" data-act-change="gen" data-field="default_interval" data-scale="60"')) +
         srow('g-proxy', tr('默认代理'), tr('订阅没有单独设置网络时使用'), dd('g-proxy', proxyOpts, String(s.default_proxy_id || ''))) +
+        // a long value: the control takes a line of its own under the label
+        srow('g-ua', 'User-Agent', tr('抓取时向站点表明身份。留空使用默认值，订阅可以单独设置'), textInput('g-ua', ' class="input input--mono" value="' + esc(s.user_agent || '') + '" maxlength="512" pattern="[ -~]*" data-pattern-msg="' + tr('只能使用英文字母、数字和常见符号') + '" placeholder="' + esc(s.default_user_agent) + '" data-act-change="gen" data-field="user_agent"' + IDENT), 'srow--wide') +
         switchRow(tr('获取网站图标'), tr('按每个订阅的网络设置（含代理）获取并保存在服务器上，浏览器不会访问来源网站'), s.fetch_favicons, ' data-act-change="gen" data-field="fetch_favicons"')) +
       group(tr('数据保留'), srow('g-read', tr('已读文章'), null, numInput('g-read', s.retain_read_days, tr('天'), ' min="1" max="3650" data-act-change="gen" data-field="retain_read_days"')) +
         srow('g-unread', tr('未读文章'), null, numInput('g-unread', s.retain_unread_days, tr('天'), ' min="1" max="3650" data-act-change="gen" data-field="retain_unread_days"')), { note: tr('星标文章永不清理。') }) +
@@ -1763,7 +1812,7 @@
     if (v.valueMissing) return tr('请填写{label}', { label: labelOf(el) });
     if (v.typeMismatch) return tr('请输入完整的网址，以 http:// 或 https:// 开头');
     if (v.tooShort) return tr('至少需要 {n} 个字符', { n: el.minLength });
-    if (v.patternMismatch) return tr('只能使用小写字母、数字和连字符，3–64 个字符');
+    if (v.patternMismatch) return el.dataset.patternMsg || tr('只能使用小写字母、数字和连字符，3–64 个字符');
     if (v.rangeUnderflow || v.rangeOverflow || v.badInput || v.stepMismatch) return tr('请输入 {min}–{max} 之间的整数', { min: el.min, max: el.max });
     if (v.customError) return el.validationMessage;
     return tr('内容无效');
@@ -1937,7 +1986,7 @@
     'add-subscribe': function () { later('add', 1100, function () { ui.dialog = null; toast(tr('已订阅 {name}', { name: db.candidates[0].title }), { act: 'noop', label: tr('查看') }); }); },
     'add-subscribe-github': function () { later('add', 1100, function () { ui.dialog = null; toast(tr('已订阅 {repo} 的 Releases', { repo: ui.add.value.trim() }), { act: 'noop', label: tr('查看') }); }); },
     'feed-filter': function (el) { ui.filter = el.dataset.filter; ui.editing = null; render(); },
-    'edit-feed': function (el) { var id = +el.dataset.id; ui.editing = ui.editing === id ? null : id; ui.armed = null; render(); },
+    'edit-feed': function (el) { var id = +el.dataset.id; ui.editing = ui.editing === id ? null : id; ui.armed = null; ui.feedTest = {}; delete ui.values['ef-ua']; render(); },
     'refresh-row': function (el) { var id = el.dataset.id; later('f' + id, 1000, function () { flash('f' + id, tr('已更新，新增 1 篇')); }); },
     'refresh-all': function () { flash('feeds', tr('已将全部订阅加入抓取队列')); render(); },
     'arm': function (el) {
@@ -2008,6 +2057,19 @@
       if (!cb || !cb.writeText) { done(false); return; }
       cb.writeText(text).then(function () { done(true); }, function () { done(false); });
     },
+    // the prototype's server: the site refuses the stored settings and answers once the network or the name changes
+    'test-feed': function (el) {
+      var id = +el.dataset.id, f = feedById(id), form = el.closest('form');
+      if (ui.feedTest[id] === 'running') return;
+      var ua = form.querySelector('#ef-ua').value.trim(), net = ui.dd.values['ef-net'];
+      var changed = ua !== (f.user_agent || '') || (net != null && net !== networkValue(f.proxy_mode, f.proxy_id));
+      ui.values['ef-ua'] = form.querySelector('#ef-ua').value;
+      ui.feedTest[id] = 'running'; render();
+      win.setTimeout(function () {
+        ui.feedTest[id] = /^HTTP 403/.test(f.last_error || '') && !changed ? { ok: false, status: 403, elapsed_ms: 287, error: null } : { ok: true, status: 200, elapsed_ms: 318, error: null };
+        render();
+      }, 900);
+    },
     'test-proxy': function (el) { var id = +el.dataset.id; ui.tests = ui.tests || {}; if (ui.tests[id] === 'running') return; ui.tests[id] = 'running'; render(); win.setTimeout(function () { ui.tests[id] = db.proxyTests[id]; render(); }, 900); },
     'delete-proxy': function (el) {
       var id = +el.dataset.id;
@@ -2048,6 +2110,8 @@
       }
       var moved = url !== f.url;
       f.url = url;
+      f.user_agent = form.querySelector('#ef-ua').value.trim() || null;
+      ui.feedTest = {}; delete ui.values['ef-ua'];
       if (full) f.fulltext = full.checked;
       ui.editing = null; ui.armed = null;
       ui.focus = '[data-act="edit-feed"][data-id="' + f.id + '"]';
@@ -2080,7 +2144,7 @@
       if (!ev.target.isConnected && !ev.target.closest('[data-act]')) return;
     }
     var el = ev.target.closest('[data-act]');
-    if (!el || !ACT[el.dataset.act]) return;
+    if (!el || !ACT[el.dataset.act] || el.getAttribute('aria-disabled') === 'true') return;
     if (el.tagName === 'A' && !el.target) ev.preventDefault();
     if (el.tagName === 'A' && el.target === '_blank') return;
     // the press that armed a delete button cannot also confirm it
@@ -2170,7 +2234,7 @@
 
   function genField(el) {
     var f = el.dataset.field, k = +el.dataset.scale || 1;
-    db.settings[f] = el.type === 'checkbox' ? el.checked : (+el.value) * k;
+    db.settings[f] = el.type === 'checkbox' ? el.checked : el.type === 'text' ? el.value : (+el.value) * k;
     ui.dirty = true;
     render();
   }

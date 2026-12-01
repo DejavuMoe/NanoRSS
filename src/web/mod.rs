@@ -140,6 +140,7 @@ pub fn router(state: AppState) -> Router {
         .route("/feeds/bulk/refresh", post(feeds::refresh_many))
         .route("/feeds/{id}", get(feeds::get_feed).patch(feeds::update_feed).delete(feeds::delete_feed))
         .route("/feeds/{id}/refresh", post(feeds::refresh_feed))
+        .route("/feeds/{id}/test", post(feeds::test_feed))
         .route("/feeds/{id}/icon", get(feeds::feed_icon))
         .route("/entries", get(reading::list_entries))
         .route("/entries/mark-read", post(reading::mark_read))

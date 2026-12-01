@@ -20,7 +20,7 @@ function message(el: Control): string | null {
   if (v.valueMissing) return tr('请填写{label}', { label: labelOf(el) });
   if (v.tooShort) return tr('至少需要 {n} 个字符', { n: (el as HTMLInputElement).minLength });
   if (v.typeMismatch) return tr('请输入完整的网址，以 http:// 或 https:// 开头');
-  if (v.patternMismatch) return tr('只能使用小写字母、数字和连字符，3–64 个字符');
+  if (v.patternMismatch) return el.dataset.patternMsg ?? tr('只能使用小写字母、数字和连字符，3–64 个字符');
   if (v.rangeUnderflow || v.rangeOverflow || v.badInput || v.stepMismatch)
     return tr('请输入 {min}–{max} 之间的整数', { min: (el as HTMLInputElement).min, max: (el as HTMLInputElement).max });
   if (v.customError) return el.validationMessage;

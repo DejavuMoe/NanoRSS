@@ -476,11 +476,6 @@
  "保留订阅": "Keep subscription",
  "批量操作": "Bulk actions",
  "取消选择": "Clear selection",
- "移动到文件夹": "Move to folder",
- "移动到": "Move to",
- "暂停": "Pause",
- "恢复": "Resume",
- "刷新": "Refresh",
  "退订 {n} 个订阅？": {
   "one": "Unsubscribe from {n} feed?",
   "other": "Unsubscribe from {n} feeds?"
@@ -518,5 +513,20 @@
  "抓取全文": "Fetch full text",
  "{error}。下面显示的仍是 Feed 提供的内容。": "{error}. The feed’s own content is still shown below.",
  "自动抓取全文": "Fetch full text automatically",
- "默认使用 Feed 提供的内容。开启后，每篇新文章都会打开原网页提取正文，适合只给摘要的 Feed。": "By default the feed’s own content is used. When on, each new article’s page is opened to extract the text, for feeds that only send summaries."
+ "默认使用 Feed 提供的内容。开启后，每篇新文章都会打开原网页提取正文，适合只给摘要的 Feed。": "By default the feed’s own content is used. When on, each new article’s page is opened to extract the text, for feeds that only send summaries.",
+ "移到文件夹": "Move to folder",
+ "暂停抓取": "Pause fetching",
+ "还没有文件夹": "No folders yet",
+ "新建文件夹后，可以在订阅页把订阅移进去。": "Create one, then move feeds into it from the Feeds page.",
+ "测试抓取": "Test fetch",
+ "用上面填写的地址、网络和 User-Agent 抓取一次，不会保存。": "Fetches once with the address, network and User-Agent above. Nothing is saved.",
+ "可以正常抓取（HTTP {status}，{ms} ms）": "Fetched fine (HTTP {status}, {ms} ms)",
+ "站点返回 HTTP {status}（{ms} ms）": "The site answered HTTP {status} ({ms} ms)",
+ "有响应（HTTP {status}），但内容不是有效的订阅源": "It answered (HTTP {status}), but not with a feed",
+ "换一种网络或 User-Agent 再试。": "Try another network or User-Agent.",
+ "可能被站点防火墙拦截，可以尝试更换网络或 User-Agent，并用「测试抓取」验证。": "The site’s firewall may be blocking this. Try another network or User-Agent, and check with “Test fetch”.",
+ "代理没能解析这个域名：域名可能已经失效，或代理的 DNS 暂时不可用。": "The proxy could not resolve this host name: the domain may be gone, or the proxy’s DNS is down.",
+ "留空则跟随全局设置": "Leave empty to follow the global setting",
+ "抓取时向站点表明身份。留空使用默认值，订阅可以单独设置": "How NanoRSS names itself to sites. Empty uses the default; a subscription can set its own",
+ "只能使用英文字母、数字和常见符号": "Letters, digits and common symbols only"
 }

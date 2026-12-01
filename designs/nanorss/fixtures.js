@@ -24,6 +24,7 @@
       created_at: NOW - 200 * D, github: null,
       fulltext: false, // fetch each new article's page and extract the text (off: keep what the feed sends)
       icon: null,      // site icon fetched by the server through the feed's network setting; null: none found
+      user_agent: null, // this feed's own User-Agent; null: follow the global setting
 
       lang: 'zh-CN'   // RSS <language> / Atom xml:lang / JSON Feed language
     }, o, { source_title: o.source_title || o.title });
@@ -181,7 +182,9 @@
     rate: { limit: 5000, remaining: 4987, reset_at: NOW + 42 * M }, cooldown_until: null };
 
   var settings = { default_interval: 1800, default_proxy_id: 1, retain_read_days: 30, retain_unread_days: 180, tombstone_days: 90,
-    keyboard_shortcuts: true, mark_read_on_open: true, page_size: 50, fetch_favicons: true };
+    keyboard_shortcuts: true, mark_read_on_open: true, page_size: 50, fetch_favicons: true,
+    user_agent: null, // null: the built-in one, which the server reports next to the settings (read-only)
+    default_user_agent: 'NanoRSS/0.1.3 (+https://github.com/DejavuMoe/NanoRSS)' };
 
   var status = { version: '0.1.3', started_at: NOW - 3 * D - 4 * H, db_size_bytes: 50645811, https: true, fetching: 2, warnings: ['kek_in_data_dir'] };
 

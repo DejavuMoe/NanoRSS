@@ -4,7 +4,7 @@ use super::{ApiError, ApiJson, AppState};
 use crate::feed::{self, discover};
 use crate::fetch::Outcome;
 use crate::opml;
-use crate::safehttp::{self, SafeHttp};
+use crate::safehttp::{self, SafeHttp, ua};
 use crate::store::feeds::{self as store_feeds, Changes, FeedInfo, NewFeed, ProxyMode};
 use crate::store::folders::{self, Folder};
 use crate::store::{self, proxies, settings};
@@ -14,6 +14,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
+use std::time::Instant;
 use url::Url;
 
 pub const MAX_URL_LEN: usize = 8192;
@@ -59,6 +60,11 @@ fn clean_title(raw: &str) -> Result<Option<String>, ApiError> {
         return Err(ApiError::invalid("invalid_title", format!("title must be at most {TITLE_CHARS} characters")));
     }
     Ok((!t.is_empty()).then(|| t.to_owned()))
+}
+
+/// A `User-Agent` from the client: `None` for an empty one ("not set").
+pub(super) fn clean_user_agent(raw: &str) -> Result<Option<String>, ApiError> {
+    ua::clean(raw).map_err(|m| ApiError::invalid("invalid_user_agent", m))
 }
 
 /// Check a proxy choice against the database (inside the write transaction).
@@ -239,6 +245,9 @@ pub struct UpdateFeed {
     url: Option<String>,
     /// Fetch the full text of every new entry from the article's own page.
     fulltext: Option<bool>,
+    /// This subscription's own `User-Agent`; `null` or `""` follows the global setting.
+    #[serde(default, deserialize_with = "store::double_option")]
+    user_agent: Option<Option<String>>,
 }
 
 /// How many subscriptions one bulk request may name.
@@ -390,6 +399,11 @@ pub async fn update_feed(
     if body.proxy_mode.is_none() && body.proxy_id.is_some() {
         return Err(ApiError::invalid("invalid_proxy", "set proxy_mode together with proxy_id"));
     }
+    let user_agent = match &body.user_agent {
+        Some(Some(raw)) => Some(clean_user_agent(raw)?),
+        Some(None) => Some(None),
+        None => None,
+    };
     let s = &state.inner;
     let url = match &body.url {
         Some(raw) => {
@@ -405,8 +419,12 @@ pub async fn update_feed(
         interval_override: body.interval,
         url,
         fulltext: body.fulltext,
+        user_agent,
     };
-    let wake = changes.enabled == Some(true) || changes.proxy.is_some() || changes.url.is_some();
+    let wake = changes.enabled == Some(true)
+        || changes.proxy.is_some()
+        || changes.url.is_some()
+        || changes.user_agent.is_some();
     let info = s
         .store
         .write(move |tx| {
@@ -482,6 +500,86 @@ pub async fn refresh_feed(State(state): State<AppState>, Path(id): Path<i64>) ->
     };
     let feed = s.store.read(move |c| store_feeds::get(c, id)).await?.ok_or_else(ApiError::not_found)?;
     Ok(Json(RefreshResult { outcome, inserted, updated, error, feed }))
+}
+
+/// What to try; whatever is left out is taken from the subscription as stored.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TestFeed {
+    url: Option<String>,
+    proxy_mode: Option<ProxyMode>,
+    proxy_id: Option<i64>,
+    /// `null` or `""`: follow the global setting.
+    #[serde(default, deserialize_with = "store::double_option")]
+    user_agent: Option<Option<String>>,
+}
+
+#[derive(Serialize)]
+pub struct FeedTest {
+    /// The address answered with a feed.
+    ok: bool,
+    /// HTTP status, if a response came back.
+    status: Option<u16>,
+    elapsed_ms: u64,
+    /// The network error, or what is wrong with the document; `None` for a plain HTTP error status.
+    error: Option<String>,
+    /// The `User-Agent` that was sent.
+    user_agent: String,
+}
+
+/// Fetch a subscription's address once with the given network and `User-Agent`, without touching the
+/// subscription or its schedule: a way to see whether a setting helps before saving it.
+pub async fn test_feed(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    ApiJson(body): ApiJson<TestFeed>,
+) -> Result<Json<FeedTest>, ApiError> {
+    let s = &state.inner;
+    if body.proxy_mode.is_none() && body.proxy_id.is_some() {
+        return Err(ApiError::invalid("invalid_proxy", "set proxy_mode together with proxy_id"));
+    }
+    let own = match &body.user_agent {
+        Some(Some(raw)) => Some(clean_user_agent(raw)?),
+        Some(None) => Some(None),
+        None => None,
+    };
+    let probe = body.proxy_mode.map(|m| (m, body.proxy_id));
+    let (feed, global) = s
+        .store
+        .read(move |c| {
+            let Some(feed) = store_feeds::get(c, id)? else { return Ok(Err(ApiError::not_found())) };
+            if let Some((mode, proxy)) = probe
+                && let Err(e) = check_proxy(c, mode, proxy)?
+            {
+                return Ok(Err(e));
+            }
+            Ok(Ok((feed, settings::Settings::load(c)?.user_agent)))
+        })
+        .await??;
+    let url = feed_url(body.url.as_deref().unwrap_or(&feed.url), s.fetcher.http())
+        .map_err(|m| ApiError::invalid("invalid_url", m))?;
+    let (mode, proxy_id) = probe.unwrap_or((feed.proxy_mode, feed.proxy_id));
+    let user_agent = own.unwrap_or(feed.user_agent).or(global).unwrap_or_else(ua::default);
+
+    let mut req = safehttp::Request::get(url).with_user_agent(Some(user_agent.as_str()));
+    req.headers.insert(header::ACCEPT, HeaderValue::from_static(crate::fetch::ACCEPT_FEEDS));
+    let started = Instant::now();
+    let result = s.fetcher.get_via(req, mode, proxy_id).await?;
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let (status, error) = match result {
+        Err(e) => (None, Some(e)),
+        Ok(f) if !f.status.is_success() => (Some(f.status.as_u16()), None),
+        Ok(f) => {
+            let status = f.status.as_u16();
+            let (page, final_url) = (f.body, f.url);
+            let parsed = tokio::task::spawn_blocking(move || feed::parse(&page, &final_url).map(drop))
+                .await
+                .map_err(anyhow::Error::from)?;
+            (Some(status), parsed.err().map(|e| e.to_string()))
+        }
+    };
+    let ok = error.is_none() && status.is_some_and(|code| (200..300).contains(&code));
+    Ok(Json(FeedTest { ok, status, elapsed_ms, error, user_agent }))
 }
 
 #[derive(Serialize)]

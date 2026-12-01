@@ -10,6 +10,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0003_publish_feeds", include_str!("../../migrations/0003_publish_feeds.sql")),
     ("0004_feed_icons", include_str!("../../migrations/0004_feed_icons.sql")),
     ("0005_fulltext", include_str!("../../migrations/0005_fulltext.sql")),
+    ("0006_user_agent", include_str!("../../migrations/0006_user_agent.sql")),
 ];
 
 pub fn latest_version() -> i64 {

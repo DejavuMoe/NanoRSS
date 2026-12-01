@@ -238,6 +238,15 @@ async fn local() -> (SafeHttp, u16) {
                 let auth = header(head, "authorization").is_some();
                 resp("200 OK", "", format!("auth={auth}").as_bytes())
             }
+            "/ua" => {
+                let sent = head.lines().filter(|l| l.to_ascii_lowercase().starts_with("user-agent:")).count();
+                let ua = if sent == 1 { header(head, "user-agent").unwrap_or_default() } else { "not exactly one" };
+                resp("200 OK", "", ua.as_bytes())
+            }
+            "/cross-ua" => {
+                let other = host.replace("a.test", "b.test");
+                resp("302 Found", &format!("Location: http://{other}/ua\r\n"), b"")
+            }
             "/big" => resp("200 OK", "", &[b'x'; 4096]),
             "/bomb" => {
                 let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
@@ -297,6 +306,29 @@ async fn headers_are_dropped_on_cross_origin_redirects() {
     let cross = http.get(Route::Direct, with_auth("/cross")).await.unwrap();
     assert_eq!(cross.url.host_str(), Some("b.test"));
     assert_eq!(cross.body, b"auth=false");
+}
+
+#[tokio::test]
+async fn a_request_can_name_its_user_agent() {
+    let (http, port) = local().await;
+    let at = |path: &str| url(&format!("http://a.test:{port}{path}"));
+    let sent = |body: Vec<u8>| String::from_utf8(body).unwrap();
+
+    let default = http.get(Route::Direct, Request::get(at("/ua"))).await.unwrap();
+    assert_eq!(sent(default.body), ua::default());
+
+    // Its own name replaces the default one, and stays when a redirect leaves the origin.
+    for path in ["/ua", "/cross-ua"] {
+        let req = Request::get(at(path)).with_user_agent(Some("Reader/2.0 (+https://reader.test)"));
+        let own = http.get(Route::Direct, req).await.unwrap();
+        assert_eq!(sent(own.body), "Reader/2.0 (+https://reader.test)", "{path}");
+    }
+
+    // A value no header can carry is not sent: the default stays.
+    for bad in [Some("a\r\nX-Injected: 1"), None] {
+        let kept = http.get(Route::Direct, Request::get(at("/ua")).with_user_agent(bad)).await.unwrap();
+        assert_eq!(sent(kept.body), ua::default(), "{bad:?}");
+    }
 }
 
 #[tokio::test]
