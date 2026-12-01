@@ -605,7 +605,8 @@ web/
       api/types.ts           手写 API 类型
       i18n.svelte.ts         tr()/trc()，跟随浏览器或手动选择（只存本机）
       model/*.ts             纯状态模型（不依赖 Svelte 与 DOM，可直接 node --test）：entries（列表 / 文章 / 全文的判别联合状态）、
-                             boot（启动阶段）、load（页面打开时读取的数据：加载中 / 就绪 / 失败）、feeds（订阅页的筛选与「异常」标签）、
+                             boot（启动阶段）、load（页面打开时读取的数据：加载中 / 就绪 / 失败）、feeds（订阅页的筛选、分组、选择修剪，
+                             编辑表单与保存 / 测试抓取 / 重新订阅所发送的内容）、
                              settings（通用页表单与服务端设置的互转）、async（latest 序号、single 互斥、newest 只发最新、
                              optimistic 先显示后保存并可回退）；约定见 model/README.md
       stores/*.svelte.ts     session、data、entries、shell（对话框与阅读器动作）；entries 是 model 的 $state 包装
@@ -615,7 +616,7 @@ web/
       theme.svelte.ts  keyboard.ts  format.ts  options.ts  errors.ts
     reader/                  Sidebar、ListPane、Article、订阅状态
     routes/                  Login、Setup、Reader、Settings
-      settings/              Feeds Folders Github Opml Public Proxies General Account
+      settings/              Feeds（及其 FeedEditor、BulkBar）Folders Github Opml Public Proxies General Account
     dialogs/                 添加订阅、命令面板、快捷键帮助
     ui/                      自有控件（按钮、下拉、开关、分段、数字框、分组行、加载失败块 Failure……）；不展开属性（§1.3）
     styles/tokens.css        设计令牌：唯一写原始值（颜色、字重、层级……）的文件；tokens.test.ts 约束两份样式表

@@ -1,8 +1,10 @@
 // Dropdown options shared by the add dialog and the feed editor.
 
-import type { ProxyMode } from './api/types';
 import { tr } from './i18n.svelte';
 import { data } from './stores/data.svelte';
+
+// what the options stand for when a form is sent
+export { folderId, network, networkValue } from './model/feeds.ts';
 
 /** [value, label, lang?] */
 export type Opt = [value: string, label: string, lang?: string];
@@ -18,11 +20,3 @@ export function networkOptions(): Opt[] {
     ...data.proxies.map((p): Opt => [`p${p.id}`, tr('代理 {name}', { name: p.name })]),
   ];
 }
-
-export const networkValue = (mode: ProxyMode, id: number | null): string => (mode === 'proxy' ? `p${id}` : mode);
-
-export function network(v: string): { proxy_mode: ProxyMode; proxy_id: number | null } {
-  return v.startsWith('p') ? { proxy_mode: 'proxy', proxy_id: Number(v.slice(1)) } : { proxy_mode: v as ProxyMode, proxy_id: null };
-}
-
-export const folderId = (v: string): number | null => (v ? Number(v) : null);
