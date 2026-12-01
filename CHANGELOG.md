@@ -10,6 +10,8 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 **Changed**
 - Password hashing now uses Argon2id with 19 MiB and two passes by default (one of the OWASP-recommended settings) instead of 64 MiB and three passes, so a login no longer needs a 64 MiB burst of memory. Set `NANORSS_PASSWORD_HASH=strong` to keep the previous cost. Stored passwords are converted at the next login; that one login still uses the old cost. Hashing strength no longer depends on how much memory the machine has.
+- The `compose.yaml` template is simpler: data lives in a bind-mounted `./data` instead of a named volume, the image is pinned to the release, and the YAML anchor and the `volumes:` / `secrets:` blocks are gone. A running deployment needs no change. To move to the new template, copy the data out of the volume first: `docker run --rm -v <project>_nanorss-data:/from -v "$PWD/data":/to busybox cp -a /from/. /to/`.
+- The README shows how to run behind Caddy or nginx on the host, and has screenshots.
 
 **Fixed**
 - Summaries no longer run paragraphs together ("…the end.Next paragraph…") when a feed's HTML has no whitespace between blocks. Entries stored before the upgrade keep their old summary.
@@ -21,6 +23,8 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 **变更**
 - 密码哈希默认改为 Argon2id 19 MiB、2 轮（OWASP 推荐配置之一），原为 64 MiB、3 轮，登录时不再需要瞬时占用 64 MiB 内存。设置 `NANORSS_PASSWORD_HASH=strong` 可保留原来的强度。已保存的密码在下次登录时自动转换，那一次登录仍按旧强度计算。哈希强度不再随机器内存大小自动变化。
+- `compose.yaml` 模板更简单：数据放在绑定挂载的 `./data` 目录，不再使用命名卷；镜像固定为发布版本；去掉了 YAML 锚点以及 `volumes:` / `secrets:` 块。正在运行的部署不需要改动。要换用新模板，先把数据从卷里复制出来：`docker run --rm -v <项目名>_nanorss-data:/from -v "$PWD/data":/to busybox cp -a /from/. /to/`。
+- README 新增宿主机 Caddy / nginx 反向代理示例和界面截图。
 
 **修复**
 - 源的 HTML 在段落之间没有空白时，摘要不再把相邻段落的文字连在一起（如“…the end.Next paragraph…”）。升级前已入库的条目保留原来的摘要。

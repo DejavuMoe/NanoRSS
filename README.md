@@ -8,6 +8,16 @@ A tiny, secure and fast self-hosted RSS reader for one person. One static Rust b
 [![Release](https://img.shields.io/github/v/release/DejavuMoe/NanoRSS)](https://github.com/DejavuMoe/NanoRSS/releases)
 [![License](https://img.shields.io/github/license/DejavuMoe/NanoRSS)](LICENSE)
 
+![NanoRSS reader: feeds, article list and an open article](docs/screenshots/en/reader.png)
+
+<p align="center">
+  <img src="docs/screenshots/en/reader-dark.png" width="42%" alt="Dark theme">
+  <img src="docs/screenshots/en/phone.png" width="13.1%" alt="Phone layout">
+  <img src="docs/screenshots/en/public.png" width="42%" alt="Public page">
+</p>
+
+Dark theme, the phone layout, and a public page.
+
 ## Features
 
 - **Single user, no external services.** SQLite in WAL mode, a static musl binary and a distroless image. Each budget is enforced in CI:
@@ -37,23 +47,75 @@ A tiny, secure and fast self-hosted RSS reader for one person. One static Rust b
 ## Quick start
 
 ```bash
+mkdir nanorss && cd nanorss
 curl -fsSLO https://raw.githubusercontent.com/DejavuMoe/NanoRSS/master/compose.yaml
+mkdir data && sudo chown 65532:65532 data    # the container runs as UID 65532
 docker compose up -d
-docker compose logs nanorss    # prints a one-time setup token on first start
+docker compose logs nanorss                  # prints a one-time setup token on first start
 ```
 
 Open `http://localhost:8080` and create your account with the setup token from the log.
 
+Everything is stored in `./data`, which must be on a local filesystem (SQLite WAL does not work on NFS or SMB). If the log says `unable to open database file`, the directory is not writable by UID 65532: run the `chown` above.
+
 ### Production checklist
 
-1. **Use HTTPS.** Put a TLS reverse proxy (Caddy, nginx, Traefik) in front and set `NANORSS_BASE_URL` to the public `https://` address. Only then do session cookies get `Secure` and the `__Host-` prefix.
-2. **Trust your reverse proxy.** If it sets `X-Forwarded-For`, list its network in `NANORSS_TRUSTED_PROXIES`. Login throttling and public-page rate limiting can then see the real client IP.
-3. **Keep the key-encryption key (KEK) outside the data volume.** Create it with `openssl rand -out secrets/nanorss_kek 32` and enable `secrets` as described in `compose.yaml`.
-   - Without it, a KEK is generated at `/data/kek` and the status page shows a warning.
-   - In that case, a backup of the volume also contains the key.
-4. **Pin a release.** Use `ghcr.io/dejavumoe/nanorss:v0.1.0` or a digest rather than `edge`.
+1. **Use HTTPS.** Put a TLS reverse proxy in front, as shown in [Reverse proxy](#reverse-proxy). Only with an `https://` address do session cookies get `Secure` and the `__Host-` prefix.
+2. **Keep the key-encryption key (KEK) outside the data directory.** Create the file and uncomment its line in `compose.yaml`:
+   ```bash
+   openssl rand -out nanorss_kek 32
+   sudo chown 65532:65532 nanorss_kek && sudo chmod 400 nanorss_kek
+   ```
+   Without it, a KEK is generated at `data/kek` and the status page shows a warning, because a backup of `./data` then contains the key as well.
+3. **Upgrade deliberately.** `compose.yaml` pins a release. To upgrade, change the image tag, then run `docker compose pull && docker compose up -d`.
 
-`/data` must be a local filesystem; SQLite WAL does not work on NFS or SMB.
+### Reverse proxy
+
+`compose.yaml` publishes NanoRSS on `127.0.0.1:8080` only, so a reverse proxy on the host terminates TLS. Tell NanoRSS its public address and that it may trust the proxy's `X-Forwarded-For`:
+
+```yaml
+    environment:
+      NANORSS_BASE_URL: "https://rss.example.com"
+      NANORSS_TRUSTED_PROXIES: "172.16.0.0/12"
+```
+
+Requests from the host reach the container from Docker's bridge gateway, which is inside `172.16.0.0/12` by default. With that setting, login throttling and public-page rate limiting see the real client IP.
+
+**Caddy** (obtains the certificate itself):
+
+```caddyfile
+rss.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+**nginx** (with a certificate from certbot):
+
+```nginx
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name rss.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/rss.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/rss.example.com/privkey.pem;
+
+    client_max_body_size 2m;    # OPML import
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name rss.example.com;
+    return 301 https://$host$request_uri;
+}
+```
 
 ### Images
 
@@ -62,7 +124,7 @@ Open `http://localhost:8080` and create your account with the setup token from t
 | Tag | Meaning |
 |---|---|
 | `latest` | latest release |
-| `vX.Y.Z` | a specific release, e.g. `v0.1.0` |
+| `vX.Y.Z` | a specific release, e.g. `v0.1.2`; `compose.yaml` pins the newest one |
 | `edge` | latest green build of `master`, for testing |
 
 The container is hardened and needs no shell:
@@ -140,7 +202,7 @@ Environment variables (all prefixed `NANORSS_`):
 | `LISTEN` | `0.0.0.0:8080` | Listen address |
 | `DATA_DIR` | `/data` | Data directory |
 | `KEK_FILE` | `/run/secrets/nanorss_kek` | 32-byte KEK (raw bytes or base64) |
-| `TRUSTED_PROXIES` | empty | Trusted reverse-proxy CIDRs, comma separated |
+| `TRUSTED_PROXIES` | empty | Reverse-proxy CIDRs whose `X-Forwarded-For` is trusted, comma separated |
 | `PASSWORD_HASH` | `standard` | Password hashing cost (Argon2id): `standard` needs 19 MiB for a moment at each login, `strong` 64 MiB and more CPU time. A change applies at the next login |
 | `FETCH_CONCURRENCY` / `FETCH_PER_HOST` | `8` / `2` | Global / per-host fetch concurrency |
 | `FETCH_TIMEOUT` | `20s` | Per-request timeout |
@@ -157,7 +219,7 @@ Everything else lives in the web UI under **Settings → General**: default prox
 
 1. In `compose.yaml`, set up the sidecar:
    - uncomment the `warpsocks` service and change `SOCKS_PASS`;
-   - add `depends_on: [warpsocks]` to `nanorss`.
+   - uncomment `depends_on: [warpsocks]` under `nanorss`.
 
    It needs no published port; NanoRSS reaches it over the compose network.
 2. `docker compose up -d`.
@@ -208,7 +270,7 @@ The page's own text follows the visitor's browser language (Chinese or English).
 
 **Settings → General → System → Back up now** writes a consistent SQLite snapshot into the data directory.
 
-Keep the KEK (`NANORSS_KEK_FILE` or `/data/kek`) together with the backup. Without it, the encrypted GitHub token and proxy passwords cannot be decrypted.
+Keep the KEK (`nanorss_kek`, or `data/kek` if you did not create one) together with the backup. Without it, the encrypted GitHub token and proxy passwords cannot be decrypted.
 
 ## Development
 
@@ -240,7 +302,7 @@ flowchart LR
   gate -- "tag vX.Y.Z" --> ghrel["GitHub Release: binaries, checksums, bilingual notes"]
 ```
 
-Pull requests build with a faster link profile. `master` and tags build the fully optimised release binary.
+Pull requests build with a faster link profile. `master` and tags build the fully optimised release binary. A separate workflow runs CodeQL code scanning on pull requests, `master` and weekly.
 
 Stack: Rust (axum · rusqlite · reqwest · ammonia · feed-rs) and a Svelte 5 SPA (Vite · TypeScript). Read [`CONTRIBUTING.md`](CONTRIBUTING.md) (workflow, tests, releases) and [`AGENTS.md`](AGENTS.md) before contributing; the test strategy is in [`docs/testing.md`](docs/testing.md). Report vulnerabilities privately as described in [`SECURITY.md`](SECURITY.md). Changes are listed in [`CHANGELOG.md`](CHANGELOG.md).
 
