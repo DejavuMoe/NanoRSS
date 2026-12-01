@@ -36,6 +36,7 @@
 | `std` 判定为非公网的 IPv4 / IPv6 地址一律拒绝；IPv4 与其 IPv4-mapped 形式判定一致 | `src/safehttp/addr.rs` | SSRF 不变量 |
 | `redact` 输出不含 userinfo 密码与敏感查询值 | `src/safehttp/tests.rs` | 密钥不进日志 |
 | 清洗后不残留 script、事件属性、`javascript:`、iframe / style / svg / form 等 | `src/feed/sanitize.rs` | 只渲染清洗后的 HTML |
+| 任意一个包含全部文件夹的顺序提交后，读回的顺序与提交的一致、位置为 0..n-1；缺少、未知或重复的 id 不改变任何位置 | `src/store/folders.rs` | 文件夹排序原为两次请求，中途失败会停在换了一半的状态 |
 
 其他已修复问题用示例测试覆盖：代理主机名不能作为抓取目标（`proxy_host_exemption_never_covers_targets`）、
 同主机排队不占全局名额（`a_busy_host_never_holds_global_permits`）。

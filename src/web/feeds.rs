@@ -154,6 +154,25 @@ pub async fn update_folder(
     folder.map(Json).ok_or_else(ApiError::not_found)
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FolderOrder {
+    ids: Vec<i64>,
+}
+
+/// Every folder in the order to list them in. All positions change in one transaction, or none does.
+pub async fn order_folders(
+    State(state): State<AppState>,
+    ApiJson(body): ApiJson<FolderOrder>,
+) -> Result<Json<Vec<Folder>>, ApiError> {
+    let listed = state
+        .inner
+        .store
+        .write(move |tx| Ok(if folders::reorder(tx, &body.ids)? { Some(folders::list(tx)?) } else { None }))
+        .await?;
+    listed.map(Json).ok_or_else(|| ApiError::invalid("invalid_order", "ids must name every folder exactly once"))
+}
+
 pub async fn delete_folder(State(state): State<AppState>, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
     let deleted = state.inner.store.write(move |tx| folders::delete(tx, id)).await?;
     if deleted { Ok(StatusCode::NO_CONTENT) } else { Err(ApiError::not_found()) }

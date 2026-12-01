@@ -20,7 +20,7 @@ use axum::extract::{DefaultBodyLimit, FromRequest, FromRequestParts, Query, Requ
 use axum::http::request::Parts;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, post};
+use axum::routing::{get, patch, post, put};
 use axum::{Json, Router, middleware};
 use serde::de::DeserializeOwned;
 use std::borrow::Cow;
@@ -131,6 +131,7 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/password", post(auth::change_password))
         .route("/counters", get(reading::counters))
         .route("/folders", get(feeds::list_folders).post(feeds::create_folder))
+        .route("/folders/order", put(feeds::order_folders))
         .route("/folders/{id}", patch(feeds::update_folder).delete(feeds::delete_folder))
         .route("/feeds", get(feeds::list_feeds).post(feeds::create_feed))
         .route("/feeds/discover", post(feeds::discover))

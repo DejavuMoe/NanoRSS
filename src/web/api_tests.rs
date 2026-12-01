@@ -158,6 +158,10 @@ impl Api {
         self.send(Method::PATCH, path, Some(body)).await
     }
 
+    async fn put(&self, path: &str, body: Value) -> Reply {
+        self.send(Method::PUT, path, Some(body)).await
+    }
+
     async fn delete(&self, path: &str) -> Reply {
         self.send(Method::DELETE, path, None).await
     }
@@ -244,6 +248,39 @@ async fn folders_and_feeds() {
     assert_eq!(api.delete(&format!("/feeds/{id}")).await.status, StatusCode::NO_CONTENT);
     assert_eq!(api.get(&format!("/feeds/{id}")).await.status, StatusCode::NOT_FOUND);
     assert_eq!(api.delete(&format!("/feeds/{id}")).await.status, StatusCode::NOT_FOUND);
+}
+
+/// Moving a folder used to be two requests, one position each; a failure between them left the list half moved.
+#[tokio::test]
+async fn folders_are_reordered_all_at_once() {
+    let api = Api::new().await;
+    let mut ids = Vec::new();
+    for name in ["A", "B", "C"] {
+        ids.push(api.post("/folders", json!({"name": name})).await.body["id"].as_i64().unwrap());
+    }
+    let names = |r: &Reply| -> Vec<String> {
+        r.body.as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap().to_owned()).collect()
+    };
+
+    let r = api.put("/folders/order", json!({"ids": [ids[2], ids[0], ids[1]]})).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(names(&r), ["C", "A", "B"]);
+    let listed = api.get("/folders").await;
+    assert_eq!(names(&listed), ["C", "A", "B"]);
+    let positions: Vec<i64> = listed.body.as_array().unwrap().iter().map(|f| f["position"].as_i64().unwrap()).collect();
+    assert_eq!(positions, [0, 1, 2]);
+
+    // One left out, one unknown, one twice, none at all: refused, and the order stays.
+    for bad in [json!([ids[0], ids[1]]), json!([ids[0], ids[1], 999]), json!([ids[0], ids[0], ids[1]]), json!([])] {
+        let r = api.put("/folders/order", json!({"ids": bad.clone()})).await;
+        assert_eq!((r.status, r.code()), (StatusCode::UNPROCESSABLE_ENTITY, "invalid_order"), "{bad}");
+    }
+    assert_eq!(names(&api.get("/folders").await), ["C", "A", "B"]);
+
+    // "order" is not taken for a folder id: one folder is still renamed and deleted by its own address.
+    assert_eq!(api.patch(&format!("/folders/{}", ids[0]), json!({"name": "A2"})).await.body["name"], "A2");
+    assert_eq!(api.delete(&format!("/folders/{}", ids[1])).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(names(&api.get("/folders").await), ["C", "A2"]);
 }
 
 #[tokio::test]

@@ -543,6 +543,7 @@ Cache-Control: no-store                        (/api/v1/*)
 | GET | `/folders` | |
 | POST | `/folders` | `{ name }` |
 | PATCH | `/folders/{id}` | `{ name?, position? }` |
+| PUT | `/folders/order` | `{ ids }`：全部文件夹的完整顺序，单事务写成位置 0..n-1，返回新列表；缺少、未知或重复的 id 返回 422 `invalid_order`，不改任何位置 |
 | DELETE | `/folders/{id}` | 其下 feed 变为未分类 |
 | GET | `/feeds` | 列表（含状态、错误、下次抓取时间；GitHub 子源附 `github: {owner,name,kind,branch,private}`） |
 | POST | `/feeds/discover` | `{ url, proxy_mode?, proxy_id? }` → `{ candidates: [{url,title}] }`；本身是 feed 则返回自身，HTML 页面则解析 `<link rel=alternate>` |
