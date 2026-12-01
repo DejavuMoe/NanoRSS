@@ -79,7 +79,44 @@ docker compose logs nanorss                  # 首次启动会打印一次性 se
       NANORSS_TRUSTED_PROXIES: "172.16.0.0/12"
 ```
 
-来自宿主机的请求会经 Docker 网桥的网关到达容器，这个网关默认位于 `172.16.0.0/12` 内。这样设置后，登录限速和公开页限流才能拿到真实客户端 IP。
+来自宿主机的请求会经容器所在 Docker 网络的网关到达容器，这个网关默认位于 `172.16.0.0/12` 内。这样设置后，登录限速和公开页限流才能拿到真实客户端 IP。
+
+`172.16.0.0/12` 只是省事的默认值，范围偏宽：这个网段内任何能连到 8080 端口的对端都能自行设置 `X-Forwarded-For`；而 Docker 把网络分配到别处时（172 网段用完后的 `192.168.*`，或自定义的 `default-address-pools`）又会漏掉。若只想信任网关本身，任选一种做法：
+
+**方法 A：查出当前网关**（不改 compose）
+
+1. 启动：`docker compose up -d`。
+2. 打印 NanoRSS 看到的网关，例如 `172.18.0.1`：
+   ```bash
+   docker inspect "$(docker compose ps -q nanorss)" \
+     -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}'
+   ```
+3. 设置 `NANORSS_TRUSTED_PROXIES: "172.18.0.1"`，再执行一次 `docker compose up -d`。
+
+网络存在期间地址不变；执行过 `docker compose down` 后 Docker 可能分配新的子网，需要重做第 2、3 步。
+
+**方法 B：固定子网**（`down`/`up` 后依然不变）
+
+1. 选一个空闲的 `/24`，不要与局域网、VPN 或其他 Docker 网络重叠（`docker network inspect $(docker network ls -q) -f '{{.Name}} {{range .IPAM.Config}}{{.Subnet}}{{end}}'` 可列出已占用的子网）。
+2. 在 `compose.yaml` 中加入：
+   ```yaml
+   services:
+     nanorss:
+       environment:
+         NANORSS_TRUSTED_PROXIES: "172.30.10.1"
+       networks: [nanorss]
+
+   networks:
+     nanorss:
+       ipam:
+         config:
+           - subnet: 172.30.10.0/24
+             gateway: 172.30.10.1
+   ```
+   如果启用了 `warpsocks`，也把它放进同一网络（`networks: [nanorss]`）。
+3. 重建：`docker compose down && docker compose up -d`。
+
+无论哪种做法，端口都只发布在 `127.0.0.1`，确保没人能绕过反向代理直连。
 
 **Caddy**（自动申请证书）：
 
