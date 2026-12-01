@@ -1,6 +1,6 @@
-// What the subscriptions page lists.
+// What the subscriptions page lists, picks and sends.
 
-import type { Feed } from '../api/types';
+import type { Feed, ProxyMode } from '../api/types';
 
 type Row = Pick<Feed, 'id' | 'title' | 'url' | 'folder_id' | 'enabled' | 'error_count'>;
 
@@ -33,4 +33,114 @@ export function shown<F extends Row>(feeds: readonly F[], by: Shown): F[] {
       (by.folder === 'all' || groupKey(f) === by.folder) &&
       (!q || f.title.toLowerCase().includes(q) || f.url.toLowerCase().includes(q)),
   );
+}
+
+/** The page's groups: one per folder, in the folders' order, then the feeds without one. */
+export function grouped<F extends Pick<Feed, 'folder_id'>>(
+  folders: readonly { id: number; name: string }[],
+  feeds: readonly F[],
+  none: string,
+): { key: string; name: string; feeds: F[] }[] {
+  return [...folders.map((fo) => ({ key: String(fo.id), name: fo.name })), { key: 'none', name: none }].map((g) => ({
+    ...g,
+    feeds: feeds.filter((f) => groupKey(f) === g.key),
+  }));
+}
+
+/**
+ * The picked feeds the page no longer shows. They stop being picked: a bulk action never reaches a row the user
+ * cannot see.
+ */
+export const hidden = (picked: Readonly<Record<number, boolean>>, list: readonly { id: number }[]): number[] => {
+  const on = new Set(list.map((f) => f.id));
+  return Object.keys(picked)
+    .map(Number)
+    .filter((id) => !on.has(id));
+};
+
+/* ---------- a network choice, a folder choice ---------- */
+
+/** The value of a network dropdown: inherit, direct, or 'p' + the proxy's id. */
+export const networkValue = (mode: ProxyMode, id: number | null): string => (mode === 'proxy' ? `p${id}` : mode);
+
+export function network(v: string): { proxy_mode: ProxyMode; proxy_id: number | null } {
+  return v.startsWith('p') ? { proxy_mode: 'proxy', proxy_id: Number(v.slice(1)) } : { proxy_mode: v as ProxyMode, proxy_id: null };
+}
+
+/** The value of a folder dropdown: '' is no folder. */
+export const folderId = (v: string): number | null => (v ? Number(v) : null);
+
+/* ---------- the editor's form ---------- */
+
+export interface FeedForm {
+  url: string;
+  /** '' uses the feed's own title */
+  title: string;
+  folder: string;
+  net: string;
+  /** minutes; 0 or null follows how often the feed updates */
+  interval: number | null;
+  enabled: boolean;
+  fulltext: boolean;
+  /** '' follows the global User-Agent */
+  ua: string;
+}
+
+export function feedForm(f: Feed): FeedForm {
+  return {
+    url: f.url,
+    title: f.user_title ?? '',
+    folder: f.folder_id == null ? '' : String(f.folder_id),
+    net: networkValue(f.proxy_mode, f.proxy_id),
+    interval: f.interval_override ? f.interval_override / 60 : 0,
+    enabled: f.enabled,
+    fulltext: f.fulltext,
+    ua: f.user_agent ?? '',
+  };
+}
+
+/** The form as it is sent: the address and the User-Agent without the spaces around them. */
+export const trimmed = (form: FeedForm): FeedForm => ({ ...form, url: form.url.trim(), ua: form.ua.trim() });
+
+/** The address was changed. A GitHub feed's address is the repository's and never is. */
+export const moved = (sent: FeedForm, was: Feed): boolean => !was.github && sent.url !== was.url;
+
+/** The body of `PATCH /feeds/{id}` for a trimmed form. The address is only named when it changed. */
+export function feedPatch(sent: FeedForm, was: Feed): Record<string, unknown> {
+  const minutes = Number(sent.interval) || 0;
+  return {
+    title: sent.title.trim() || null,
+    folder_id: folderId(sent.folder),
+    ...network(sent.net),
+    enabled: sent.enabled,
+    interval: minutes ? minutes * 60 : null,
+    fulltext: sent.fulltext,
+    user_agent: sent.ua || null,
+    ...(moved(sent, was) ? { url: sent.url } : {}),
+  };
+}
+
+/** A save the server answers by fetching the feed at once: a new address, route or User-Agent, or a resumed feed. */
+export const refetches = (sent: FeedForm, was: Feed): boolean =>
+  moved(sent, was) || (sent.enabled && !was.enabled) || sent.net !== networkValue(was.proxy_mode, was.proxy_id) || sent.ua !== (was.user_agent ?? '');
+
+/** What a test fetch tries: the form's address (a GitHub feed keeps its own), network and User-Agent. Nothing is saved. */
+export const testBody = (form: FeedForm, f: Feed): Record<string, unknown> => ({
+  ...(f.github ? {} : { url: form.url.trim() }),
+  ...network(form.net),
+  user_agent: form.ua.trim() || null,
+});
+
+/**
+ * "Subscribe again" after unsubscribing: the subscription with its address, folder (if it still exists), route and
+ * title, then the settings `POST /feeds` does not take (`then` is null when the feed had none of them).
+ */
+export function resubscription(f: Feed, folderExists: boolean): { create: Record<string, unknown>; then: Record<string, unknown> | null } {
+  return {
+    create: { url: f.url, folder_id: folderExists ? f.folder_id : null, proxy_mode: f.proxy_mode, proxy_id: f.proxy_id, title: f.user_title },
+    then:
+      f.interval_override || f.fulltext || f.user_agent || !f.enabled
+        ? { interval: f.interval_override, fulltext: f.fulltext, user_agent: f.user_agent, enabled: f.enabled }
+        : null,
+  };
 }
