@@ -3,6 +3,7 @@
 // (the :user-invalid moment), and clears as soon as the field becomes valid.
 
 import { tr } from './i18n.svelte';
+import { createPressGate } from './model/press.ts';
 import { announce } from './ui.svelte';
 
 type Control = HTMLInputElement | HTMLTextAreaElement;
@@ -26,6 +27,14 @@ function message(el: Control): string | null {
   if (v.customError) return el.validationMessage;
   return tr('内容无效');
 }
+
+// A field left by a press (on Save, on Sign in) is checked after that press, not in the middle of it: an error
+// appearing between mouse-down and mouse-up moves the button from under the pointer (model/press.ts).
+const press = createPressGate((work) => setTimeout(work));
+document.addEventListener('pointerdown', press.down, true);
+for (const end of ['pointerup', 'pointercancel']) document.addEventListener(end, press.up, true);
+// a press that ends outside the window never reports its end here
+addEventListener('blur', press.up);
 
 const controls = (root: HTMLElement): Control[] =>
   Array.from(root.querySelectorAll<Control>('input[id], textarea[id]')).filter((el) => el.willValidate);
@@ -52,7 +61,9 @@ export class Validator {
     };
     const out = (ev: FocusEvent): void => {
       const el = ev.target as Control;
-      if (el.id && el.willValidate && this.touched.has(el.id)) this.one(el, true);
+      if (!el.id || !el.willValidate || !this.touched.has(el.id)) return;
+      // (a field of a form that the press has closed is gone by then, and is not checked)
+      press.run(() => el.isConnected && this.one(el, true));
     };
     root.addEventListener('input', input);
     root.addEventListener('focusout', out);

@@ -16,6 +16,7 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 - "Discard changes" on the General page divided the default fetch interval by 60 (60 minutes became 1) and left the page marked as unsaved.
 - Reloading the page on an open article that the list does not hold (a read article in "Unread") showed "Pick an article to start reading" until the article arrived.
 - A full-text failure caused by the network ended its message with two full stops.
+- Pressing a form's button right after leaving a field with a mistake in it (Save after emptying the address of a feed, Sign in with the user name missing) did nothing the first time: the error appeared under the field on mouse-down and moved the button from under the pointer. The field is now checked after the press.
 - Refreshing a feed and moving to another feed or folder before the refresh finished put the first feed's articles under the second one's title. "Mark all as read" then marked the wrong feed, with the other one's count on the button.
 - An article never appeared when the highlight was moved with `n` / `p` while it was still loading.
 - Fetching an article's full text and opening the next article left that article's "Full text" button busy until the first fetch finished.
@@ -57,6 +58,7 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 - 「通用」页的「放弃修改」会把默认抓取间隔再除以 60（60 分钟变成 1），页面还一直显示「有未保存的修改」。
 - 打开着一篇列表里没有的文章时刷新页面（例如「未读」里的一篇已读文章），文章到达前显示的是「选择一篇文章开始阅读」。
 - 因网络原因抓取全文失败时，说明文字末尾有两个句号。
+- 刚离开一个填错的字段就去点表单的按钮（清空订阅地址后点「保存」、没填用户名就点「登录」），第一次点击没有反应：错误提示在鼠标按下时出现在字段下方，把按钮从指针下面挤走了。现在等这次点击结束后再校验这个字段。
 - 在某个订阅里点刷新后、刷新完成前切到另一个订阅或文件夹，前一个订阅的文章会显示在后一个的标题下面；这时「全部标为已读」会标错订阅，按钮上的数字却是另一个订阅的。
 - 文章还在加载时用 `n` / `p` 移动高亮，这篇文章就再也加载不出来。
 - 抓取全文后立刻打开下一篇，下一篇的「全文」按钮会一直转圈，直到上一篇抓完。
