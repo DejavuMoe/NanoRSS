@@ -46,6 +46,15 @@ description = "Run the frontend state-model tests"
 depends = ["web-install"]
 run = "pnpm -C web test"
 
+[tasks.e2e]
+description = "Browser tests against the debug binary (Linux; see e2e/README.md). Usage: mise run e2e -- --project=chromium"
+depends = ["web-build"]
+run = [
+  "cargo build --locked",
+  "pnpm -C e2e install --frozen-lockfile",
+  "pnpm -C e2e exec playwright test",
+]
+
 [tasks.lint]
 description = "rustfmt, clippy and svelte-check"
 depends = ["web-install"]
