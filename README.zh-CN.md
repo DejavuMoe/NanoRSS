@@ -11,9 +11,9 @@
 ![NanoRSS 阅读界面：订阅、文章列表和正文](docs/screenshots/zh-CN/reader.png)
 
 <p align="center">
-  <img src="docs/screenshots/zh-CN/reader-dark.png" width="43%" alt="深色主题">
-  <img src="docs/screenshots/zh-CN/phone.png" width="13.4%" alt="手机布局">
-  <img src="docs/screenshots/zh-CN/public.png" width="43%" alt="公开页面">
+  <img src="docs/screenshots/zh-CN/reader-dark.png" width="42%" alt="深色主题">
+  <img src="docs/screenshots/zh-CN/phone.png" width="13.1%" alt="手机布局">
+  <img src="docs/screenshots/zh-CN/public.png" width="42%" alt="公开页面">
 </p>
 
 深色主题、手机布局和公开页面。

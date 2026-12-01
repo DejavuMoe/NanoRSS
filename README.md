@@ -11,9 +11,9 @@ A tiny, secure and fast self-hosted RSS reader for one person. One static Rust b
 ![NanoRSS reader: feeds, article list and an open article](docs/screenshots/en/reader.png)
 
 <p align="center">
-  <img src="docs/screenshots/en/reader-dark.png" width="43%" alt="Dark theme">
-  <img src="docs/screenshots/en/phone.png" width="13.4%" alt="Phone layout">
-  <img src="docs/screenshots/en/public.png" width="43%" alt="Public page">
+  <img src="docs/screenshots/en/reader-dark.png" width="42%" alt="Dark theme">
+  <img src="docs/screenshots/en/phone.png" width="13.1%" alt="Phone layout">
+  <img src="docs/screenshots/en/public.png" width="42%" alt="Public page">
 </p>
 
 Dark theme, the phone layout, and a public page.
