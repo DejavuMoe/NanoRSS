@@ -5,6 +5,7 @@
   import { phase, type SharedIs } from './lib/model/boot.ts';
   import { router } from './lib/router.svelte';
   import { data } from './lib/stores/data.svelte';
+  import { drafts } from './lib/stores/drafts.svelte';
   import { session } from './lib/stores/session.svelte';
   import { shell } from './lib/stores/shell.svelte';
   import { arm } from './lib/ui.svelte';
@@ -35,6 +36,7 @@
       if (!signedIn) {
         shell.close();
         arm.clear();
+        drafts.clear();
         return;
       }
       shared = 'loading';
@@ -46,6 +48,15 @@
         },
       );
     });
+  });
+
+  // Closing or reloading the page would lose settings that are not saved: the browser asks first. It listens
+  // only meanwhile (a page that always listens is kept out of the browser's back/forward cache).
+  $effect(() => {
+    if (!drafts.any()) return;
+    const ask = (ev: BeforeUnloadEvent): void => ev.preventDefault();
+    window.addEventListener('beforeunload', ask);
+    return () => window.removeEventListener('beforeunload', ask);
   });
 
   const inSettings = $derived(router.path === '/settings' || router.path.startsWith('/settings/'));

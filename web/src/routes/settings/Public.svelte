@@ -8,7 +8,9 @@
   import { errorText } from '../../lib/errors';
   import { tr } from '../../lib/i18n.svelte';
   import { createLoad } from '../../lib/model/load.ts';
+  import { NEW_PAGE, publicForm, revivedPage, samePage, type PublicForm } from '../../lib/model/public.ts';
   import { data } from '../../lib/stores/data.svelte';
+  import { drafts } from '../../lib/stores/drafts.svelte';
   import { Task } from '../../lib/task.svelte';
   import { announce, toast } from '../../lib/ui.svelte';
   import { Validator } from '../../lib/validate.svelte';
@@ -26,73 +28,38 @@
   import Srow from '../../ui/Srow.svelte';
   import SwitchRow from '../../ui/SwitchRow.svelte';
 
-  type Form = Pick<
-    Collection,
-    | 'enabled'
-    | 'slug'
-    | 'title'
-    | 'description'
-    | 'show_content'
-    | 'max_items'
-    | 'hide_source_urls'
-    | 'noindex'
-    | 'publish_opml'
-    | 'publish_feeds'
-    | 'feed_ids'
-    | 'folder_ids'
-  >;
-  const pick = (c: Form): Form => ({
-    enabled: c.enabled,
-    slug: c.slug,
-    title: c.title,
-    description: c.description ?? '',
-    show_content: c.show_content,
-    max_items: c.max_items,
-    hide_source_urls: c.hide_source_urls,
-    noindex: c.noindex,
-    publish_opml: c.publish_opml,
-    publish_feeds: c.publish_feeds,
-    feed_ids: [...c.feed_ids],
-    folder_ids: [...c.folder_ids],
-  });
-  const NEW: Form = {
-    enabled: false,
-    slug: '',
-    title: '',
-    description: '',
-    show_content: 'summary',
-    max_items: 50,
-    hide_source_urls: true,
-    noindex: true,
-    publish_opml: false,
-    publish_feeds: true,
-    feed_ids: [],
-    folder_ids: [],
-  };
-
   const v = new Validator();
   let root = $state<HTMLElement>();
   let saveText = $state<HTMLElement>();
   let col = $state<Collection | null>(null);
-  let base = $state<Form>(pick(NEW));
-  let c = $state<Form>(pick(NEW));
+  let base = $state<PublicForm>(publicForm(NEW_PAGE));
+  let c = $state<PublicForm>(publicForm(NEW_PAGE));
   // Until the page's settings have arrived there is no form: an editable form of defaults would look like
   // "nothing is published" and would be overwritten when the answer comes.
   const read = $state(createLoad(() => api<Collection[]>('GET', '/collections')));
   const saving = new Task();
   let copied = $state<string | null>(null);
-  // which feeds are ticked matters, not the order they were ticked in
-  const same = (f: Form): string => JSON.stringify({ ...f, feed_ids: [...f.feed_ids].sort(), folder_ids: [...f.folder_ids].sort() });
-  const dirty = $derived(same(c) !== same(base));
+  const dirty = $derived(!samePage(c, base));
+  // The form is on screen. Only from then on does the section say whether it has unsaved changes: until its
+  // settings arrive it has nothing to compare, and changes that wait from an earlier visit must not be dropped.
+  let shown = $state(false);
+  $effect(() => {
+    if (shown) drafts.keep('public', dirty ? c : null);
+  });
 
   function use(x: Collection | null): void {
     col = x;
-    base = pick(x ?? NEW);
-    c = pick(base);
+    base = publicForm(x ?? NEW_PAGE);
+    c = publicForm(base);
   }
   async function load(): Promise<void> {
     await read.load();
-    if (read.state.is === 'ready') use(read.state.value[0] ?? null);
+    if (read.state.is !== 'ready') return;
+    use(read.state.value[0] ?? null);
+    // changes that were left unsaved are on screen again
+    const kept = drafts.kept.public;
+    if (kept) c = revivedPage(kept, data.feeds, data.folders);
+    shown = true;
   }
   onMount(load);
 
@@ -129,7 +96,7 @@
     });
   }
   function discard(): void {
-    c = pick(base);
+    c = publicForm(base);
     v.reset();
     saveText?.focus();
   }

@@ -1,0 +1,68 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { Collection } from '../api/types';
+import { NEW_PAGE, publicForm, revivedPage, samePage } from './public.ts';
+
+const stored: Collection = {
+  id: 1,
+  slug: 'reading',
+  title: 'Reading list',
+  description: null,
+  enabled: true,
+  show_content: 'summary',
+  hide_source_urls: true,
+  noindex: true,
+  publish_opml: false,
+  publish_feeds: true,
+  max_items: 50,
+  feed_ids: [4, 7],
+  folder_ids: [2],
+  created_at: 1_796_000_000,
+  updated_at: 1_796_000_000,
+};
+
+test('the form holds what can be edited, with an empty description as an empty box', () => {
+  const f = publicForm(stored);
+  assert.equal(f.description, '');
+  assert.equal('id' in f, false);
+  assert.equal('updated_at' in f, false);
+  assert.equal(samePage(f, publicForm(stored)), true);
+});
+
+test('editing the form leaves what it was made from alone', () => {
+  // the lists are copied: a form sharing them would change the saved state with every tick, and the page
+  // would never be unsaved
+  const base = publicForm(stored);
+  const f = publicForm(base);
+  f.feed_ids.push(9);
+  f.folder_ids.length = 0;
+  assert.deepEqual(base.feed_ids, [4, 7]);
+  assert.deepEqual(base.folder_ids, [2]);
+  assert.deepEqual(stored.feed_ids, [4, 7]);
+  assert.equal(samePage(f, base), false);
+  assert.deepEqual(publicForm(NEW_PAGE), NEW_PAGE);
+  assert.notEqual(publicForm(NEW_PAGE).feed_ids, NEW_PAGE.feed_ids);
+});
+
+test('unticking a feed and ticking it again is not a change', () => {
+  const base = publicForm(stored);
+  const f = publicForm(base);
+  f.feed_ids = [7, 4];
+  assert.equal(samePage(f, base), true);
+  // comparing does not reorder what is on screen
+  assert.deepEqual(f.feed_ids, [7, 4]);
+  f.feed_ids = [7];
+  assert.equal(samePage(f, base), false);
+  assert.equal(samePage({ ...base, title: 'Other' }, base), false);
+});
+
+test('a form that waited comes back without the feeds and folders deleted meanwhile', () => {
+  const kept = { ...publicForm(stored), title: 'Edited', feed_ids: [4, 7, 9], folder_ids: [2, 5] };
+  const back = revivedPage(kept, [{ id: 4 }, { id: 9 }], [{ id: 5 }]);
+  assert.deepEqual(back.feed_ids, [4, 9]);
+  assert.deepEqual(back.folder_ids, [5]);
+  // everything else is as it was typed
+  assert.equal(back.title, 'Edited');
+  // nothing was deleted: the same choices
+  assert.equal(samePage(revivedPage(kept, [{ id: 4 }, { id: 7 }, { id: 9 }], [{ id: 2 }, { id: 5 }]), kept), true);
+});
