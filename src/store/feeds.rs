@@ -34,7 +34,7 @@ impl ProxyMode {
         }
     }
 
-    fn parse(s: &str) -> Self {
+    pub(crate) fn parse(s: &str) -> Self {
         match s {
             "direct" => Self::Direct,
             "proxy" => Self::Proxy,
@@ -85,6 +85,8 @@ pub struct FeedInfo {
     pub created_at: i64,
     /// Repository and sub-source for `kind = "github"`.
     pub github: Option<GithubRef>,
+    /// When the stored site icon was fetched (its version, for the icon URL); `None`: no icon.
+    pub icon: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -101,7 +103,8 @@ const INFO_SELECT: &str = "SELECT id, kind, url, site_url, COALESCE(user_title, 
         last_success_at, error_count, last_error, paused_reason, redirect_to, created_at,
         (SELECT json_object('owner', r.owner, 'name', r.name, 'kind', s.kind, 'branch', s.branch,
                             'private', json(CASE r.is_private WHEN 0 THEN 'false' ELSE 'true' END))
-         FROM github_sources s JOIN github_repos r ON r.id = s.repo_id WHERE s.feed_id = feeds.id)
+         FROM github_sources s JOIN github_repos r ON r.id = s.repo_id WHERE s.feed_id = feeds.id),
+        (SELECT i.checked_at FROM feed_icons i WHERE i.feed_id = feeds.id AND i.data IS NOT NULL)
      FROM feeds";
 
 fn info(r: &rusqlite::Row<'_>) -> rusqlite::Result<FeedInfo> {
@@ -128,6 +131,7 @@ fn info(r: &rusqlite::Row<'_>) -> rusqlite::Result<FeedInfo> {
         redirect_to: r.get(19)?,
         created_at: r.get(20)?,
         github: r.get::<_, Option<String>>(21)?.and_then(|j| serde_json::from_str(&j).ok()),
+        icon: r.get(22)?,
     })
 }
 
@@ -172,6 +176,8 @@ pub fn update(conn: &Connection, id: i64, changes: &Changes, now: i64) -> anyhow
              WHERE id = ?1 AND url <> ?2",
             params![id, url, now],
         )?;
+        // The icon belonged to the old site.
+        super::icons::forget(conn, id)?;
     }
     if let Some(title) = &changes.user_title {
         conn.execute("UPDATE feeds SET user_title = ?2 WHERE id = ?1", params![id, title])?;

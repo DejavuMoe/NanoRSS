@@ -170,6 +170,11 @@ impl Api {
         r.body["id"].as_i64().unwrap()
     }
 
+    /// The single integer a query returns.
+    async fn sql_count(&self, sql: &'static str) -> i64 {
+        self.state.inner.store.read(move |c| Ok(c.query_row(sql, [], |r| r.get(0))?)).await.unwrap()
+    }
+
     async fn sql(&self, sql: &'static str) {
         self.state.inner.store.write(move |tx| Ok(tx.execute_batch(sql)?)).await.unwrap();
     }
@@ -306,6 +311,56 @@ async fn bulk_changes_are_all_or_nothing() {
     assert_eq!((r.status, r.body["deleted"].as_i64()), (StatusCode::OK, Some(2)), "{:?}", r.body);
     let left = api.get("/feeds").await;
     assert_eq!(left.body.as_array().unwrap().iter().map(|f| f["id"].as_i64().unwrap()).collect::<Vec<_>>(), [c]);
+}
+
+#[tokio::test]
+async fn site_icons_are_fetched_stored_and_served() {
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR-not-a-real-image";
+    let api = Api::new().await;
+    // The feed's own <link> points away from the test server, so the icon comes from the feed's origin.
+    let id = api.subscribe("/blog/feed.xml", &["a"]).await;
+    assert!(api.get(&format!("/feeds/{id}")).await.body["icon"].is_null());
+    assert_eq!(api.get(&format!("/feeds/{id}/icon")).await.status, StatusCode::NOT_FOUND);
+    api.sql("UPDATE feeds SET site_url = NULL").await;
+    let fetcher = api.state.inner.fetcher.clone();
+
+    // Nothing usable: an SVG and an HTML error page are not icons. The miss is remembered.
+    api.serve("/", html(r#"<link rel="icon" href="/icon.png"><link rel="icon" href="/logo.svg">"#));
+    api.serve("/icon.png", html("<html>not found</html>"));
+    api.serve(
+        "/favicon.ico",
+        resp("200 OK", "Content-Type: image/svg+xml\r\n", b"<svg xmlns='http://www.w3.org/2000/svg'/>"),
+    );
+    assert!(!fetcher.refresh_icon(id).await.unwrap());
+    api.serve("/icon.png", resp("200 OK", "Content-Type: image/png\r\n", PNG));
+    assert!(!fetcher.refresh_icon(id).await.unwrap(), "asked moments ago");
+
+    api.sql("UPDATE feed_icons SET checked_at = 0").await;
+    assert!(fetcher.refresh_icon(id).await.unwrap());
+    let feed = api.get(&format!("/feeds/{id}")).await;
+    assert!(feed.body["icon"].is_i64(), "{:?}", feed.body);
+    let icon = api.get(&format!("/feeds/{id}/icon")).await;
+    assert_eq!(icon.status, StatusCode::OK);
+    assert_eq!(icon.headers[header::CONTENT_TYPE], "image/png");
+    assert_eq!(icon.headers[header::CACHE_CONTROL], "private, max-age=31536000, immutable");
+    assert_eq!(icon.headers["x-content-type-options"], "nosniff");
+    assert_eq!(icon.raw, PNG);
+    // Other API responses are still never cached.
+    assert_eq!(feed.headers[header::CACHE_CONTROL], "no-store");
+
+    // A later miss keeps the icon; switching the setting off stops the lookups; a new address forgets it.
+    api.serve("/icon.png", html("gone"));
+    api.sql("UPDATE feed_icons SET checked_at = 0").await;
+    assert!(!fetcher.refresh_icon(id).await.unwrap());
+    assert_eq!(api.get(&format!("/feeds/{id}/icon")).await.raw, PNG);
+    let r = api.patch("/settings", json!({"fetch_favicons": false})).await;
+    assert_eq!(r.body["fetch_favicons"], false, "{:?}", r.body);
+    api.sql("UPDATE feed_icons SET checked_at = 0").await;
+    assert!(!fetcher.refresh_icon(id).await.unwrap());
+    assert_eq!(api.sql_count("SELECT checked_at FROM feed_icons").await, 0);
+    api.serve("/moved.xml", rss("Moved", &["a"]));
+    api.patch(&format!("/feeds/{id}"), json!({"url": api.url("/moved.xml")})).await;
+    assert_eq!(api.get(&format!("/feeds/{id}/icon")).await.status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

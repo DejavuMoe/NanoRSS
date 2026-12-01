@@ -16,6 +16,7 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 - "Uncategorized" on the public page settings has a select-all checkbox.
 - OPML files can be dropped onto the import area.
 - Settings → General links the version to its GitHub release and credits the project.
+- Subscriptions show their site's icon. The server fetches it over the same route as the feed (its proxy included) and serves it itself, so the browser never contacts the source site. Switch it off under Settings → General → Fetching.
 
 **Changed**
 - Every confirmation now happens in place: Cancel and Confirm appear where the button was, nothing else in the row moves, and a double click cannot confirm. The confirmation popover is gone.
@@ -40,6 +41,7 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 - 公开页面设置里的「未分类」有了全选框。
 - OPML 文件可以直接拖到导入区域。
 - 「设置 → 通用」的版本号链接到对应的 GitHub Release，并增加了项目署名。
+- 订阅显示来源网站的图标。图标由服务器按该订阅的网络设置（含代理）获取并自己提供，浏览器不会访问来源网站。可在「设置 → 通用 → 抓取」中关闭。
 
 **变更**
 - 所有确认都改为原地确认：「取消」和「确认」出现在原按钮的位置，同一行其他内容不动，双击不会误确认。确认浮层已移除。

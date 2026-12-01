@@ -1,6 +1,7 @@
 //! Feed fetching: scheduler loop, single-fetch pipeline, daily maintenance
 //! (docs/design.md §5.1–§5.3).
 
+mod icon;
 pub mod schedule;
 #[cfg(test)]
 mod tests;
@@ -16,6 +17,7 @@ use reqwest::header::{ACCEPT, ETAG, HeaderName, HeaderValue, IF_MODIFIED_SINCE, 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use url::Url;
 
@@ -42,6 +44,9 @@ pub struct Fetcher {
     global: Arc<Semaphore>,
     per_host: usize,
     hosts: Mutex<HashMap<String, Arc<Semaphore>>>,
+    /// Feeds whose site icon may be due; drained by one background task (see `icon`).
+    icon_tx: UnboundedSender<i64>,
+    icon_rx: Mutex<Option<UnboundedReceiver<i64>>>,
 }
 
 /// What happened to one feed (for logs, tests and the refresh API).
@@ -100,7 +105,10 @@ impl Fetcher {
         concurrency: usize,
         per_host: usize,
     ) -> Arc<Self> {
+        let (icon_tx, icon_rx) = unbounded_channel();
         Arc::new(Self {
+            icon_tx,
+            icon_rx: Mutex::new(Some(icon_rx)),
             store,
             http,
             keyring,
@@ -112,8 +120,19 @@ impl Fetcher {
         })
     }
 
-    /// Start the scheduler and the daily maintenance task.
+    /// Start the scheduler, the daily maintenance task and the icon worker.
     pub fn spawn(self: &Arc<Self>) {
+        if let Some(mut due) = lock(&self.icon_rx).take() {
+            let this = self.clone();
+            // One at a time: icons are never worth competing with feeds for.
+            tokio::spawn(async move {
+                while let Some(id) = due.recv().await {
+                    if let Err(e) = this.refresh_icon(id).await {
+                        tracing::debug!(feed = id, error = %format!("{e:#}"), "icon lookup failed");
+                    }
+                }
+            });
+        }
         let this = self.clone();
         tokio::spawn(async move {
             loop {
@@ -268,6 +287,15 @@ impl Fetcher {
     /// Fetch one feed now and record the result. `Err` only for storage
     /// problems; network and parse failures are recorded on the feed.
     pub async fn fetch_one(&self, id: i64) -> anyhow::Result<Outcome> {
+        let outcome = self.fetch_feed(id).await?;
+        if matches!(outcome, Outcome::Updated(_) | Outcome::NotModified) {
+            // The site answers: see whether its icon is due. Off this path, and never an error of the feed.
+            let _ = self.icon_tx.send(id);
+        }
+        Ok(outcome)
+    }
+
+    async fn fetch_feed(&self, id: i64) -> anyhow::Result<Outcome> {
         let now = store::now();
         let Some(ctx) = self.store.read(move |c| load_context(c, id, now)).await? else {
             return Ok(Outcome::Skipped);

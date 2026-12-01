@@ -505,5 +505,7 @@
  "旧链接会立即失效": "The old links stop working at once",
  "不含以后新增的订阅": "Feeds added later are not included",
  "提供订阅源": "Publish feeds",
- "关闭后，RSS、Atom 和 JSON Feed 地址返回 404，页面上也不再列出它们": "When off, the RSS, Atom and JSON Feed URLs return 404 and the page no longer lists them"
+ "关闭后，RSS、Atom 和 JSON Feed 地址返回 404，页面上也不再列出它们": "When off, the RSS, Atom and JSON Feed URLs return 404 and the page no longer lists them",
+ "获取网站图标": "Fetch site icons",
+ "按每个订阅的网络设置（含代理）获取并保存在服务器上，浏览器不会访问来源网站": "Fetched with each feed’s network setting (proxy included) and stored on the server; your browser never contacts the source site"
 }

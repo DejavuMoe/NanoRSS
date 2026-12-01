@@ -21,7 +21,7 @@
   import Icon from '../../ui/Icon.svelte';
   import IconButton from '../../ui/IconButton.svelte';
   import Modal from '../../ui/Modal.svelte';
-  import Mono from '../../ui/Mono.svelte';
+  import FeedIcon from '../../ui/FeedIcon.svelte';
   import Notice from '../../ui/Notice.svelte';
   import NumInput from '../../ui/NumInput.svelte';
   import PageHead from '../../ui/PageHead.svelte';
@@ -337,7 +337,7 @@
   </div>
 </div>
 {#if groups.length || receipts.length}
-  <ul class="table table--select">
+  <ul class="table">
     {@render receiptRows('top')}
     {#each groups as g (g.key)}
       {@const open = !folded[g.key]}
@@ -370,7 +370,7 @@
               aria-label={tr('选择 {name}', { name: f.title })}
               onchange={(ev) => pickGroup([f], ev.currentTarget.checked)}
             />
-            <Mono title={f.title} />
+            <FeedIcon feed={f} />
             <div class="table__main">
               <div class="table__title">
                 <a class="table__name" href="/feed/{f.id}" dir="auto">{f.title}</a>
@@ -542,7 +542,7 @@
     <div class="dialog__body">
       <p class="dialog__lead">{tr('这些订阅的文章和阅读记录会一并删除，无法撤销。')}</p>
       <ul class="namelist" aria-label={tr('将要退订的订阅')}>
-        {#each picked as f (f.id)}<li><Mono title={f.title} /><span dir="auto">{f.title}</span></li>{/each}
+        {#each picked as f (f.id)}<li><FeedIcon feed={f} /><span dir="auto">{f.title}</span></li>{/each}
       </ul>
       {#if picked.length >= BULK_GATE}
         <Field

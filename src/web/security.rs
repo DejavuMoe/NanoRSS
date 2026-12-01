@@ -30,7 +30,8 @@ pub async fn headers(State(state): State<AppState>, req: Request, next: Next) ->
     if state.inner.config.is_https() {
         h.insert(header::STRICT_TRANSPORT_SECURITY, HeaderValue::from_static("max-age=31536000"));
     }
-    if path.starts_with("/api/") {
+    // API responses are never cached, except the few that say otherwise themselves (versioned site icons).
+    if path.starts_with("/api/") && !h.contains_key(header::CACHE_CONTROL) {
         h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
     res

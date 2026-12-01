@@ -129,6 +129,11 @@
     <Srow id="g-proxy" label={tr('默认代理')} hint={tr('订阅没有单独设置网络时使用')}>
       <Dropdown id="g-proxy" options={proxyOpts} bind:value={s.proxy} />
     </Srow>
+    <SwitchRow
+      label={tr('获取网站图标')}
+      hint={tr('按每个订阅的网络设置（含代理）获取并保存在服务器上，浏览器不会访问来源网站')}
+      bind:checked={s.fetch_favicons}
+    />
   </Group>
   <Group title={tr('数据保留')} note={tr('星标文章永不清理。')}>
     <Srow id="g-read" label={tr('已读文章')} error={v.errors['g-read']}>
