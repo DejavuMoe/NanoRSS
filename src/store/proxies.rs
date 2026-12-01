@@ -1,7 +1,7 @@
 //! Named outbound proxies. Passwords are sealed by the caller
 //! (`secret::Keyring`, AAD `proxies.password_enc:<id>`).
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, named_params, params};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
@@ -13,14 +13,20 @@ pub struct ProxyInfo {
     pub port: u16,
     pub username: Option<String>,
     pub has_password: bool,
-    /// Feeds pinned to this proxy (`proxy_mode = 'proxy'`).
+    /// Feeds fetched through this proxy: those pinned to it
+    /// (`proxy_mode = 'proxy'`) and, for the default proxy, those that
+    /// inherit the default (`proxy_mode = 'inherit'`).
     pub feeds_using: i64,
     pub is_default: bool,
     pub updated_at: i64,
 }
 
+/// `:default` is the default proxy id (or NULL).
 const SELECT: &str = "SELECT p.id, p.name, p.scheme, p.host, p.port, p.username, p.password_enc IS NOT NULL,
-        (SELECT COUNT(*) FROM feeds f WHERE f.proxy_id = p.id), p.updated_at
+        (SELECT COUNT(*) FROM feeds f
+          WHERE (f.proxy_mode = 'proxy' AND f.proxy_id = p.id)
+             OR (f.proxy_mode = 'inherit' AND p.id IS :default)),
+        p.updated_at
      FROM proxies p";
 
 fn row(r: &rusqlite::Row<'_>, default: Option<i64>) -> rusqlite::Result<ProxyInfo> {
@@ -41,12 +47,16 @@ fn row(r: &rusqlite::Row<'_>, default: Option<i64>) -> rusqlite::Result<ProxyInf
 
 pub fn list(conn: &Connection, default: Option<i64>) -> anyhow::Result<Vec<ProxyInfo>> {
     let mut st = conn.prepare_cached(&format!("{SELECT} ORDER BY p.name COLLATE NOCASE"))?;
-    let rows = st.query_map([], |r| row(r, default))?;
+    let rows = st.query_map(named_params! {":default": default}, |r| row(r, default))?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
 pub fn get(conn: &Connection, id: i64, default: Option<i64>) -> anyhow::Result<Option<ProxyInfo>> {
-    Ok(conn.query_row(&format!("{SELECT} WHERE p.id = ?1"), [id], |r| row(r, default)).optional()?)
+    Ok(conn
+        .query_row(&format!("{SELECT} WHERE p.id = :id"), named_params! {":id": id, ":default": default}, |r| {
+            row(r, default)
+        })
+        .optional()?)
 }
 
 pub fn exists(conn: &Connection, id: i64) -> anyhow::Result<bool> {
@@ -106,4 +116,44 @@ pub fn delete(conn: &Connection, id: i64, default: Option<i64>) -> anyhow::Resul
         return Ok(if exists(conn, id)? { Deleted::InUse } else { Deleted::NotFound });
     }
     Ok(if conn.execute("DELETE FROM proxies WHERE id = ?1", [id])? == 1 { Deleted::Yes } else { Deleted::NotFound })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Store;
+
+    fn feed(c: &Connection, url: &str, mode: &str, proxy: Option<i64>) {
+        c.execute(
+            "INSERT INTO feeds (kind, url, title, proxy_mode, proxy_id, next_fetch_at, created_at, updated_at)
+             VALUES ('feed', ?1, 't', ?2, ?3, 0, 0, 0)",
+            params![url, mode, proxy],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn default_proxy_counts_inheriting_feeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Store::open(dir.path()).unwrap().connect().unwrap();
+        let f = |name: &str| Fields {
+            name: name.into(),
+            scheme: "socks5h".into(),
+            host: "h".into(),
+            port: 1080,
+            username: None,
+        };
+        let (a, b) = (create(&c, &f("a"), 0).unwrap(), create(&c, &f("b"), 0).unwrap());
+        feed(&c, "https://e.com/1", "inherit", None);
+        feed(&c, "https://e.com/2", "inherit", None);
+        feed(&c, "https://e.com/3", "proxy", Some(a));
+        feed(&c, "https://e.com/4", "proxy", Some(b));
+        feed(&c, "https://e.com/5", "direct", None);
+
+        let using = |default| list(&c, default).unwrap().iter().map(|p| p.feeds_using).collect::<Vec<_>>();
+        assert_eq!(using(None), [1, 1]);
+        assert_eq!(using(Some(a)), [3, 1]);
+        assert_eq!(get(&c, b, Some(b)).unwrap().unwrap().feeds_using, 3);
+        assert_eq!(get(&c, b, Some(a)).unwrap().unwrap().feeds_using, 1);
+    }
 }
