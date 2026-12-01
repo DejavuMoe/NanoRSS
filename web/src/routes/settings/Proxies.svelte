@@ -4,6 +4,7 @@
   import type { Proxy, ProxyScheme, ProxyTest } from '../../lib/api/types';
   import { errorText } from '../../lib/errors';
   import { tr } from '../../lib/i18n.svelte';
+  import { proxyBody, proxyForm } from '../../lib/model/proxies.ts';
   import { data } from '../../lib/stores/data.svelte';
   import { Task } from '../../lib/task.svelte';
   import { announce, toast } from '../../lib/ui.svelte';
@@ -25,20 +26,15 @@
     ['http', 'http'],
     ['https', 'https'],
   ];
-  const blank = (): { name: string; scheme: ProxyScheme; host: string; port: number | null; username: string; password: string } => ({
-    name: '',
-    scheme: 'socks5h',
-    host: '',
-    port: 1080,
-    username: '',
-    password: '',
-  });
-
   const v = new Validator();
   let form = $state<HTMLFormElement>();
   // null: closed; 0: adding; id: editing that proxy
   let editing = $state<number | null>(null);
-  let f = $state(blank());
+  let f = $state(proxyForm(null));
+  // A stored password is never shown, so its box starts empty and an empty box means "keep it". Removing it is
+  // asked for with a button of its own: the box is then off, and nothing is sent before Save.
+  let clearing = $state(false);
+  const hasPassword = $derived(data.proxies.some((p) => p.id === editing && p.has_password));
   const saving = new Task();
   let tests = $state<Record<number, ProxyTest | 'running'>>({});
   let blocked = $state<number | null>(null);
@@ -54,15 +50,15 @@
     }
     v.reset();
     editing = p?.id ?? 0;
-    f = p ? { name: p.name, scheme: p.scheme, host: p.host, port: p.port, username: p.username ?? '', password: '' } : blank();
+    f = proxyForm(p);
+    clearing = false;
     await tick();
     document.getElementById('px-name')?.focus();
   }
   function save(ev: SubmitEvent): void {
     ev.preventDefault();
     if (!v.check(form)) return;
-    const body: Record<string, unknown> = { name: f.name.trim(), scheme: f.scheme, host: f.host.trim(), port: f.port, username: f.username.trim() || null };
-    if (f.password) body.password = f.password;
+    const body = proxyBody(f, clearing);
     void saving.run(async () => {
       try {
         if (editing) {
@@ -105,6 +101,7 @@
   }
 </script>
 
+{#snippet pass()}<PassInput id="px-pass" autocomplete="new-password" disabled={clearing} bind:value={f.password} />{/snippet}
 <PageHead title={tr('代理')} desc={tr('为订阅抓取指定 SOCKS5 或 HTTP 代理。')}>
   {#snippet actions()}
     <button type="button" class="btn btn--primary" aria-expanded={editing === 0} onclick={() => openForm(null)}
@@ -138,8 +135,24 @@
           <Field id="px-user" label={tr('用户名')}>
             <input class="input" id="px-user" autocomplete="off" bind:value={f.username} autocorrect="off" autocapitalize="none" spellcheck="false" />
           </Field>
-          <Field id="px-pass" label={tr('密码')} hint={editing ? tr('留空则保留原密码') : tr('加密存储')}>
-            <PassInput id="px-pass" autocomplete="new-password" bind:value={f.password} />
+          <Field id="px-pass" label={tr('密码')} hint={!editing ? tr('加密存储') : clearing ? tr('保存后清除原密码') : tr('留空则保留原密码')}>
+            {#if hasPassword}
+              <div class="inlinerow">
+                {@render pass()}
+                <!-- both labels lie in one cell, so the button is as wide as the longer one whichever it says -->
+                <button
+                  type="button"
+                  class="btn swap"
+                  onclick={() => {
+                    clearing = !clearing;
+                    f.password = '';
+                  }}
+                  ><span aria-hidden={clearing || undefined}>{tr('清除密码')}</span><span aria-hidden={!clearing || undefined}>{tr('撤销')}</span></button
+                >
+              </div>
+            {:else}
+              {@render pass()}
+            {/if}
           </Field>
         </div>
       </div>

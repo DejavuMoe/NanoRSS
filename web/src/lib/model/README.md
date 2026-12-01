@@ -9,6 +9,9 @@ from outside (the API, counters, settings) is passed in, so `node --test` runs i
 | `boot.ts` | The one phase the app is in before the reader: starting, failed, setup, signed out, loading, ready |
 | `load.ts` | What a page reads when it opens: loading, ready or failed. A failure stays on screen until the retry is answered |
 | `settings.ts` | The General page's form and its way to and from the stored settings (a form is not `Settings`: it cannot be converted twice) |
+| `drafts.ts` | Unsaved changes of a settings section: its form waits while other sections are used, until it is saved, discarded or the session ends. `known()`: what a form that waited may still name |
+| `public.ts` | The public page's form, what counts as a change to it (not the order of the ticks), and the form that waited without the feeds and folders deleted meanwhile |
+| `proxies.ts` | The proxy form and the body of a save: the password is left out (keep), a new value (replace) or `null` (remove) |
 | `feeds.ts` | The subscriptions page: what it lists (folder filter, search box, the problems tab, which keeps a feed that recovers in its row), how it groups and which picks a filter drops; the editor's form and what a save, a test fetch and "subscribe again" send |
 | `press.ts` | Work that waits for a press to end (a field error must not appear between mouse-down and mouse-up) |
 | `async.ts` | `latest()`: only the newest request writes its answer. `single()`: an action runs once at a time. `newest()`: saves run one at a time and only the last value handed over is sent. `optimistic()`: a change is on screen at once, and what the server last confirmed comes back when its save fails |

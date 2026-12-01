@@ -2,7 +2,8 @@
 
 Playwright drives a real NanoRSS binary in Chromium, Firefox and WebKit. The tests are the flows that are otherwise
 checked by hand before a release: setup, adding a feed, reading with the keyboard, the bars that stay outside what
-scrolls, forms that answer the first press, folder order, the save bar, phone width, signing out and in.
+scrolls, forms that answer the first press, folder order and renaming, the save bar, unsaved settings that wait for
+their section, clearing a proxy's password, phone width, signing out and in.
 
 They are not part of the required checks. The `Browsers` workflow runs them on demand (Actions → Browsers → Run
 workflow) and by itself when `e2e/` or the workflow changes.

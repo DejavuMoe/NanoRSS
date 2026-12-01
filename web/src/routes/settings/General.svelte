@@ -5,10 +5,12 @@
   import { errorText } from '../../lib/errors';
   import { bytes, dateTime } from '../../lib/format';
   import { i18n, tr, type LangPref } from '../../lib/i18n.svelte';
+  import { known } from '../../lib/model/drafts.ts';
   import { createLoad } from '../../lib/model/load.ts';
-  import { settingsForm, settingsPatch } from '../../lib/model/settings.ts';
+  import { settingsForm, settingsPatch, type SettingsForm } from '../../lib/model/settings.ts';
   import type { Opt } from '../../lib/options';
   import { data } from '../../lib/stores/data.svelte';
+  import { drafts } from '../../lib/stores/drafts.svelte';
   import { Task } from '../../lib/task.svelte';
   import { applyTheme, theme, type Theme } from '../../lib/theme.svelte';
   import { announce, toast } from '../../lib/ui.svelte';
@@ -33,7 +35,15 @@
   let saveText = $state<HTMLElement>();
   // what the server has, as a form; `s` is the form on screen
   const base = $derived(settingsForm(data.settings!));
-  let s = $state(settingsForm(data.settings!));
+  // Changes that were left unsaved are on screen again. A default proxy that was picked and then deleted on the
+  // proxies page goes back to the saved one: it is not among the choices any more, and a save would be refused.
+  function arriving(): SettingsForm {
+    const saved = settingsForm(data.settings!);
+    const kept = drafts.kept.general;
+    if (kept?.proxy && !known([Number(kept.proxy)], data.proxies).length) kept.proxy = saved.proxy;
+    return kept ?? saved;
+  }
+  let s = $state(arriving());
   const sys = $state(createLoad(() => api<SystemStatus>('GET', '/system/status')));
   const status = $derived(sys.state.is === 'ready' ? sys.state.value : null);
   const saving = new Task();
@@ -41,6 +51,8 @@
   let backedUp = $state<Backup | null>(null);
   const REPO = 'https://github.com/DejavuMoe/NanoRSS';
   const dirty = $derived(JSON.stringify(s) !== JSON.stringify(base));
+  // unsaved changes wait for this section while others are used, and the navigation says so
+  $effect(() => drafts.keep('general', dirty ? s : null));
   const proxyOpts = $derived<Opt[]>([['', tr('直连')], ...data.proxies.map((p): Opt => [String(p.id), p.name])]);
   const WARN = {
     kek_in_data_dir: '加密主密钥与数据库存放在同一目录，建议通过 NANORSS_KEK 或单独挂载的文件提供。',

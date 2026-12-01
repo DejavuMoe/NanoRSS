@@ -11,6 +11,7 @@
     name,
     autocomplete,
     required = false,
+    disabled = false,
     minlength,
     placeholder,
     enterkeyhint,
@@ -22,6 +23,8 @@
     name?: string;
     autocomplete: HTMLInputAttributes['autocomplete'];
     required?: boolean;
+    /** Switched off: nothing can be typed or shown, and the form does not send it. */
+    disabled?: boolean;
     minlength?: number;
     placeholder?: string;
     enterkeyhint?: HTMLInputAttributes['enterkeyhint'];
@@ -29,7 +32,12 @@
     /** The id of a field this one must differ from (lib/validate.svelte.ts). */
     'data-differs'?: string;
   } = $props();
-  let shown = $state(false);
+  let revealed = $state(false);
+  const shown = $derived(revealed && !disabled);
+  // switched on again it starts hidden, like any password box
+  $effect(() => {
+    if (disabled) revealed = false;
+  });
 </script>
 
 <span class="pw"
@@ -41,6 +49,7 @@
     {name}
     {autocomplete}
     {required}
+    {disabled}
     {minlength}
     {placeholder}
     {enterkeyhint}
@@ -55,6 +64,7 @@
     aria-label={tr('显示密码')}
     data-tip={tr('显示密码')}
     aria-pressed={shown}
-    onclick={() => (shown = !shown)}><Icon id={shown ? 'eye-off' : 'eye'} /></button
+    {disabled}
+    onclick={() => (revealed = !shown)}><Icon id={shown ? 'eye-off' : 'eye'} /></button
   ></span
 >

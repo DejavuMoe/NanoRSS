@@ -101,8 +101,13 @@ test('folders are reordered with one request, and an empty name does not cancel 
   await page.reload();
   await expect(page.locator('ul.table .table__name')).toHaveText(['Beta', 'Alpha']);
 
+  const row = page.locator('ul.table > li').nth(1);
+  const height = (await row.boundingBox())?.height;
   await page.getByRole('button', { name: '重命名 Alpha' }).click();
   const field = page.locator('ul.table input.input');
+  await expect(field).toBeFocused();
+  // the editor is as tall as the row's own actions: opening it does not change the row
+  expect((await row.boundingBox())?.height).toBe(height);
   await field.fill('');
   await page.locator('ul.table form .btn--primary').click();
   await expect(field).toHaveAttribute('aria-invalid', 'true');
@@ -126,6 +131,78 @@ test('an unsaved setting floats the save bar; Discard puts back exactly what was
   await expect(page.locator('#g-page')).toHaveValue('50');
 });
 
+/** Would the browser ask before this page is closed or reloaded? */
+const asksBeforeLeaving = (): Promise<boolean> =>
+  page.evaluate(() => {
+    const ev = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(ev);
+    return ev.defaultPrevented;
+  });
+
+test('unsaved settings wait while another section is used, and the navigation says which section has them', async () => {
+  await page.goto('/settings/general');
+  const general = page.locator('a.navitem[href="/settings/general"]');
+  const mark = general.locator('.navitem__mark');
+  await expect(mark).toHaveCount(0);
+  expect(await asksBeforeLeaving()).toBe(false);
+  await page.locator('#g-page').fill('20');
+  await expect(mark).toHaveText('未保存');
+  expect(await asksBeforeLeaving()).toBe(true);
+
+  await page.locator('a.navitem[href="/settings/folders"]').click();
+  await expect(page.locator('#new-folder')).toBeVisible();
+  await expect(mark).toHaveText('未保存');
+  await general.click();
+  await expect(page.locator('#g-page')).toHaveValue('20');
+  await expect(page.locator('.savebar')).toHaveClass(/is-dirty/);
+
+  await page.locator('.savebar').getByRole('button', { name: '放弃修改' }).click();
+  await expect(page.locator('#g-page')).toHaveValue('50');
+  await expect(mark).toHaveCount(0);
+  expect(await asksBeforeLeaving()).toBe(false);
+});
+
+test('the password of a proxy is removed only when that is asked for; an empty box keeps it', async () => {
+  await page.goto('/settings/proxies');
+  await page.locator('.pagehead__actions .btn--primary').click();
+  await page.locator('#px-name').fill('Local');
+  await page.locator('#px-host').fill('127.0.0.1');
+  await page.locator('#px-user').fill('reader');
+  await page.locator('#px-pass').fill('made-up-secret');
+  const save = page.locator('form.group .group__actions .btn--primary');
+  await save.click();
+  const row = page.locator('ul.table .table__row');
+  await expect(row).toContainText('已设置密码');
+
+  const edit = page.getByRole('button', { name: '编辑 Local' });
+  await edit.click();
+  await expect(page.getByRole('button', { name: '清除密码' })).toBeVisible();
+  await save.click();
+  await expect(page.locator('form.group')).toHaveCount(0);
+  await expect(row).toContainText('已设置密码');
+
+  await edit.click();
+  const clear = page.getByRole('button', { name: '清除密码' });
+  const width = (await clear.boundingBox())?.width;
+  await clear.click();
+  // the same button, as wide as before, now takes the request back; nothing was sent yet
+  const undo = page.getByRole('button', { name: '撤销' });
+  await expect(undo).toBeFocused();
+  expect((await undo.boundingBox())?.width).toBe(width);
+  await expect(page.locator('#px-pass')).toBeDisabled();
+  await expect(page.locator('#px-pass-hint')).toHaveText('保存后清除原密码');
+  await save.click();
+  await expect(page.locator('form.group')).toHaveCount(0);
+  await expect(row).not.toContainText('已设置密码');
+
+  // nothing to remove: the button is not offered
+  await edit.click();
+  await expect(page.locator('#px-pass')).toBeEnabled();
+  await expect(page.locator('form.group .swap')).toHaveCount(0);
+  await page.locator('form.group .group__actions').getByRole('button', { name: '取消' }).click();
+  await expect(page.locator('form.group')).toHaveCount(0);
+});
+
 test('at phone width an article scrolls between two bars and the page itself does not', async () => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/all');
@@ -147,14 +224,21 @@ test('at phone width an article scrolls between two bars and the page itself doe
   await page.setViewportSize({ width: 1360, height: 820 });
 });
 
-test('signing out shows the sign-in page; signing in returns to the page one was on', async () => {
-  await page.goto('/settings/account');
+test('signing out shows the sign-in page; signing in returns to the page one was on, without the unsaved settings', async () => {
+  await page.goto('/settings/general');
+  await page.locator('#g-page').fill('20');
+  await expect(page.locator('.navitem__mark')).toHaveCount(1);
+  await page.locator('a.navitem[href="/settings/account"]').click();
   await page.getByRole('button', { name: '退出登录' }).click();
   await expect(page.locator('#l-user')).toBeVisible();
   await page.locator('#l-user').fill(USER);
   await page.locator('#l-pass').fill(PASSWORD);
   await page.getByRole('button', { name: '登录' }).click();
   await expect(page.locator('#a-cur')).toBeVisible();
+  // what was typed and not saved does not wait for whoever signs in next
+  await expect(page.locator('.navitem__mark')).toHaveCount(0);
+  await page.locator('a.navitem[href="/settings/general"]').click();
+  await expect(page.locator('#g-page')).toHaveValue('50');
   await page.goto('/unread');
   await expect(page.locator('.reader')).toBeVisible();
 });
