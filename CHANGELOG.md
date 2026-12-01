@@ -11,12 +11,14 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 **Fixed**
 - The proxy list counted only the subscriptions picked to use a proxy, so the default proxy showed "Used by 0 feeds" while every subscription following the default went through it. The default proxy now counts those subscriptions too.
 - When confirming "Mark all as read", the Unread/All switch behind the Cancel and confirm buttons showed through above and below them.
+- "Edit feed" in a feed's article list opened the editor but left the page at the top of the subscription list, so a feed further down looked as if nothing had happened. The page now scrolls to the open editor.
 
 ### 中文
 
 **修复**
 - 代理列表只统计单独指定了该代理的订阅，所以即使所有订阅都跟随默认代理、实际都经由它抓取，默认代理仍显示「0 个订阅使用」。现在默认代理的计数也包含跟随默认的订阅。
 - 确认「全部标为已读」时，「取消」和确认按钮后面的「未读 / 全部」切换框会从按钮上下边缘露出来。
+- 在订阅的文章列表里点「编辑订阅」时，编辑器虽然打开了，页面却停在订阅列表顶部，位置靠下的订阅看起来像没有反应。现在页面会滚动到打开的编辑器。
 
 ## [0.1.5] - 2026-12-01
 

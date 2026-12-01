@@ -43,12 +43,17 @@
     document.title = `${section ? `${tr(section[1])} · ` : ''}${tr('设置')} · NanoRSS`;
   });
 
+  // A new section starts at the top. Before rendering, so a page that scrolls to something of its own on arrival
+  // (?edit= on the feeds page) is not undone.
+  $effect.pre(() => {
+    void router.path;
+    window.scrollTo(0, 0);
+  });
   // Where focus lands after a move between levels: the new view's heading going in, the row we came from going back.
   $effect(() => {
     const to = router.path;
     untrack(() => {
       const from = router.from;
-      window.scrollTo(0, 0);
       if (!phone) return;
       const sel =
         to.startsWith('/settings/') && !from.startsWith('/settings/')
