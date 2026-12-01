@@ -6,6 +6,16 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 ## [Unreleased]
 
+### English
+
+**Fixed**
+- Opening a subscription's editor by its link (`/settings/feeds?edit=<id>`, which is also where "Edit" in a feed's article list leads) showed a blank page.
+
+### 中文
+
+**修复**
+- 通过链接直接打开某个订阅的编辑面板（`/settings/feeds?edit=<id>`，订阅文章列表里的「编辑」也是跳到这里）时页面空白。
+
 ## [0.1.4] - 2026-12-01
 
 ### English
