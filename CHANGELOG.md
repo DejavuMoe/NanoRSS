@@ -8,7 +8,14 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 ### English
 
+**Added**
+- An article that is still loading shows its source, title and time at once, with a skeleton where the text will be. One that cannot be loaded says why above the summary from the list, with "Try again". Before, a slow article looked empty and a failed one stayed empty.
+- The Public page, General and GitHub settings say when their data cannot be read, in the place of what is missing and with "Try again". Before, a toast passed by over an editable form of defaults. The Public page shows a skeleton until its settings arrive.
+
 **Fixed**
+- "Discard changes" on the General page divided the default fetch interval by 60 (60 minutes became 1) and left the page marked as unsaved.
+- Reloading the page on an open article that the list does not hold (a read article in "Unread") showed "Pick an article to start reading" until the article arrived.
+- A full-text failure caused by the network ended its message with two full stops.
 - Refreshing a feed and moving to another feed or folder before the refresh finished put the first feed's articles under the second one's title. "Mark all as read" then marked the wrong feed, with the other one's count on the button.
 - An article never appeared when the highlight was moved with `n` / `p` while it was still loading.
 - Fetching an article's full text and opening the next article left that article's "Full text" button busy until the first fetch finished.
@@ -34,11 +41,22 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 - Saving an empty name while renaming a folder closed the editor as if it had been cancelled. The field now says a name is needed and keeps the focus.
 
 **Changed**
-- The frontend's state transitions are plain TypeScript models with unit tests (`pnpm test`, run in CI). The bundle is slightly smaller than before.
+- The interface follows one set of design tokens (prototype round 12). Every control has the same hover and pressed tone, controls in one row are the same height, and a state changes colour at once: only what moves or appears is animated. The spring on switches and the rise-and-scale of dialogs, menus, toasts and the bulk bar are gone.
+- The toolbars of the list and of the article stay put and only the content under them scrolls; they no longer blur what is behind them. On a phone, the page itself no longer scrolls behind an open article.
+- A settings page's actions sit at the top right of its heading. The save bar is a plain line at the end of the page until something is unsaved; then it floats.
+- Secondary text in the dark theme is slightly lighter, so it keeps a contrast of 4.68:1 on selected and hovered rows (was 4.35:1).
+- The frontend's state transitions are plain TypeScript models with unit tests (`pnpm test`, run in CI), and a test holds the stylesheets to the design tokens. The bundle is 2.3 KiB smaller than in 0.1.7, although it gained these states: components list the attributes they pass on instead of spreading them.
 
 ### 中文
 
+**新增**
+- 文章还在加载时，立即显示来源、标题和时间，正文位置是骨架屏；加载失败时，在列表摘要上方说明原因并提供「重试」。之前加载慢的文章看起来是空的，加载失败的文章一直是空的。
+- 「公开页面」「通用」「GitHub」读取不到数据时，在缺少内容的位置说明原因并提供「重试」；之前只弹出一条提示，页面上是一张填着默认值、可以编辑的表单。「公开页面」在设置到达前显示骨架屏。
+
 **修复**
+- 「通用」页的「放弃修改」会把默认抓取间隔再除以 60（60 分钟变成 1），页面还一直显示「有未保存的修改」。
+- 打开着一篇列表里没有的文章时刷新页面（例如「未读」里的一篇已读文章），文章到达前显示的是「选择一篇文章开始阅读」。
+- 因网络原因抓取全文失败时，说明文字末尾有两个句号。
 - 在某个订阅里点刷新后、刷新完成前切到另一个订阅或文件夹，前一个订阅的文章会显示在后一个的标题下面；这时「全部标为已读」会标错订阅，按钮上的数字却是另一个订阅的。
 - 文章还在加载时用 `n` / `p` 移动高亮，这篇文章就再也加载不出来。
 - 抓取全文后立刻打开下一篇，下一篇的「全文」按钮会一直转圈，直到上一篇抓完。
@@ -64,7 +82,11 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 - 重命名文件夹时保存空名称，编辑框会像取消一样关掉。现在输入框提示需要填写名称，焦点留在输入框里。
 
 **变更**
-- 前端的状态迁移改为纯 TypeScript 模型并带单元测试（`pnpm test`，CI 中运行）。包体比之前略小。
+- 界面统一到一套设计令牌（原型第十二版）：所有控件的悬停和按下色调一致，同一行的控件高度一致，状态变化立即换色，只有移动或出现的东西才有动效。开关的回弹，以及对话框、菜单、提示条和批量栏的上浮缩放都去掉了。
+- 列表和文章的工具栏固定不动，只有下面的内容滚动，工具栏不再对背后内容做模糊。手机上打开文章时，页面本身不再跟着滚动。
+- 设置页的操作按钮固定在页面标题的右上角。没有未保存修改时，保存条是页面末尾的普通一行；有修改时才浮起。
+- 暗色主题的次要文字略微调亮，在选中行和悬停行上的对比度保持在 4.68:1（原为 4.35:1）。
+- 前端的状态迁移改为纯 TypeScript 模型并带单元测试（`pnpm test`，CI 中运行），另有一组测试约束样式表只使用设计令牌。虽然多了上面这些状态，包体比 0.1.7 小 2.3 KiB：组件改为逐个列出要透传的属性，不再整体展开。
 
 ## [0.1.7] - 2026-12-01
 

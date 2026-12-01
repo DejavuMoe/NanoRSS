@@ -5,11 +5,10 @@
    * current is hidden, so it can't take focus. Moving between levels slides (router view transition).
    */
   import { tick, untrack, type Component } from 'svelte';
-  import { MediaQuery } from 'svelte/reactivity';
   import { tr } from '../lib/i18n.svelte';
   import { router } from '../lib/router.svelte';
   import { shell } from '../lib/stores/shell.svelte';
-  import { arm, MOD } from '../lib/ui.svelte';
+  import { arm, media, MOD } from '../lib/ui.svelte';
   import Credit from '../ui/Credit.svelte';
   import Icon from '../ui/Icon.svelte';
   import IconButton from '../ui/IconButton.svelte';
@@ -30,8 +29,7 @@
   ];
   const ALL = SECTIONS.flatMap((g) => g[1]);
 
-  const narrow = new MediaQuery('(width < 48em)');
-  const phone = $derived(narrow.current);
+  const phone = $derived(media('(width < 48em)').current);
   const slug = $derived(router.path.split('/')[2] ?? '');
   const found = $derived(ALL.find((s) => s[0] === slug));
   // /settings opens the first section on a wide screen; on a phone it is the index of the stack.

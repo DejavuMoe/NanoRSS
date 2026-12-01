@@ -38,6 +38,8 @@
 
 0.1.7 之后包体一度到 90,111 B，距上限只剩 1 B。状态模型重构（`web/src/lib/model/`）没有调高预算，而是先腾出空间：关闭 Vite 的 modulepreload polyfill（只有一个 chunk、没有动态 import，永远没有可处理的预加载链接）和 Svelte 的版本披露，忙碌状态只保留 `aria-busy` 一种写法，把 7 处“句子里嵌一段标记”的手写循环收成 `ui/Rich.svelte`。重构并修复竞态之后实测 89,943 B，比改动前小 168 B。新增前端代码时先量 `dist/assets` 的 gzip 体积。
 
+第十二版界面（面板的「栏 + 滚动区」结构、文章加载中 / 失败、三个设置页的加载与失败状态、文件夹一次保存顺序）同样没有调高预算。腾出的空间来自三处，都不改变行为：组件一律按 runes 模式编译（去掉 legacy 辅助代码，249 B）；`bind:group` 和 `svelte/reactivity` 的 `MediaQuery` 各只有两三处使用，换成显式的 `checked` / `onchange` 和一个十行的 `media()`（451 B）；四个包装控件（`IconButton`、`Confirm`、`NumInput`、`PassInput`）和三处输入框不再用 `{...rest}` 展开属性，改为逐个列出调用方实际会传的属性（2,762 B：Svelte 的通用展开要带上 `<select>`、自定义元素、样式与类名合并等这里用不到的运行时）。实施完第十二版后实测 87,687 B，余量 2,425 B。约定：**组件不展开属性**，需要透传的属性写进 props 类型，类型检查会拒绝清单之外的属性。
+
 以下是从 60 KiB 改为 85 KiB 时的记录。前端预算原为 60 KiB。按批准的界面原型实现后（双语界面、命令面板、设置分区堆栈、公开页面设置、完整的空/错/加载状态），全部 JS+CSS 实测约 79 KiB gzip，其中 Svelte 运行时约 22 KiB。懒加载设置页后首屏仍约 65 KiB，删功能才能压回 60 KiB，因此改为 85 KiB 并保持“全部产物”口径（CI 统计 `dist/assets` 下全部 JS 与 CSS），为后续小改动留约 6 KiB 余量。
 
 ---
@@ -603,17 +605,21 @@ web/
       api/types.ts           手写 API 类型
       i18n.svelte.ts         tr()/trc()，跟随浏览器或手动选择（只存本机）
       model/*.ts             纯状态模型（不依赖 Svelte 与 DOM，可直接 node --test）：entries（列表 / 文章 / 全文的判别联合状态）、
-                             boot（启动阶段）、async（latest 序号、single 互斥）；约定见 model/README.md
+                             boot（启动阶段）、load（页面打开时读取的数据：加载中 / 就绪 / 失败）、feeds（订阅页的筛选与「异常」标签）、
+                             settings（通用页表单与服务端设置的互转）、async（latest 序号、single 互斥、newest 只发最新、
+                             optimistic 先显示后保存并可回退）；约定见 model/README.md
       stores/*.svelte.ts     session、data、entries、shell（对话框与阅读器动作）；entries 是 model 的 $state 包装
       task.svelte.ts         Task：一次只运行一个的操作及其 busy 状态
-      ui.svelte.ts           原地确认（arm）、就地结果（flash）、toast、读屏播报
+      ui.svelte.ts           原地确认（arm）、就地结果（flash）、toast、读屏播报、媒体查询（media）
       validate.svelte.ts     表单校验（原生约束 + 自定义错误文案）
       theme.svelte.ts  keyboard.ts  format.ts  options.ts  errors.ts
     reader/                  Sidebar、ListPane、Article、订阅状态
     routes/                  Login、Setup、Reader、Settings
       settings/              Feeds Folders Github Opml Public Proxies General Account
     dialogs/                 添加订阅、命令面板、快捷键帮助
-    ui/                      自有控件（按钮、下拉、开关、分段、数字框、分组行……）
+    ui/                      自有控件（按钮、下拉、开关、分段、数字框、分组行、加载失败块 Failure……）；不展开属性（§1.3）
+    styles/tokens.css        设计令牌：唯一写原始值（颜色、字重、层级……）的文件；tokens.test.ts 约束两份样式表
+    styles/app.css           应用样式，与批准的原型 designs/nanorss/app.css 同源
     styles/                  tokens.css（设计令牌）app.css
 ```
 

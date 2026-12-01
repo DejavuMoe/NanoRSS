@@ -145,7 +145,13 @@
           <div class="checks-inline">
             {#each KINDS as [k, label] (k)}
               <label class="pill"
-                ><input type="checkbox" name="kinds" value={k} bind:group={kinds} /><span
+                ><input
+                  type="checkbox"
+                  name="kinds"
+                  value={k}
+                  checked={kinds.includes(k)}
+                  onchange={(ev) => (kinds = ev.currentTarget.checked ? [...kinds, k] : kinds.filter((x) => x !== k))}
+                /><span
                   ><Icon id="check" cls="pill__on" /><Icon id="plus" cls="pill__off" />{label}</span
                 ></label
               >
@@ -159,7 +165,7 @@
           <div class="choices">
             {#each candidates as c (c.url)}
               <label class="choice"
-                ><input type="radio" name="candidate" value={c.url} bind:group={chosen} /><span class="choice__text"
+                ><input type="radio" name="candidate" value={c.url} checked={chosen === c.url} onchange={() => (chosen = c.url)} /><span class="choice__text"
                   ><span>{c.title || c.url}</span><small>{c.url}</small></span
                 ></label
               >

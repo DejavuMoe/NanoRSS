@@ -14,7 +14,7 @@
   import Confirm from '../ui/Confirm.svelte';
   import Icon from '../ui/Icon.svelte';
   import IconButton from '../ui/IconButton.svelte';
-  import Notice from '../ui/Notice.svelte';
+  import Failure from '../ui/Failure.svelte';
   import Status from '../ui/Status.svelte';
 
   let {
@@ -49,21 +49,10 @@
     entryHref: (id: number) => string;
   } = $props();
 
-  let header = $state<HTMLElement>();
-  let pane = $state<HTMLElement>();
   let end = $state<HTMLElement>();
   let endSeen = $state(false);
   const feed = $derived(scope.feedId != null ? data.feedById.get(scope.feedId) : undefined);
   const stack = $derived(scope.feedId != null || scope.folderId != null);
-
-  // the day labels stick under the list header, whatever height the header has
-  $effect(() => {
-    if (!header || !pane) return;
-    const p = pane;
-    const ro = new ResizeObserver(([e]) => p.style.setProperty('--listbar-h', `${e!.borderBoxSize[0]!.blockSize}px`));
-    ro.observe(header);
-    return () => ro.disconnect();
-  });
 
   // The end of the list loads the next page by itself once it has stayed in view for a moment (scrolling past
   // it does nothing). It is a box of fixed height that is never the scroll anchor, so rows on screen do not move.
@@ -133,8 +122,9 @@
   </div>
 {/snippet}
 
-<section class="pane pane--list" aria-label={tr('文章列表')} bind:this={pane}>
-  <header class="listbar" class:listbar--stack={stack} bind:this={header}>
+<!-- The bar is outside the scroller: the list scrolls under it and the day labels stick to the scroller's top. -->
+<section class="pane pane--list" aria-label={tr('文章列表')}>
+  <header class="listbar" class:listbar--stack={stack}>
     <div class="listbar__row">
       <IconButton
         icon="menu"
@@ -170,12 +160,10 @@
     {/if}
   </header>
 
+  <div class="pane__scroll">
   {#if entries.list.is === 'failed'}
-    <div class="listerror">
-      <Notice kind="danger" role="alert" title={tr('无法加载文章列表')} body={errorText(entries.list.error)} />
-      <!-- the list is what failed: load it again, without fetching the feed first -->
-      <button type="button" class="btn btn--sm" onclick={() => entries.load(scope)}><Icon id="refresh" /><span class="btn__label">{tr('重试')}</span></button>
-    </div>
+    <!-- the list is what failed: load it again, without fetching the feed first -->
+    <Failure title={tr('无法加载文章列表')} body={errorText(entries.list.error)} retry={() => entries.load(scope)} />
   {:else if entries.list.is === 'loading'}
     <p class="sr" role="status">{tr('加载中…')}</p>
     <div class="skeletons" aria-hidden="true">
@@ -255,5 +243,6 @@
       {/if}
     </div>
   {/if}
+  </div>
 </section>
 

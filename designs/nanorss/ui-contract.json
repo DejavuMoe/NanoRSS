@@ -140,11 +140,12 @@
         ],
         "tests": [
           "pnpm check (svelte-check, no warnings)",
+          "pnpm test (state models in web/src/lib/model, stylesheet rules in web/src/styles/tokens.test.ts)",
           "pnpm build + bundle budget (CI)",
-          "src/web/api_tests.rs (feed address, bulk, site icons, full text, publish_feeds)"
+          "src/web/api_tests.rs (feed address, bulk, site icons, full text, publish_feeds, folder order)"
         ]
       },
-      "status": "approved"
+      "status": "implemented"
     },
     {
       "id": "public-page",

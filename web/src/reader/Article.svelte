@@ -8,12 +8,15 @@
   import { MOD } from '../lib/ui.svelte';
   import Icon from '../ui/Icon.svelte';
   import IconButton from '../ui/IconButton.svelte';
-  import Notice from '../ui/Notice.svelte';
+  import Failure from '../ui/Failure.svelte';
   import FeedIcon from '../ui/FeedIcon.svelte';
 
   let {
     entry,
     detail,
+    loading,
+    loadError,
+    onretry,
     prev,
     next,
     pos,
@@ -30,8 +33,13 @@
     fullError,
     onfull,
   }: {
+    /** What the list knows about the open entry, or the entry itself once it is loaded. */
     entry: EntrySummary | null;
     detail: EntryDetail | null;
+    /** The entry is on its way, or could not be read (the reason, without a full stop). */
+    loading: boolean;
+    loadError: string | null;
+    onretry: () => void;
     prev?: EntrySummary;
     next?: EntrySummary;
     pos: number;
@@ -52,6 +60,8 @@
 
   const f = $derived(entry ? data.feedById.get(entry.feed_id) : undefined);
   const readLabel = $derived(entry?.read ? tr('标为未读') : tr('标为已读'));
+  // eight lines, in paragraphs of four (the stylesheet shortens every fourth)
+  const SK = [0, 1, 2, 3, 4, 5, 6, 7];
 
   /* toolbar: one tab stop, arrow keys move between items (roving tabindex) */
   let bar = $state<HTMLElement>();
@@ -94,8 +104,22 @@
   >
 {/snippet}
 
+{#snippet skeleton()}
+  <p class="sr" role="status">{tr('正在加载文章…')}</p>
+  <div class="prose-skeleton" aria-hidden="true">
+    {#each SK as i (i)}<span class="skeleton"></span>{/each}
+  </div>
+{/snippet}
+
 <article class="pane pane--article" aria-label={tr('文章')}>
-  {#if !entry}
+  {#if !entry && (loading || loadError)}
+    <!-- opened by its address and not in the list: nothing is known about it yet -->
+    <div class="pane__scroll">
+      <div class="article">
+        {#if loadError}<Failure title={tr('无法加载这篇文章')} body={loadError} retry={onretry} />{:else}{@render skeleton()}{/if}
+      </div>
+    </div>
+  {:else if !entry}
     <div class="blank">
       <Icon id="logo" cls="blank__mark" />
       <p class="blank__title">{tr('选择一篇文章开始阅读')}</p>
@@ -158,6 +182,8 @@
         <IconButton icon="focus" label={tr('专注阅读')} key="f" cls="zen-btn" aria-pressed={zen} bind:el={zenBtn} onclick={onzen} />
       </div>
     </header>
+    <!-- the bar is outside the scroller: the text scrolls under it -->
+    <div class="pane__scroll">
     <div class="article">
       <header class="article__head">
         {#if f}<a class="article__feed" href="/feed/{f.id}"><FeedIcon feed={f} /><span dir="auto">{f.title}</span></a>{/if}
@@ -171,22 +197,32 @@
           {#if full}<span>{tr('已抓取全文')}</span>{/if}
         </p>
       </header>
+      <!-- What the list knows (source, title, time) is shown at once. The text is a skeleton while it loads; when
+           it cannot be read, the reason sits above the list's summary. -->
+      {#if loadError}
+        <Failure
+          title={tr('无法加载这篇文章')}
+          body={entry.summary_text ? tr('{error}。下面显示的是列表里的摘要。', { error: loadError }) : loadError}
+          retry={onretry}
+        />
+      {/if}
       {#if fullError}
-        <div class="fullerror">
-          <Notice kind="danger" role="alert" title={tr('无法抓取全文')} body={tr('{error}。下面显示的仍是 Feed 提供的内容。', { error: fullError })} />
-          <button type="button" class="btn btn--sm" onclick={onfull}><Icon id="refresh" /><span class="btn__label">{tr('重试')}</span></button>
+        <Failure title={tr('无法抓取全文')} body={tr('{error}。下面显示的仍是 Feed 提供的内容。', { error: fullError })} retry={onfull} />
+      {/if}
+      {#if loading}
+        {@render skeleton()}
+      {:else}
+        <div class="prose" dir="auto">
+          {#if full && detail?.full_html}
+            <!-- both fields are sanitised by the server (ammonia) before storage -->
+            {@html detail.full_html}
+          {:else if detail?.content_html}
+            {@html detail.content_html}
+          {:else if entry.summary_text}<p>{entry.summary_text}</p>
+          {:else if detail}<p class="muted">{tr('（没有正文）')}</p>
+          {/if}
         </div>
       {/if}
-      <div class="prose" dir="auto">
-        {#if full && detail?.full_html}
-          <!-- both fields are sanitised by the server (ammonia) before storage -->
-          {@html detail.full_html}
-        {:else if detail?.content_html}
-          {@html detail.content_html}
-        {:else if entry.summary_text}<p>{entry.summary_text}</p>
-        {:else if detail}<p class="muted">{tr('（没有正文）')}</p>
-        {/if}
-      </div>
       {#if entry.enclosures?.length}
         <section class="enclosures">
           <h2>{tr('附件')}</h2>
@@ -199,6 +235,7 @@
         </section>
       {/if}
       <nav class="pager" aria-label={tr('文章导航')}>{@render pager('prev', prev)}{@render pager('next', next)}</nav>
+    </div>
     </div>
     <nav class="mobile-actions" aria-label={tr('文章操作')}>
       <button type="button" class="mact" disabled={!prev} onclick={() => onstep(-1)}><Icon id="arrow-left" /><span>{tr('上一篇')}</span></button>

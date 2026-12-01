@@ -5,12 +5,14 @@
   import { errorText } from '../../lib/errors';
   import { relative } from '../../lib/format';
   import { tr } from '../../lib/i18n.svelte';
+  import { createLoad } from '../../lib/model/load.ts';
   import { data } from '../../lib/stores/data.svelte';
   import { shell } from '../../lib/stores/shell.svelte';
   import { Task } from '../../lib/task.svelte';
   import { announce, toast } from '../../lib/ui.svelte';
   import { Validator } from '../../lib/validate.svelte';
   import Confirm from '../../ui/Confirm.svelte';
+  import Failure from '../../ui/Failure.svelte';
   import Field from '../../ui/Field.svelte';
   import Group from '../../ui/Group.svelte';
   import Icon from '../../ui/Icon.svelte';
@@ -21,16 +23,12 @@
   const KIND = { releases: 'Releases', commits: 'Commits', tags: 'Tags' };
   const v = new Validator();
   let form = $state<HTMLFormElement>();
-  let token = $state<GithubToken | null>(null);
+  const read = $state(createLoad(() => api<GithubToken>('GET', '/github/token')));
+  const token = $derived(read.state.is === 'ready' ? read.state.value : null);
   let value = $state('');
   const saving = new Task();
 
-  onMount(() => {
-    api<GithubToken>('GET', '/github/token').then(
-      (t) => (token = t),
-      (e: unknown) => toast(errorText(e)),
-    );
-  });
+  onMount(() => read.load());
 
   const repos = $derived.by(() => {
     const m = new Map<string, { name: string; feeds: Feed[]; private: boolean }>();
@@ -50,7 +48,7 @@
     if (!v.check(form)) return;
     void saving.run(async () => {
       try {
-        token = await api<GithubToken>('PUT', '/github/token', { token: value.trim() });
+        read.state = { is: 'ready', value: await api<GithubToken>('PUT', '/github/token', { token: value.trim() }) };
         value = '';
         v.reset();
         announce(tr('Token 有效，已保存'));
@@ -63,7 +61,10 @@
     try {
       await api('DELETE', '/github/token');
       // what "no token" looks like is known: no second request that could fail after the deletion succeeded
-      token = { configured: false, last4: null, login: null, state: null, validated_at: null, rate: null, cooldown_until: null };
+      read.state = {
+        is: 'ready',
+        value: { configured: false, last4: null, login: null, state: null, validated_at: null, rate: null, cooldown_until: null },
+      };
       document.getElementById('gh-token')?.focus();
       announce(tr('已删除 Token'));
     } catch (e) {
@@ -90,6 +91,10 @@
         >{tr('无效')}</span
       >{/if}
   {/snippet}
+  {#if read.state.is === 'failed'}
+    <!-- whether a token is set is not known: say so, and do not offer "add" or "replace" on a guess -->
+    <div class="srow"><Failure title={tr('无法读取 Token 状态')} body={errorText(read.state.error)} retry={() => read.load()} /></div>
+  {:else}
   {#if token?.configured}
     <ValueRow label="Token"><code>****{token.last4}</code></ValueRow>
     {#if token.login}<ValueRow label={tr('账号')} value={token.login} />{/if}
@@ -109,9 +114,6 @@
           id="gh-token"
           name="token"
           autocomplete="off"
-          autocorrect="off"
-          autocapitalize="none"
-          spellcheck="false"
           placeholder="github_pat_…"
           required
           bind:value
@@ -123,6 +125,7 @@
       </div>
     </Field>
   </form>
+  {/if}
 </Group>
 <Group title={tr('已订阅仓库')} note={tr('编辑或退订请到「订阅」分区。')}>
   {#each repos as r (r.name)}

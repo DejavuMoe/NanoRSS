@@ -7,12 +7,14 @@
   import type { Collection, Feed } from '../../lib/api/types';
   import { errorText } from '../../lib/errors';
   import { tr } from '../../lib/i18n.svelte';
+  import { createLoad } from '../../lib/model/load.ts';
   import { data } from '../../lib/stores/data.svelte';
   import { Task } from '../../lib/task.svelte';
   import { announce, toast } from '../../lib/ui.svelte';
   import { Validator } from '../../lib/validate.svelte';
   import Confirm from '../../ui/Confirm.svelte';
   import Field from '../../ui/Field.svelte';
+  import Failure from '../../ui/Failure.svelte';
   import Group from '../../ui/Group.svelte';
   import Icon from '../../ui/Icon.svelte';
   import IconButton from '../../ui/IconButton.svelte';
@@ -74,27 +76,25 @@
   let col = $state<Collection | null>(null);
   let base = $state<Form>(pick(NEW));
   let c = $state<Form>(pick(NEW));
-  let loaded = $state(false);
+  // Until the page's settings have arrived there is no form: an editable form of defaults would look like
+  // "nothing is published" and would be overwritten when the answer comes.
+  const read = $state(createLoad(() => api<Collection[]>('GET', '/collections')));
   const saving = new Task();
   let copied = $state<string | null>(null);
   // which feeds are ticked matters, not the order they were ticked in
   const same = (f: Form): string => JSON.stringify({ ...f, feed_ids: [...f.feed_ids].sort(), folder_ids: [...f.folder_ids].sort() });
-  const dirty = $derived(loaded && same(c) !== same(base));
+  const dirty = $derived(same(c) !== same(base));
 
   function use(x: Collection | null): void {
     col = x;
     base = pick(x ?? NEW);
     c = pick(base);
   }
-  onMount(() => {
-    api<Collection[]>('GET', '/collections').then(
-      (list) => {
-        use(list[0] ?? null);
-        loaded = true;
-      },
-      (e: unknown) => toast(errorText(e)),
-    );
-  });
+  async function load(): Promise<void> {
+    await read.load();
+    if (read.state.is === 'ready') use(read.state.value[0] ?? null);
+  }
+  onMount(load);
 
   const home = $derived(col ? `${location.origin}/p/${col.slug}` : '');
   const links = $derived([
@@ -189,6 +189,20 @@
     {/if}
   {/snippet}
 </PageHead>
+{#snippet skeletons(title: string, rows: number[])}
+  <Group {title}>
+    {#each rows as i (i)}
+      <div class="srow" aria-hidden="true"><span class="skeleton skeleton--label"></span><span class="skeleton skeleton--control"></span></div>
+    {/each}
+  </Group>
+{/snippet}
+{#if read.state.is === 'loading'}
+  <p class="sr" role="status">{tr('加载中…')}</p>
+  {@render skeletons(tr('发布'), [0, 1, 2, 3])}
+  {@render skeletons(tr('公开的订阅'), [0, 1, 2, 3, 4])}
+{:else if read.state.is === 'failed'}
+  <Failure title={tr('无法加载公开页面的设置')} body={errorText(read.state.error)} retry={load} />
+{:else}
 <div class="settings__set" bind:this={root} use:v.attach>
   <Group title={tr('发布')}>
     <SwitchRow label={tr('公开这个页面')} hint={tr('关闭后，公开地址和订阅源都返回 404')} bind:checked={c.enabled} />
@@ -312,3 +326,4 @@
 </div>
 <p class="page__note">{tr('不会公开阅读状态、星标、错误信息或代理配置。')}</p>
 <Savebar {dirty} busy={saving.busy} ondiscard={discard} onsave={save} bind:text={saveText} />
+{/if}
