@@ -144,6 +144,7 @@ pub fn router(state: AppState) -> Router {
         .route("/entries", get(reading::list_entries))
         .route("/entries/mark-read", post(reading::mark_read))
         .route("/entries/{id}", get(reading::get_entry).patch(reading::update_entry))
+        .route("/entries/{id}/fulltext", post(reading::fetch_fulltext))
         .route("/proxies", get(admin::list_proxies).post(admin::create_proxy))
         .route("/proxies/{id}", patch(admin::update_proxy).delete(admin::delete_proxy))
         .route("/proxies/{id}/test", post(admin::test_proxy))

@@ -44,6 +44,10 @@ export function errorText(e: unknown): string {
       return tr('刚刚已执行过，请稍后再试');
     case 'busy':
       return tr('这个订阅正在抓取');
+    case 'no_fulltext': {
+      const http = /HTTP (\d{3}[^)]*)$/.exec(m);
+      return http ? tr('原网页返回 HTTP {status}', { status: http[1] }) : /no article/.test(m) ? tr('原网页里没有找到正文') : m;
+    }
     default:
       return m;
   }

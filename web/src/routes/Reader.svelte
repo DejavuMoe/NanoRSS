@@ -57,6 +57,8 @@
   const entry = $derived(entryId == null ? null : (entries.find(entryId) ?? (entries.detail?.id === entryId ? entries.detail : null)));
   const idx = $derived(entry ? entries.items.findIndex((e) => e.id === entry.id) : -1);
   const zenOn = $derived(zen && !!entry);
+  // the open entry shows its full text
+  const full = $derived(entries.detail?.id === entryId && !!entries.detail?.full_html && entries.showFull);
 
   $effect(() => {
     document.title = `${title} · NanoRSS`;
@@ -215,6 +217,9 @@
         return toggleStar();
       case 'zen':
         return toggleZen();
+      case 'fulltext':
+        if (entry?.url) void entries.toggleFull().then(() => announce(entries.fullError ? tr('无法抓取全文') : full ? tr('已抓取全文') : tr('已显示 Feed 原文')));
+        return;
       case 'mark-all-read':
         return markAll();
       case 'reload':
@@ -293,5 +298,9 @@
     onread={toggleRead}
     onstar={toggleStar}
     onzen={toggleZen}
+    {full}
+    fullBusy={entries.fullBusy}
+    fullError={entries.fullError}
+    onfull={() => act('fulltext')}
   />
 </div>

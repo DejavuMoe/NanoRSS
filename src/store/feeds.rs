@@ -87,6 +87,8 @@ pub struct FeedInfo {
     pub github: Option<GithubRef>,
     /// When the stored site icon was fetched (its version, for the icon URL); `None`: no icon.
     pub icon: Option<i64>,
+    /// Fetch the full text of every new entry from the article's own page.
+    pub fulltext: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -104,7 +106,7 @@ const INFO_SELECT: &str = "SELECT id, kind, url, site_url, COALESCE(user_title, 
         (SELECT json_object('owner', r.owner, 'name', r.name, 'kind', s.kind, 'branch', s.branch,
                             'private', json(CASE r.is_private WHEN 0 THEN 'false' ELSE 'true' END))
          FROM github_sources s JOIN github_repos r ON r.id = s.repo_id WHERE s.feed_id = feeds.id),
-        (SELECT i.checked_at FROM feed_icons i WHERE i.feed_id = feeds.id AND i.data IS NOT NULL)
+        (SELECT i.checked_at FROM feed_icons i WHERE i.feed_id = feeds.id AND i.data IS NOT NULL), fulltext
      FROM feeds";
 
 fn info(r: &rusqlite::Row<'_>) -> rusqlite::Result<FeedInfo> {
@@ -132,6 +134,7 @@ fn info(r: &rusqlite::Row<'_>) -> rusqlite::Result<FeedInfo> {
         created_at: r.get(20)?,
         github: r.get::<_, Option<String>>(21)?.and_then(|j| serde_json::from_str(&j).ok()),
         icon: r.get(22)?,
+        fulltext: r.get(23)?,
     })
 }
 
@@ -160,6 +163,7 @@ pub struct Changes {
     pub interval_override: Option<Option<i64>>,
     /// A new address (already validated and known to be free).
     pub url: Option<String>,
+    pub fulltext: Option<bool>,
 }
 
 /// Apply `changes`; `false` if the feed does not exist.
@@ -191,6 +195,9 @@ pub fn update(conn: &Connection, id: i64, changes: &Changes, now: i64) -> anyhow
             "UPDATE feeds SET proxy_mode = ?2, proxy_id = ?3, next_fetch_at = MIN(next_fetch_at, ?4) WHERE id = ?1",
             params![id, mode.as_str(), proxy, now],
         )?;
+    }
+    if let Some(on) = changes.fulltext {
+        conn.execute("UPDATE feeds SET fulltext = ?2 WHERE id = ?1", params![id, on])?;
     }
     if let Some(interval) = changes.interval_override {
         conn.execute("UPDATE feeds SET interval_override = ?2 WHERE id = ?1", params![id, interval])?;

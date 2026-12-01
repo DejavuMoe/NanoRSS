@@ -398,6 +398,16 @@ safehttp.get(url, proxy, {If-None-Match, If-Modified-Since})
 - 提供：`GET /api/v1/feeds/{id}/icon`（需要登录），`Content-Type` 为识别出的类型，带 `X-Content-Type-Options: nosniff`；地址带版本号（`Feed.icon`），所以 `Cache-Control: private, max-age=31536000, immutable`。这是 `/api/` 下唯一可缓存的响应。
 - 修改订阅地址会丢弃旧图标。公开页面不显示图标。
 
+### 5.7 全文
+- 目的：很多 Feed 只给摘要。全文从文章自己的网页取得，与 Feed 提供的内容并存（`entries.full_html`、`entries.full_at`，`migrations/0005_fulltext.sql`），不覆盖 `content_html`。
+- 默认遵循 Feed：订阅的 `fulltext` 开关默认关。两种触发方式：
+  - 阅读时点「全文」（`POST /entries/{id}/fulltext`），失败返回 422 `no_fulltext` 并说明原因（网页的 HTTP 状态、没有找到正文等）；
+  - 订阅开启「自动抓取全文」后，每次成功抓取之后由后台任务（与图标共用一个队列，逐个处理）为该订阅还没试过的条目各试一次，每次最多 20 篇，失败不重试、不算订阅的错误。
+- 路由：与该订阅相同（直连 / 指定代理 / 默认代理），经 `safehttp`，不回退直连。
+- 提取：`dom_smoothie`（Readability 的 Rust 移植，与 ammonia 共用 html5ever）；网页 ≤ 4 MiB，最多 30000 个节点，提取出的正文少于 200 个字符视为没有正文（登录墙、错误页）。
+- 清洗：提取结果与 Feed 正文走同一个 `sanitize::html`（§5.5），相对地址按最终网页地址解析；超过 1 MiB 退回纯文本。SPA 只把 `content_html` 和 `full_html` 当作 HTML 渲染。
+- 后来的一次失败不会清掉已经取得的全文。公开页面和公开订阅源只使用 `content_html`，不输出 `full_html`。
+
 ---
 
 ## 6. GitHub 源
@@ -521,7 +531,7 @@ Cache-Control: no-store                        (/api/v1/*)
 | POST | `/feeds/discover` | `{ url, proxy_mode?, proxy_id? }` → `{ candidates: [{url,title}] }`；本身是 feed 则返回自身，HTML 页面则解析 `<link rel=alternate>` |
 | POST | `/feeds` | `{ url, folder_id?, proxy_mode, proxy_id?, title? }`；同步抓取一次，失败则不保留并返回 422 `fetch_failed`；重复 URL → 409 |
 | GET | `/feeds/{id}` | |
-| PATCH | `/feeds/{id}` | `{ title?, folder_id?, proxy_mode?, proxy_id?, enabled?, interval?, url? }`（`null` 清除）；恢复启用会清除自动暂停并立即抓取。`url` 只适用于普通订阅（GitHub 子源 → 422 `url_fixed`）：经 `safehttp` 校验（422 `invalid_url`），已被其他订阅使用 → 409 `duplicate`；改动后丢弃旧地址的 ETag / Last-Modified / body hash / 待确认重定向并立即抓取，已有文章保留 |
+| PATCH | `/feeds/{id}` | `{ title?, folder_id?, proxy_mode?, proxy_id?, enabled?, interval?, url?, fulltext? }`（`null` 清除）；恢复启用会清除自动暂停并立即抓取。`url` 只适用于普通订阅（GitHub 子源 → 422 `url_fixed`）：经 `safehttp` 校验（422 `invalid_url`），已被其他订阅使用 → 409 `duplicate`；改动后丢弃旧地址的 ETag / Last-Modified / body hash / 待确认重定向并立即抓取，已有文章保留 |
 | DELETE | `/feeds/{id}` | |
 | POST | `/feeds/{id}/refresh` | 立即抓取；距上次抓取 < 30 s → 429，正在抓取 → 409 |
 | GET | `/feeds/{id}/icon` | 网站图标（§5.6）；没有 → 404。Feed 对象的 `icon` 为图标版本号，没有图标时为 `null` |
@@ -530,7 +540,8 @@ Cache-Control: no-store                        (/api/v1/*)
 | POST | `/feeds/bulk/delete` | `{ ids: [] }` → `{ deleted }`；已不存在的 id 跳过 |
 | POST | `/feeds/bulk/refresh` | `{ ids: [] }` → 202 `{ scheduled }`；只对启用的订阅生效 |
 | GET | `/entries` | `?view=all\|unread\|starred&feed_id&folder_id&cursor&limit(≤100，默认 page_size)&order=desc\|asc` → `{ items, next_cursor, newest_cursor }` |
-| GET | `/entries/{id}` | 含 `content_html` |
+| GET | `/entries/{id}` | 含 `content_html`，以及取得过全文时的 `full_html` |
+| POST | `/entries/{id}/fulltext` | 抓取文章网页并提取正文（§5.7），返回带 `full_html` 的条目；没有可用正文 → 422 `no_fulltext` |
 | PATCH | `/entries/{id}` | `{ read?, starred? }` → 204 |
 | POST | `/entries/mark-read` | `{ ids: [] }`（≤ 1000）或 `{ scope: {view,feed_id?,folder_id?}, before?: cursor }`；`before` 含该位置及更旧的条目，客户端传列表的 `newest_cursor`，之后到达的新条目保持未读 |
 | GET | `/github/token` | `{ configured, last4, login, state, rate }` |
@@ -604,7 +615,7 @@ web/
 - 确认：所有需要再确认的操作都在原地确认（触发控件原位出现“取消 / 确认”，焦点在取消，出现后 400 ms 内的点击不生效），没有确认浮层；唯一的对话框是批量退订，列出名单，10 个及以上需输入数量。
 - 反馈：结果就在眼前的不再提示；需要说一句的写在操作发生的位置（行内状态、标题下、设置项说明），数秒后恢复；toast 只用于结果不在当前画面里的情况（添加订阅成功）和没有落点的失败。
 - 打开文章即标记已读（可在设置关闭）；乐观更新 + 失败回滚。
-- 快捷键：`j/k` 下/上一篇，`n/p` 同 j/k 但不打开，`o`/`Enter` 打开，`v` 打开原文，`m` 切换已读，`s` 切换星标，`Shift+A` 当前范围全部已读（原地确认，再按一次执行），`r` 刷新，`g u`/`g a`/`g s` 跳转未读/全部/星标，`?` 帮助，`Esc` 关闭。输入框聚焦时禁用；设置可整体关闭（WCAG 2.1.4）。
+- 快捷键：`j/k` 下/上一篇，`n/p` 同 j/k 但不打开，`o`/`Enter` 打开，`v` 打开原文，`d` 抓取全文 / 切回 Feed 原文，`m` 切换已读，`s` 切换星标，`Shift+A` 当前范围全部已读（原地确认，再按一次执行），`r` 刷新，`g u`/`g a`/`g s` 跳转未读/全部/星标，`?` 帮助，`Esc` 关闭。输入框聚焦时禁用；设置可整体关闭（WCAG 2.1.4）。
 - 主题：跟随系统 + 手动切换（`localStorage`）。
 - 语言：简体中文 / English，默认跟随浏览器，可在“通用”中切换（只存本机）。
 - 命令面板：`Ctrl/⌘+K` 搜索订阅、文件夹与命令。

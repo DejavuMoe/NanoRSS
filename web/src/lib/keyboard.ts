@@ -13,6 +13,7 @@ export type Action =
   | 'toggle-read'
   | 'toggle-star'
   | 'zen'
+  | 'fulltext'
   | 'mark-all-read'
   | 'reload'
   | 'go-unread'
@@ -30,6 +31,7 @@ export const HELP: [string, [string[], string][]][] = [
       [['n', 'p'], '下一篇 / 上一篇（不打开）'],
       [['o', 'Enter'], '打开选中文章'],
       [['f'], '专注阅读'],
+      [['d'], '抓取全文 / 显示 Feed 原文'],
       [['v'], '在新标签页打开原文'],
       [['Esc'], '关闭文章 / 对话框'],
     ],
@@ -63,6 +65,7 @@ const SINGLE: Record<string, Action> = {
   o: 'open',
   Enter: 'open',
   f: 'zen',
+  d: 'fulltext',
   v: 'open-original',
   m: 'toggle-read',
   s: 'toggle-star',

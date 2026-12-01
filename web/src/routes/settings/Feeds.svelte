@@ -63,7 +63,7 @@
 
   const v = new Validator();
   let form = $state<HTMLFormElement>();
-  let ed = $state({ url: '', title: '', folder: '', net: 'inherit', interval: 0 as number | null, enabled: true });
+  let ed = $state({ url: '', title: '', folder: '', net: 'inherit', interval: 0 as number | null, enabled: true, fulltext: false });
   let saving = $state(false);
   function edit(f: Feed | null): void {
     arm.clear();
@@ -78,6 +78,7 @@
         net: networkValue(f.proxy_mode, f.proxy_id),
         interval: f.interval_override ? f.interval_override / 60 : 0,
         enabled: f.enabled,
+        fulltext: f.fulltext,
       };
   }
   // ?edit=<id> (from the reader's feed header) opens that feed's editor
@@ -103,6 +104,7 @@
           ...network(ed.net),
           enabled: ed.enabled,
           interval: min ? min * 60 : null,
+          fulltext: ed.fulltext,
           ...(moved ? { url } : {}),
         }),
       );
@@ -384,6 +386,7 @@
                 {:else}<Status feed={f} />{/if}
                 {#if f.interval_override}<span>{tr('每 {duration}', { duration: duration(f.interval_override) })}</span>{/if}
                 {#if f.proxy_mode !== 'inherit'}<span>{proxyLabel(f)}</span>{/if}
+                {#if f.fulltext}<span>{tr('自动抓取全文')}</span>{/if}
               </div>
             </div>
             <div class="table__actions">
@@ -450,6 +453,15 @@
                     ><span class="check__label">{tr('启用抓取')}</span>{#if !f.enabled}<span class="check__hint">{tr('恢复启用会清除自动暂停并立即抓取')}</span>{/if}</span
                   ></label
                 >
+                {#if !f.github}
+                  <label class="check"
+                    ><input type="checkbox" role="switch" class="switch" name="fulltext" bind:checked={ed.fulltext} /><span class="check__text"
+                      ><span class="check__label">{tr('自动抓取全文')}</span><span class="check__hint"
+                        >{tr('默认使用 Feed 提供的内容。开启后，每篇新文章都会打开原网页提取正文，适合只给摘要的 Feed。')}</span
+                      ></span
+                    ></label
+                  >
+                {/if}
                 {#if arm.is(key)}
                   <!-- armed, the whole action row becomes the one question; Save and Cancel come back when it is answered -->
                   <div

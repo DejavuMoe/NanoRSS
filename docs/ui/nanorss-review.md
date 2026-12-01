@@ -538,6 +538,25 @@ python .agents/skills/prototype-first-ui/scripts/pfui.py serve designs/nanorss -
 - 前端体积：全部 JS+CSS 实测 80,977 B gzip，超出原 60 KiB 预算。懒加载设置页后首屏仍约 66 KB，删功能才能压回，因此预算改为 85 KiB（理由见 `docs/design.md` §1.3）。
 - 已运行的检查：`pnpm check`（0 错误 0 警告）、`pnpm build`、公开页 Rust 测试（`cargo fmt`、`clippy -D warnings`、`cargo test`）。生产界面的浏览器核对结果见下文“生产核对”。
 
+## 第八版实施记录
+
+用户于 2026-12-01 批准第八版后分三个拉取请求实施，`ui-contract.json` 两个界面标为 `implemented`。
+
+| 拉取请求 | 内容 |
+|---|---|
+| #27 | 原地确认、就地反馈、订阅页（两行、批量、折叠、按文件夹筛选、改地址）、阅读器标题栏与自动续载、公开页设置、OPML 拖放、暗色主题、版本链接与署名；后端的改地址、批量接口、`publish_feeds` |
+| #28 | 网站图标（服务端按订阅的网络设置获取并同源提供） |
+| #29 | 全文（阅读时抓取，或按订阅自动抓取） |
+
+与原型的差异：
+
+- 原型里的图标是合成图形；生产只接受位图（PNG、GIF、JPEG、ICO、WebP），不接受 SVG。
+- GitHub 订阅的回执没有「重新订阅」（它们不是通过地址订阅的）。
+- 批量栏的「移动到」「网络」沿用下拉控件的语义（原型的保留偏差仍然成立）。
+- 前端体积：#27 后 86,743 B，#28 后 86,997 B，#29 后 87,759 B，超出 85 KiB（87,040 B）预算 719 B，需要决定是否调整 `docs/design.md` §1.3 的预算。
+
+在真实实例上核对过的内容见各拉取请求的说明。
+
 ## 生产核对
 
 真实后端（WSL 中 `cargo build` 的调试版，嵌入本次 `web/dist`）+ ego-browser，订阅真实的 Rust Blog feed：
