@@ -2,9 +2,8 @@
   // Three panes (nav, list, article). Below 64em the nav is a modal drawer; below 48em the list and
   // the article take turns. The scope comes from the path, the open entry from ?entry=.
   import { tick, untrack } from 'svelte';
-  import { MediaQuery } from 'svelte/reactivity';
   import type { View } from '../lib/api/types';
-  import { errorText } from '../lib/errors';
+  import { errorLead, errorText } from '../lib/errors';
   import { tr, trc } from '../lib/i18n.svelte';
   import { shortcuts, type Action } from '../lib/keyboard';
   import { match, router } from '../lib/router.svelte';
@@ -12,13 +11,13 @@
   import { entries, type Scope } from '../lib/stores/entries.svelte';
   import { shell } from '../lib/stores/shell.svelte';
   import { Task } from '../lib/task.svelte';
-  import { announce, arm, toast } from '../lib/ui.svelte';
+  import { announce, arm, media, toast } from '../lib/ui.svelte';
   import Article from '../reader/Article.svelte';
   import ListPane from '../reader/ListPane.svelte';
   import Sidebar from '../reader/Sidebar.svelte';
   import { refreshFeed } from '../reader/status';
 
-  const drawer = new MediaQuery('(width < 64em)');
+  const drawer = media('(width < 64em)');
   let navOpen = $state(false);
   let zen = $state(false);
   /** Key of the scope whose refresh is running: another scope can start its own. */
@@ -77,7 +76,7 @@
       arm.clear();
       navOpen = false;
       void entries.load(s);
-      root?.querySelector('.pane--list')?.scrollTo(0, 0);
+      root?.querySelector('.pane--list .pane__scroll')?.scrollTo(0, 0);
     });
   });
 
@@ -92,7 +91,7 @@
       void entries.open(id);
       void tick().then(() => {
         document.getElementById(`entry-${id}`)?.scrollIntoView({ block: 'nearest' });
-        root?.querySelector('.pane--article')?.scrollTo(0, 0);
+        root?.querySelector('.pane--article .pane__scroll')?.scrollTo(0, 0);
       });
     });
   });
@@ -301,6 +300,9 @@
   <Article
     {entry}
     detail={entries.detailOf(entryId)}
+    loading={entries.detail.is === 'loading'}
+    loadError={entries.detail.is === 'failed' ? errorLead(entries.detail.error) : null}
+    onretry={() => entryId && void entries.open(entryId)}
     prev={idx > 0 ? entries.items[idx - 1] : undefined}
     next={idx >= 0 ? entries.items[idx + 1] : undefined}
     pos={idx + 1}
@@ -314,7 +316,7 @@
     onzen={toggleZen}
     {full}
     fullBusy={entries.full.is === 'fetching'}
-    fullError={entries.full.is === 'failed' ? errorText(entries.full.error) : null}
+    fullError={entries.full.is === 'failed' ? errorLead(entries.full.error) : null}
     onfull={() => act('fulltext')}
   />
 </div>

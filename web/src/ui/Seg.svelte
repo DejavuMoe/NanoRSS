@@ -12,7 +12,17 @@
 <div class="tabs" role={label ? 'radiogroup' : undefined} aria-label={label}>
   {#each items as [v, text] (v)}
     <label class="tabs__item"
-      ><input type="radio" class="tabs__radio" {name} value={v} bind:group={value} onchange={() => onchange?.(v)} />{text}</label
+      ><input
+        type="radio"
+        class="tabs__radio"
+        {name}
+        value={v}
+        checked={value === v}
+        onchange={() => {
+          value = v;
+          onchange?.(v);
+        }}
+      />{text}</label
     >
   {/each}
 </div>

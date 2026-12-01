@@ -11,7 +11,6 @@
   import PassInput from '../ui/PassInput.svelte';
   import Rich from '../ui/Rich.svelte';
 
-  const IDENT = { autocorrect: 'off', autocapitalize: 'none', spellcheck: false } as const;
   const v = new Validator();
   let form: HTMLFormElement;
   let token = $state('');
@@ -44,10 +43,10 @@
       </p>
     </div>
     <Field id="s-token" label={tr('设置令牌')} error={v.errors['s-token']}>
-      <input class="input input--mono" id="s-token" name="setup_token" autocomplete="one-time-code" required bind:value={token} {...IDENT} />
+      <input class="input input--mono" id="s-token" name="setup_token" autocomplete="one-time-code" required bind:value={token} autocorrect="off" autocapitalize="none" spellcheck="false" />
     </Field>
     <Field id="s-user" label={tr('用户名')} error={v.errors['s-user']}>
-      <input class="input" id="s-user" name="username" autocomplete="username" maxlength="64" required bind:value={username} {...IDENT} />
+      <input class="input" id="s-user" name="username" autocomplete="username" maxlength="64" required bind:value={username} autocorrect="off" autocapitalize="none" spellcheck="false" />
     </Field>
     <Field id="s-pass" label={tr('密码')} hint={tr('至少 12 个字符，不能与用户名相同')} error={v.errors['s-pass']}>
       <PassInput id="s-pass" name="password" autocomplete="new-password" minlength={12} required data-differs="s-user" bind:value={password} />

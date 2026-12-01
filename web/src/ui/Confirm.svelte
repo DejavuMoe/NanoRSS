@@ -2,7 +2,6 @@
   // A control that confirms in place (see `arm` in lib/ui.svelte.ts). The trigger keeps its box while armed, and
   // Cancel + Confirm are laid over its neighbours from its end edge, so nothing in the row moves.
   import { tick, type Snippet } from 'svelte';
-  import type { HTMLButtonAttributes } from 'svelte/elements';
   import { tr } from '../lib/i18n.svelte';
   import { arm, armed } from '../lib/ui.svelte';
 
@@ -19,7 +18,8 @@
     run,
     el = $bindable(),
     children,
-    ...rest
+    disabled,
+    'data-del': del,
   }: {
     /** Identifies this confirmation; only one is armed at a time. */
     key: string;
@@ -40,7 +40,10 @@
     run: () => unknown;
     el?: HTMLButtonElement;
     children: Snippet;
-  } & HTMLButtonAttributes = $props();
+    disabled?: boolean;
+    /** Hook the page finds the trigger by, to give it the focus back. */
+    'data-del'?: number;
+  } = $props();
 
   let root = $state<HTMLElement>();
   let busy = $state(false);
@@ -74,8 +77,9 @@
     aria-keyshortcuts={tipKey && aria(tipKey)}
     aria-expanded={on}
     inert={on}
-    onclick={() => arm.set(key)}
-    {...rest}>{@render children()}</button
+    data-del={del}
+    {disabled}
+    onclick={() => arm.set(key)}>{@render children()}</button
   >
   {#if on}
     <span class="arm__live" role="group" aria-label={confirm} use:armed={{ root: () => root, refocus: back, running: () => busy || running }}>

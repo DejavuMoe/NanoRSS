@@ -4,6 +4,9 @@
 import { ApiError } from './api/client';
 import { tr } from './i18n.svelte';
 
+/** The error as the first of two sentences: without a full stop of its own. */
+export const errorLead = (e: unknown): string => errorText(e).replace(/[。.]$/, '');
+
 export function errorText(e: unknown): string {
   if (!(e instanceof ApiError)) return e instanceof Error ? e.message : String(e);
   const m = e.message;

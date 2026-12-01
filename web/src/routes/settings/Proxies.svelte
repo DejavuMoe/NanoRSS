@@ -19,7 +19,6 @@
   import Rich from '../../ui/Rich.svelte';
   import Seg from '../../ui/Seg.svelte';
 
-  const IDENT = { autocorrect: 'off', autocapitalize: 'none', spellcheck: false } as const;
   const SCHEMES: [ProxyScheme, string][] = [
     ['socks5h', 'socks5h'],
     ['socks5', 'socks5'],
@@ -131,13 +130,13 @@
             <Seg name="scheme" items={SCHEMES} bind:value={f.scheme} />
           </fieldset>
           <Field id="px-host" label={tr('主机')} req error={v.errors['px-host']}>
-            <input class="input" id="px-host" required placeholder="warpsocks" bind:value={f.host} {...IDENT} />
+            <input class="input" id="px-host" required placeholder="warpsocks" bind:value={f.host} autocorrect="off" autocapitalize="none" spellcheck="false" />
           </Field>
           <Field id="px-port" label={tr('端口')} req error={v.errors['px-port']}>
             <NumInput id="px-port" min="1" max="65535" required bind:value={f.port} />
           </Field>
           <Field id="px-user" label={tr('用户名')}>
-            <input class="input" id="px-user" autocomplete="off" bind:value={f.username} {...IDENT} />
+            <input class="input" id="px-user" autocomplete="off" bind:value={f.username} autocorrect="off" autocapitalize="none" spellcheck="false" />
           </Field>
           <Field id="px-pass" label={tr('密码')} hint={editing ? tr('留空则保留原密码') : tr('加密存储')}>
             <PassInput id="px-pass" autocomplete="new-password" bind:value={f.password} />
