@@ -6,6 +6,8 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-01
+
 ### English
 
 **Changed**
