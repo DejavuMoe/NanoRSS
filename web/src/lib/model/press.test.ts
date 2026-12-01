@@ -22,9 +22,10 @@ test('pressing Save right after emptying a field: nothing is drawn until the pre
   const log: string[] = [];
   g.down();
   g.run(() => log.push('checked')); // the field loses the focus to the button
-  assert.deepEqual(log, []);
+  // (lengths, not deepEqual with []: that would narrow `log` to an empty tuple for the lines below)
+  assert.equal(log.length, 0);
   g.up();
-  assert.deepEqual(log, [], 'not before the click that follows the release');
+  assert.equal(log.length, 0, 'not before the click that follows the release');
   log.push('click');
   g.afterClick();
   assert.deepEqual(log, ['click', 'checked']);
