@@ -1938,10 +1938,22 @@
     if (first) { var f = doc.getElementById(first); if (f) f.focus(); }
     return !first;
   }
+  // A field left by a press (on Save, on Sign in) is checked after that press, not in the middle of it: an error
+  // appearing between mouse-down and mouse-up moves the button from under the pointer, and the click misses it.
+  var pressing = false, leftField = null;
+  function pressEnded() {
+    pressing = false;
+    var el = leftField; leftField = null;
+    if (el) win.setTimeout(function () { if (el.isConnected && ui && ui.touched[el.id]) validateOne(el, true); }, 0);
+  }
+  doc.addEventListener('pointerdown', function () { pressing = true; }, true);
+  doc.addEventListener('pointerup', pressEnded, true);
+  doc.addEventListener('pointercancel', pressEnded, true);
+  win.addEventListener('blur', pressEnded);
   doc.addEventListener('focusout', function (ev) {
     var el = ev.target;
     if (rendering || !ui || !el.id || !el.willValidate || !ui.touched[el.id]) return;
-    validateOne(el, true);
+    if (pressing) leftField = el; else validateOne(el, true);
   });
 
   // Depth in the phone settings stack: reader 0, settings index 1, a section 2.
