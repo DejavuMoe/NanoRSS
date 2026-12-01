@@ -152,7 +152,7 @@
           "src/web/api_tests.rs (feed address, bulk, site icons, full text, publish_feeds, folder order)"
         ]
       },
-      "status": "needs-review"
+      "status": "approved"
     },
     {
       "id": "public-page",
