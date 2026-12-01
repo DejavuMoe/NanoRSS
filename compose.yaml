@@ -9,7 +9,7 @@
 # For production, put a TLS reverse proxy in front (README, "Reverse proxy").
 services:
   nanorss:
-    image: ghcr.io/dejavumoe/nanorss:v0.1.2
+    image: ghcr.io/dejavumoe/nanorss:v0.1.3
     restart: unless-stopped
     user: "65532:65532"
     read_only: true
