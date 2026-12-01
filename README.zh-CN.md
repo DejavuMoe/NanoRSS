@@ -1,4 +1,4 @@
-# NanoRSS
+# <img src="web/public/favicon.svg" width="32" height="32" alt="" align="top"> NanoRSS
 
 [English](README.md) · **简体中文**
 
