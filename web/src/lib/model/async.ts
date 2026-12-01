@@ -46,6 +46,40 @@ export function newest<T>(
   };
 }
 
+/**
+ * A value the user changes faster than it can be saved (an order, say). A change is on screen at once and saved
+ * with `newest()`. The server's answer is written back only when nothing newer is on screen; when a save fails,
+ * what the server last confirmed is put back and `failed` is told, once.
+ */
+export function optimistic<T>(io: {
+  /** what is on screen */
+  read: () => T;
+  write: (value: T) => void;
+  /** resolves with what the server has now */
+  save: (value: T) => Promise<T>;
+  failed: (error: unknown) => unknown;
+}): (value: T) => Promise<void> {
+  // what the server last confirmed, kept while something on screen is unsaved
+  let base: [T] | null = null;
+  const send = newest<T>(
+    async (value, last) => {
+      const got = await io.save(value);
+      if (last()) io.write(got);
+      base = last() ? null : [got];
+    },
+    (e) => {
+      if (base) io.write(base[0]);
+      base = null;
+      return io.failed(e);
+    },
+  );
+  return (value) => {
+    base ??= [io.read()];
+    io.write(value);
+    return send(value);
+  };
+}
+
 export function latest(): { begin: () => () => boolean; cancel: () => void } {
   let n = 0;
   return {

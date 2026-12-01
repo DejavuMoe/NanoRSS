@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { latest, newest, single } from './async.ts';
+import { latest, newest, optimistic, single } from './async.ts';
 import { deferred, tick } from './testing.ts';
 
 test('single: a call made while the action runs joins that run', async () => {
@@ -123,4 +123,74 @@ test('newest: a value handed over while the failure is being handled is still sa
   reload.resolve();
   await done;
   assert.deepEqual(sent, [1, 2]);
+});
+
+/** A screen value and a server that answers when told to. */
+function board(start: string) {
+  let screen = start;
+  const calls: { value: string; answer: ReturnType<typeof deferred<string>> }[] = [];
+  const failures: unknown[] = [];
+  const change = optimistic<string>({
+    read: () => screen,
+    write: (v) => (screen = v),
+    save: (value) => {
+      const answer = deferred<string>();
+      calls.push({ value, answer });
+      return answer.promise;
+    },
+    failed: (e) => failures.push(e),
+  });
+  return { change, calls, failures, screen: () => screen, call: (i: number) => calls[i] ?? assert.fail(`no call ${i}`) };
+}
+
+test('optimistic: a change is on screen before the server answers, and its answer is what stays', async () => {
+  const b = board('abc');
+  const done = b.change('bac');
+  assert.equal(b.screen(), 'bac');
+  b.call(0).answer.resolve('bac!');
+  await done;
+  assert.equal(b.screen(), 'bac!');
+});
+
+test('optimistic: quick changes are one more request, and the answer to the older one never shows', async () => {
+  const b = board('abc');
+  const done = b.change('bac');
+  void b.change('bca');
+  void b.change('cba');
+  assert.deepEqual(b.calls.map((c) => c.value), ['bac']);
+  b.call(0).answer.resolve('bac');
+  await tick();
+  // the list did not jump back to the first answer while the newest order was still unsaved
+  assert.equal(b.screen(), 'cba');
+  assert.deepEqual(b.calls.map((c) => c.value), ['bac', 'cba']);
+  b.call(1).answer.resolve('cba');
+  await done;
+  assert.equal(b.screen(), 'cba');
+});
+
+test('optimistic: a change that cannot be saved is taken back, and said once', async () => {
+  const b = board('abc');
+  const done = b.change('bac');
+  void b.change('bca');
+  b.call(0).answer.reject(new Error('offline'));
+  await done;
+  assert.equal(b.screen(), 'abc');
+  assert.equal(b.failures.length, 1);
+  assert.equal(b.calls.length, 1);
+});
+
+test('optimistic: after a failure the screen goes back to the last order the server confirmed, not the first', async () => {
+  const b = board('abc');
+  const done = b.change('bac');
+  void b.change('bca');
+  b.call(0).answer.resolve('bac');
+  await tick();
+  b.call(1).answer.reject(new Error('offline'));
+  await done;
+  assert.equal(b.screen(), 'bac');
+  // and the next change starts from there
+  const again = b.change('cab');
+  b.call(2).answer.resolve('cab');
+  await again;
+  assert.equal(b.screen(), 'cab');
 });

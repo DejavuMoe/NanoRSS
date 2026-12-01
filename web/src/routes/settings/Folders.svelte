@@ -4,7 +4,7 @@
   import type { Folder } from '../../lib/api/types';
   import { errorText } from '../../lib/errors';
   import { tr } from '../../lib/i18n.svelte';
-  import { newest } from '../../lib/model/async.ts';
+  import { optimistic } from '../../lib/model/async.ts';
   import { data } from '../../lib/stores/data.svelte';
   import { Task } from '../../lib/task.svelte';
   import { announce, toast } from '../../lib/ui.svelte';
@@ -70,23 +70,18 @@
     await tick();
     document.querySelector<HTMLElement>(`[data-rename="${f.id}"]`)?.focus();
   }
-  // The whole order is saved in one request (all of it or none), and only the newest order is sent.
-  const saveOrder = newest(
-    async (ids: number[], last) => {
-      const listed = await api<Folder[]>('PUT', '/folders/order', { ids });
-      if (last()) data.folders = listed;
-    },
-    (e) => {
-      toast(errorText(e));
-      return data.loadFolders().catch(() => {});
-    },
-  );
-  // The list moves at once; if the order cannot be saved it goes back to what the server has.
+  // The list moves at once. The whole order is saved in one request (all of it or none), the newest order only;
+  // if it cannot be saved the list goes back to the order the server last confirmed.
+  const reorder = optimistic<Folder[]>({
+    read: () => data.folders,
+    write: (list) => (data.folders = list),
+    save: (list) => api('PUT', '/folders/order', { ids: list.map((f) => f.id) }),
+    failed: (e) => toast(errorText(e)),
+  });
   function move(i: number, d: -1 | 1, el: HTMLButtonElement): void {
     const list = [...data.folders];
     list.splice(i + d, 0, ...list.splice(i, 1));
-    data.folders = list;
-    void saveOrder(list.map((f) => f.id));
+    void reorder(list);
     // the row moved with its button; at either end that button is now disabled, its neighbour is not
     void tick().then(() => ((el.disabled ? (d < 0 ? el.nextElementSibling : el.previousElementSibling) : el) as HTMLElement | null)?.focus());
   }
