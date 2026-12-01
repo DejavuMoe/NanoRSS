@@ -34,6 +34,7 @@ pub struct Body {
     hide_source_urls: Option<bool>,
     noindex: Option<bool>,
     publish_opml: Option<bool>,
+    publish_feeds: Option<bool>,
     max_items: Option<i64>,
     /// A custom slug; on update, replaces the current one.
     slug: Option<String>,
@@ -72,6 +73,7 @@ impl Body {
         s.hide_source_urls = self.hide_source_urls.unwrap_or(s.hide_source_urls);
         s.noindex = self.noindex.unwrap_or(s.noindex);
         s.publish_opml = self.publish_opml.unwrap_or(s.publish_opml);
+        s.publish_feeds = self.publish_feeds.unwrap_or(s.publish_feeds);
         Ok(s)
     }
 
@@ -94,6 +96,7 @@ fn defaults() -> Settings {
         hide_source_urls: true,
         noindex: true,
         publish_opml: false,
+        publish_feeds: true,
         max_items: 50,
     }
 }

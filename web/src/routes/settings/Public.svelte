@@ -8,8 +8,9 @@
   import { errorText } from '../../lib/errors';
   import { tr } from '../../lib/i18n.svelte';
   import { data } from '../../lib/stores/data.svelte';
-  import { announce, confirmer, toast } from '../../lib/ui.svelte';
+  import { announce, toast } from '../../lib/ui.svelte';
   import { Validator } from '../../lib/validate.svelte';
+  import Confirm from '../../ui/Confirm.svelte';
   import Field from '../../ui/Field.svelte';
   import Group from '../../ui/Group.svelte';
   import Icon from '../../ui/Icon.svelte';
@@ -24,7 +25,18 @@
 
   type Form = Pick<
     Collection,
-    'enabled' | 'slug' | 'title' | 'description' | 'show_content' | 'max_items' | 'hide_source_urls' | 'noindex' | 'publish_opml' | 'feed_ids' | 'folder_ids'
+    | 'enabled'
+    | 'slug'
+    | 'title'
+    | 'description'
+    | 'show_content'
+    | 'max_items'
+    | 'hide_source_urls'
+    | 'noindex'
+    | 'publish_opml'
+    | 'publish_feeds'
+    | 'feed_ids'
+    | 'folder_ids'
   >;
   const pick = (c: Form): Form => ({
     enabled: c.enabled,
@@ -36,6 +48,7 @@
     hide_source_urls: c.hide_source_urls,
     noindex: c.noindex,
     publish_opml: c.publish_opml,
+    publish_feeds: c.publish_feeds,
     feed_ids: [...c.feed_ids],
     folder_ids: [...c.folder_ids],
   });
@@ -49,6 +62,7 @@
     hide_source_urls: true,
     noindex: true,
     publish_opml: false,
+    publish_feeds: true,
     feed_ids: [],
     folder_ids: [],
   };
@@ -82,9 +96,9 @@
   const home = $derived(col ? `${location.origin}/p/${col.slug}` : '');
   const links = $derived([
     [tr('网页'), home, true],
-    ['RSS', `${home}/feed.xml`, true],
-    ['Atom', `${home}/feed.atom`, true],
-    ['JSON Feed', `${home}/feed.json`, true],
+    ['RSS', `${home}/feed.xml`, !!col?.publish_feeds],
+    ['Atom', `${home}/feed.atom`, !!col?.publish_feeds],
+    ['JSON Feed', `${home}/feed.json`, !!col?.publish_feeds],
     ['OPML', `${home}/subscriptions.opml`, !!col?.publish_opml],
   ] as const);
   const live = $derived(!!col?.enabled);
@@ -104,7 +118,6 @@
     try {
       use(col ? await api<Collection>('PATCH', `/collections/${col.id}`, body) : await api<Collection>('POST', '/collections', body));
       saveText?.focus();
-      toast(tr('已保存'));
     } catch (e) {
       const t = errorText(e);
       if (/slug/.test((e as Error).message)) v.fail('slug', t);
@@ -118,26 +131,25 @@
     v.reset();
     saveText?.focus();
   }
-  function rotate(el: HTMLElement): void {
+  // The address rows change in place: that is the result.
+  async function rotate(): Promise<void> {
     if (!col) return;
-    const id = col.id;
-    confirmer.ask(el, {
-      key: 'rotate',
-      title: tr('更换公开地址？'),
-      body: tr('旧链接会立即失效，已经订阅的人需要改用新地址。'),
-      confirm: tr('更换地址'),
-      run: async () => {
-        try {
-          const x = await api<Collection>('PATCH', `/collections/${id}`, { rotate_slug: true });
-          col = x;
-          base.slug = x.slug;
-          c.slug = x.slug;
-          toast(tr('已更换地址，旧链接已失效'));
-        } catch (e) {
-          toast(errorText(e));
-        }
-      },
-    });
+    try {
+      const x = await api<Collection>('PATCH', `/collections/${col.id}`, { rotate_slug: true });
+      col = x;
+      base.slug = x.slug;
+      c.slug = x.slug;
+      announce(tr('已更换地址，旧链接已失效'));
+    } catch (e) {
+      toast(errorText(e));
+    }
+  }
+  // "Uncategorised" is not a folder: its checkbox picks the feeds that are there now, one by one.
+  const loose = $derived(data.feedsIn(null).filter((f) => !priv(f)));
+  const looseOn = $derived(loose.filter((f) => c.feed_ids.includes(f.id)).length);
+  function toggleLoose(on: boolean): void {
+    const ids = new Set(loose.map((f) => f.id));
+    c.feed_ids = [...c.feed_ids.filter((x) => !ids.has(x)), ...(on ? ids : [])];
   }
   async function copy(text: string): Promise<void> {
     try {
@@ -175,7 +187,7 @@
     {/if}
   {/snippet}
 </PageHead>
-<div bind:this={root} use:v.attach>
+<div class="settings__set" bind:this={root} use:v.attach>
   <Group title={tr('发布')}>
     <SwitchRow label={tr('公开这个页面')} hint={tr('关闭后，公开地址和订阅源都返回 404')} bind:checked={c.enabled} />
     <div class="srow srow--stack">
@@ -197,12 +209,8 @@
             /></span
           >
           {#if col}
-            <button
-              type="button"
-              class="btn"
-              aria-haspopup="dialog"
-              aria-expanded={confirmer.open('rotate')}
-              onclick={(ev) => rotate(ev.currentTarget)}><Icon id="refresh" /><span class="btn__label">{tr('随机地址')}</span></button
+            <Confirm key="rotate" cls="btn" confirm={tr('更换地址')} note={tr('旧链接会立即失效')} big run={rotate}
+              ><Icon id="refresh" /><span class="btn__label">{tr('随机地址')}</span></Confirm
             >
           {/if}
         </div>
@@ -252,9 +260,18 @@
         {#each data.feedsIn(fo.id) as f (f.id)}{@render member(f, on)}{/each}
       {/each}
       {#if data.feedsIn(null).length}
-        <div class="member member--folder member--heading">
-          <span class="member__lead" aria-hidden="true"></span><Icon id="folder" cls="member__icon" /><span class="member__name">{tr('未分类')}</span>
-        </div>
+        <label class="member member--folder"
+          ><input
+            type="checkbox"
+            class="box"
+            checked={looseOn > 0 && looseOn === loose.length}
+            indeterminate={looseOn > 0 && looseOn < loose.length}
+            disabled={!loose.length}
+            onchange={(ev) => toggleLoose(ev.currentTarget.checked)}
+          /><Icon id="folder" cls="member__icon" /><span class="member__name">{tr('未分类')}</span><span class="member__note"
+            >{tr('不含以后新增的订阅')}</span
+          ></label
+        >
         {#each data.feedsIn(null) as f (f.id)}{@render member(f, false)}{/each}
       {/if}
     </div>
@@ -285,6 +302,7 @@
     <Srow id="max-items" label={tr('最多输出')} hint={tr('更早的文章不会出现在页面和订阅源中')} error={v.errors['max-items']}>
       <NumInput id="max-items" unit={tr('篇')} min="1" max="500" required bind:value={c.max_items} />
     </Srow>
+    <SwitchRow label={tr('提供订阅源')} hint={tr('关闭后，RSS、Atom 和 JSON Feed 地址返回 404，页面上也不再列出它们')} bind:checked={c.publish_feeds} />
     <SwitchRow label={tr('隐藏来源网站与订阅地址')} hint={tr('只显示订阅名称')} bind:checked={c.hide_source_urls} />
     <SwitchRow label={tr('禁止搜索引擎索引')} bind:checked={c.noindex} />
     <SwitchRow label={tr('公开 OPML')} hint={tr('会暴露所选订阅的地址')} bind:checked={c.publish_opml} />

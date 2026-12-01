@@ -12,7 +12,6 @@
   import AddDialog from './dialogs/AddDialog.svelte';
   import HelpDialog from './dialogs/HelpDialog.svelte';
   import Palette from './dialogs/Palette.svelte';
-  import ConfirmPop from './ui/ConfirmPop.svelte';
   import Icon from './ui/Icon.svelte';
   import Notice from './ui/Notice.svelte';
   import Toasts from './ui/Toasts.svelte';
@@ -76,5 +75,4 @@
   <HelpDialog />
 {/if}
 
-<ConfirmPop />
 <Toasts />

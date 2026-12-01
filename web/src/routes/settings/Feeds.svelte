@@ -1,57 +1,78 @@
 <script lang="ts">
-  // Subscriptions grouped by folder: filter by text or status, refresh or resume a row, edit one inline.
-  import { api } from '../../lib/api/client';
+  // Subscriptions grouped by folder. A row says what the subscription is and whether it is healthy, then only the
+  // settings that differ from the defaults; the address and the schedule are in the editor. A group folds and its
+  // checkbox picks everything in it. Picking any row brings up the bulk bar. Unsubscribing confirms in place and
+  // leaves a receipt where the row was.
+  import { tick } from 'svelte';
+  import { api, ApiError } from '../../lib/api/client';
   import type { Feed } from '../../lib/api/types';
   import { errorText } from '../../lib/errors';
-  import { duration, num, relative } from '../../lib/format';
+  import { duration, hostname, relative } from '../../lib/format';
   import { tr, trc } from '../../lib/i18n.svelte';
-  import { folderId, folderOptions, network, networkOptions, networkValue } from '../../lib/options';
+  import { folderId, folderOptions, network, networkOptions, networkValue, type Opt } from '../../lib/options';
   import { router } from '../../lib/router.svelte';
   import { data } from '../../lib/stores/data.svelte';
   import { shell } from '../../lib/stores/shell.svelte';
-  import { confirmer, toast } from '../../lib/ui.svelte';
+  import { announce, arm, armed, flash, flashes, toast } from '../../lib/ui.svelte';
   import { Validator } from '../../lib/validate.svelte';
   import { feedStatus, proxyLabel, refreshFeed } from '../../reader/status';
   import Dropdown from '../../ui/Dropdown.svelte';
   import Field from '../../ui/Field.svelte';
   import Icon from '../../ui/Icon.svelte';
   import IconButton from '../../ui/IconButton.svelte';
+  import Modal from '../../ui/Modal.svelte';
   import Mono from '../../ui/Mono.svelte';
   import Notice from '../../ui/Notice.svelte';
   import NumInput from '../../ui/NumInput.svelte';
   import PageHead from '../../ui/PageHead.svelte';
   import Status from '../../ui/Status.svelte';
 
+  /** Unsubscribing this many at once asks for the number to be typed. */
+  const BULK_GATE = 10;
+  const groupKey = (f: Feed): string => (f.folder_id == null ? 'none' : String(f.folder_id));
+
   let query = $state('');
   let problemsOnly = $state(router.query.get('status') === 'problems');
+  // 'all', 'none' (uncategorised) or a folder id; ?folder= comes from the Folders page
+  let folder = $state(router.query.get('folder') ?? 'all');
   let editing = $state<number | null>(null);
   let busy = $state<Record<number, boolean>>({});
   let search = $state<HTMLInputElement>();
+  let folded = $state<Record<string, boolean>>({});
+  let sel = $state<Record<number, boolean>>({});
 
+  const folderFilter = $derived<Opt[]>([
+    ['all', tr('全部文件夹')],
+    ...data.folders.map((f): Opt => [String(f.id), f.name]),
+    ['none', tr('未分类')],
+  ]);
   const list = $derived.by(() => {
     const q = query.trim().toLowerCase();
     return (problemsOnly ? data.problems : data.feeds).filter(
-      (f) => !q || f.title.toLowerCase().includes(q) || f.url.toLowerCase().includes(q),
+      (f) => (folder === 'all' || groupKey(f) === folder) && (!q || f.title.toLowerCase().includes(q) || f.url.toLowerCase().includes(q)),
     );
   });
   const groups = $derived(
-    [
-      ...data.folders.map((fo) => ({ key: fo.id, name: fo.name, feeds: list.filter((f) => f.folder_id === fo.id) })),
-      { key: 0, name: tr('未分类'), feeds: list.filter((f) => f.folder_id == null) },
-    ].filter((g) => g.feeds.length),
+    [...data.folders.map((fo) => ({ key: String(fo.id), name: fo.name })), { key: 'none', name: tr('未分类') }]
+      .map((g) => ({ ...g, feeds: list.filter((f) => groupKey(f) === g.key), receipts: receipts.filter((r) => r.where === g.key) }))
+      .filter((g) => g.feeds.length || g.receipts.length),
   );
+  const picked = $derived(data.feeds.filter((f) => sel[f.id]));
 
-  // the editor's working copy
+  /* ---------- the editor ---------- */
+
   const v = new Validator();
   let form = $state<HTMLFormElement>();
-  let ed = $state({ title: '', folder: '', net: 'inherit', interval: 0 as number | null, enabled: true });
+  let ed = $state({ url: '', title: '', folder: '', net: 'inherit', interval: 0 as number | null, enabled: true });
   let saving = $state(false);
   function edit(f: Feed | null): void {
-    confirmer.close();
+    arm.clear();
     v.reset();
+    unsubFailed = null;
     editing = f && editing !== f.id ? f.id : null;
     if (f && editing)
       ed = {
+        url: f.url,
         title: f.user_title ?? '',
         folder: f.folder_id == null ? '' : String(f.folder_id),
         net: networkValue(f.proxy_mode, f.proxy_id),
@@ -65,11 +86,14 @@
   $effect(() => {
     if (initial) document.querySelector('.table__row.is-open')?.scrollIntoView({ block: 'center' });
   });
+  const focusEdit = (id: number): Promise<void> => tick().then(() => document.querySelector<HTMLElement>(`[data-edit="${id}"]`)?.focus());
 
   async function save(ev: SubmitEvent, f: Feed): Promise<void> {
     ev.preventDefault();
     if (saving || !v.check(form)) return;
     saving = true;
+    const url = ed.url.trim();
+    const moved = !f.github && url !== f.url;
     try {
       const min = Number(ed.interval) || 0;
       data.putFeed(
@@ -79,12 +103,17 @@
           ...network(ed.net),
           enabled: ed.enabled,
           interval: min ? min * 60 : null,
+          ...(moved ? { url } : {}),
         }),
       );
       editing = null;
-      toast(tr('已保存'));
+      flash(`f${f.id}`, moved ? tr('已保存，正在从新地址抓取') : tr('已保存'));
+      void focusEdit(f.id);
     } catch (e) {
-      toast(errorText(e));
+      if (e instanceof ApiError && (e.code === 'duplicate' || e.code === 'invalid_url')) {
+        v.fail('ef-url', e.code === 'duplicate' ? tr('已经订阅了这个地址') : errorText(e));
+        document.getElementById('ef-url')?.focus();
+      } else toast(errorText(e));
     } finally {
       saving = false;
     }
@@ -98,33 +127,184 @@
   async function refreshAll(): Promise<void> {
     try {
       await api('POST', '/feeds/refresh');
-      toast(tr('已将全部订阅加入抓取队列'));
+      flash('feeds', tr('已将全部订阅加入抓取队列'));
     } catch (e) {
       toast(errorText(e));
     }
   }
-  function unsubscribe(el: HTMLElement, f: Feed): void {
-    confirmer.ask(el, {
-      key: `unsub${f.id}`,
-      title: tr('退订「{name}」？', { name: f.title }),
-      confirm: tr('退订'),
-      run: async () => {
-        try {
-          await api('DELETE', `/feeds/${f.id}`);
-          data.feeds = data.feeds.filter((x) => x.id !== f.id);
-          editing = null;
-          void data.loadCounters();
-          search?.focus();
-          toast(tr('已退订 {name}', { name: f.title }));
-        } catch (e) {
-          toast(errorText(e));
-        }
-      },
-    });
+
+  /* ---------- unsubscribe: confirm in place, then a receipt where the row was ---------- */
+
+  interface Receipt {
+    id: number;
+    feeds: Feed[];
+    /** Group key, or 'top' for a bulk action. */
+    where: string;
+  }
+  let receipts = $state<Receipt[]>([]);
+  let seq = 0;
+  let unsubBusy = $state(false);
+  let unsubFailed = $state<number | null>(null);
+
+  function receipt(feeds: Feed[], where: string): void {
+    const r = { id: ++seq, feeds, where };
+    receipts.push(r);
+    // it leaves by itself, but not from under the pointer or the focus
+    const wait = (ms: number): void => {
+      setTimeout(() => {
+        const el = document.querySelector(`[data-receipt="${r.id}"]`);
+        if (el && (el.matches(':hover') || el.contains(document.activeElement))) return wait(2000);
+        receipts = receipts.filter((x) => x.id !== r.id);
+      }, ms);
+    };
+    wait(8000);
+    void tick().then(() => document.querySelector<HTMLElement>(`[data-receipt="${r.id}"] button`)?.focus());
+  }
+  async function unsubscribe(f: Feed): Promise<void> {
+    if (unsubBusy || !arm.ready()) return;
+    unsubBusy = true;
+    try {
+      await api('DELETE', `/feeds/${f.id}`);
+      data.feeds = data.feeds.filter((x) => x.id !== f.id);
+      delete sel[f.id];
+      editing = null;
+      void data.loadCounters();
+      receipt([f], groupKey(f));
+      announce(tr('已退订「{name}」，文章已删除', { name: f.title }));
+    } catch (e) {
+      unsubFailed = f.id;
+      void tick().then(() => document.querySelector<HTMLElement>('.table__edit [data-unsub]')?.focus());
+      announce(tr('退订失败：{error}', { error: errorText(e) }));
+    } finally {
+      unsubBusy = false;
+      arm.clear();
+    }
+  }
+  // Subscribes again with the same address and settings. The deleted articles do not come back, hence not "undo".
+  async function resubscribe(r: Receipt): Promise<void> {
+    receipts = receipts.filter((x) => x.id !== r.id);
+    let first: number | null = null;
+    for (const f of r.feeds.filter((x) => !x.github)) {
+      try {
+        let n = await api<Feed>('POST', '/feeds', {
+          url: f.url,
+          folder_id: data.folderById.has(f.folder_id ?? -1) ? f.folder_id : null,
+          proxy_mode: f.proxy_mode,
+          proxy_id: f.proxy_id,
+          title: f.user_title,
+        });
+        if (f.interval_override) n = await api<Feed>('PATCH', `/feeds/${n.id}`, { interval: f.interval_override });
+        data.putFeed(n);
+        first ??= n.id;
+      } catch (e) {
+        toast(tr('无法重新订阅 {name}：{error}', { name: f.title, error: errorText(e) }));
+      }
+    }
+    void data.loadCounters();
+    if (first != null) {
+      announce(tr('已重新订阅'));
+      void focusEdit(first);
+    }
+  }
+
+  /* ---------- selection and bulk actions ---------- */
+
+  function pickGroup(feeds: Feed[], on: boolean): void {
+    for (const f of feeds) {
+      if (on) sel[f.id] = true;
+      else delete sel[f.id];
+    }
+  }
+  const ids = (): number[] => picked.map((f) => f.id);
+  async function bulk(body: Record<string, unknown>, done: (n: number) => string): Promise<void> {
+    try {
+      const feeds = await api<Feed[]>('PATCH', '/feeds/bulk', { ids: ids(), ...body });
+      for (const f of feeds) data.putFeed(f);
+      flash('bulk', done(feeds.length), 3200);
+    } catch (e) {
+      toast(errorText(e));
+    }
+  }
+  const moveTo = (value: string): Promise<void> =>
+    bulk({ folder_id: folderId(value) }, (n) =>
+      tr('已将 {n} 个订阅移动到「{name}」', { n, name: value ? (data.folderById.get(Number(value))?.name ?? '') : tr('未分类') }),
+    );
+  const setNetwork = (value: string): Promise<void> => bulk(network(value), (n) => tr('已更新 {n} 个订阅的网络设置', { n }));
+  const setEnabled = (on: boolean): Promise<void> =>
+    bulk({ enabled: on }, (n) => (on ? tr('已恢复 {n} 个订阅，正在抓取', { n }) : tr('已暂停 {n} 个订阅', { n })));
+  let refreshing = $state(false);
+  async function bulkRefresh(): Promise<void> {
+    if (refreshing) return;
+    refreshing = true;
+    try {
+      await api('POST', '/feeds/bulk/refresh', { ids: ids() });
+      flash('bulk', tr('已将 {n} 个订阅加入抓取队列', { n: picked.length }), 3200);
+    } catch (e) {
+      toast(errorText(e));
+    } finally {
+      refreshing = false;
+    }
+  }
+
+  // Many at once is heavier than one: a dialog that lists what will go, focus on Cancel, and from BULK_GATE up the number typed.
+  const bv = new Validator();
+  let bulkForm = $state<HTMLFormElement>();
+  let bulkOpen = $state(false);
+  let bulkBusy = $state(false);
+  let typed = $state('');
+  async function bulkUnsubscribe(ev: SubmitEvent): Promise<void> {
+    ev.preventDefault();
+    const gone = picked;
+    if (bulkBusy || !gone.length) return;
+    if (gone.length >= BULK_GATE && typed.trim() !== String(gone.length)) {
+      bv.fail('bulk-n', tr('请输入 {n}', { n: gone.length }));
+      document.getElementById('bulk-n')?.focus();
+      return;
+    }
+    bulkBusy = true;
+    try {
+      await api('POST', '/feeds/bulk/delete', { ids: gone.map((f) => f.id) });
+      const dead = new Set(gone.map((f) => f.id));
+      data.feeds = data.feeds.filter((f) => !dead.has(f.id));
+      sel = {};
+      editing = null;
+      bulkOpen = false;
+      void data.loadCounters();
+      receipt(gone, 'top');
+      announce(tr('已退订 {n} 个订阅，文章已删除', { n: gone.length }));
+    } catch (e) {
+      toast(errorText(e));
+    } finally {
+      bulkBusy = false;
+    }
   }
 </script>
 
-<PageHead title={tr('订阅')} desc={tr('{n} 个订阅，{unread} 篇未读', { n: data.feeds.length, unread: data.unread })}>
+{#snippet receiptRows(where: string)}
+  {#each receipts.filter((r) => r.where === where) as r (r.id)}
+    <li class="table__row table__row--center table__receipt" data-receipt={r.id}>
+      <Icon id="check" cls="table__receipt-icon" />
+      <span class="table__receipt-text"
+        >{r.feeds.length === 1
+          ? tr('已退订「{name}」，文章已删除', { name: r.feeds[0]!.title })
+          : tr('已退订 {n} 个订阅，文章已删除', { n: r.feeds.length })}</span
+      >
+      {#if r.feeds.some((f) => !f.github)}
+        <button type="button" class="btn btn--sm" onclick={() => resubscribe(r)}>{tr('重新订阅')}</button>
+      {/if}
+      <IconButton
+        icon="x"
+        label={tr('关闭')}
+        onclick={() => {
+          receipts = receipts.filter((x) => x.id !== r.id);
+          search?.focus();
+        }}
+      />
+    </li>
+  {/each}
+{/snippet}
+
+<PageHead title={tr('订阅')} desc={flashes.feeds ?? tr('{n} 个订阅，{unread} 篇未读', { n: data.feeds.length, unread: data.unread })}>
   {#snippet actions()}
     <button type="button" class="btn" onclick={refreshAll}><Icon id="refresh" /><span class="btn__label">{tr('全部刷新')}</span></button>
     <button type="button" class="btn btn--primary" onclick={() => shell.open('add')}
@@ -146,89 +326,240 @@
       bind:this={search}
     /></span
   >
+  <span class="sr" id="ff-folder-label">{trc('field', '文件夹')}</span>
+  <Dropdown id="ff-folder" cls="dd--filter" options={folderFilter} bind:value={folder} onchange={() => edit(null)} />
+  <!-- "All" needs no number (the page header has it); the problem count sits in a badge of fixed minimum width -->
   <div class="tabs" role="group" aria-label={tr('状态')}>
-    <button type="button" class="tabs__item" aria-pressed={!problemsOnly} onclick={() => (problemsOnly = false)}
-      >{tr('全部')}<span class="tabs__count">{num(data.feeds.length)}</span></button
-    >
+    <button type="button" class="tabs__item" aria-pressed={!problemsOnly} onclick={() => (problemsOnly = false)}>{tr('全部')}</button>
     <button type="button" class="tabs__item" aria-pressed={problemsOnly} onclick={() => (problemsOnly = true)}
-      >{tr('异常')}<span class="tabs__count">{num(data.problems.length)}</span></button
+      >{tr('异常')}{#if data.problems.length}<span class="tabs__badge">{data.problems.length}</span>{/if}</button
     >
   </div>
 </div>
-{#if groups.length}
-  <ul class="table">
+{#if groups.length || receipts.length}
+  <ul class="table table--select">
+    {@render receiptRows('top')}
     {#each groups as g (g.key)}
-      <li class="table__group"><span>{g.name}</span><span class="count">{g.feeds.length}</span></li>
-      {#each g.feeds as f (f.id)}
-        {@const open = editing === f.id}
-        {@const st = feedStatus(f)}
-        <li class="table__row" class:is-off={!f.enabled} class:is-open={open}>
-          <div class="table__main">
-            <div class="table__title">
-              <Mono title={f.title} /><a class="table__name" href="/feed/{f.id}" dir="auto">{f.title}</a>
-              {#if f.github}<span class="tag">GitHub</span>{/if}
-              {#if f.github?.private}<span class="tag tag--warn">{tr('非公开')}</span>{/if}
+      {@const open = !folded[g.key]}
+      {@const n = g.feeds.filter((f) => sel[f.id]).length}
+      <li class="table__group">
+        <input
+          type="checkbox"
+          class="box"
+          checked={n > 0 && n === g.feeds.length}
+          indeterminate={n > 0 && n < g.feeds.length}
+          disabled={!g.feeds.length}
+          aria-label={tr('选择「{name}」中的全部订阅', { name: g.name })}
+          onchange={(ev) => pickGroup(g.feeds, ev.currentTarget.checked)}
+        />
+        <button type="button" class="table__fold" aria-expanded={open} onclick={() => (folded[g.key] = open)}
+          ><Icon id="chevron-right" /><span class="table__foldname">{g.name}</span><span class="count">{g.feeds.length}</span></button
+        >
+        {#if n}<span class="table__picked">{tr('已选 {n} 个', { n })}</span>{/if}
+      </li>
+      {@render receiptRows(g.key)}
+      {#if open}
+        {#each g.feeds as f (f.id)}
+          {@const editingThis = editing === f.id}
+          {@const key = `unsub${f.id}`}
+          <li class="table__row table__row--feed" class:is-off={!f.enabled} class:is-open={editingThis} class:is-picked={sel[f.id]}>
+            <input
+              type="checkbox"
+              class="box"
+              checked={!!sel[f.id]}
+              aria-label={tr('选择 {name}', { name: f.title })}
+              onchange={(ev) => pickGroup([f], ev.currentTarget.checked)}
+            />
+            <Mono title={f.title} />
+            <div class="table__main">
+              <div class="table__title">
+                <a class="table__name" href="/feed/{f.id}" dir="auto">{f.title}</a>
+                {#if f.github}<span class="tag">GitHub</span>{/if}
+                {#if f.github?.private}<span class="tag tag--warn">{tr('非公开')}</span>{/if}
+              </div>
+              <div class="table__sub">
+                <span class="table__host">{hostname(f.url)}</span>
+                {#if flashes[`f${f.id}`]}
+                  <span class="status status--ok"><span class="status__dot" aria-hidden="true"></span>{flashes[`f${f.id}`]}</span>
+                {:else}<Status feed={f} />{/if}
+                {#if f.interval_override}<span>{tr('每 {duration}', { duration: duration(f.interval_override) })}</span>{/if}
+                {#if f.proxy_mode !== 'inherit'}<span>{proxyLabel(f)}</span>{/if}
+              </div>
             </div>
-            <div class="table__url table__indent">{f.url}</div>
-            <div class="table__sub table__indent">
-              <Status feed={f} /><span>{f.interval_override ? tr('每 {duration}', { duration: duration(f.interval_override) }) : tr('自适应间隔')}</span>
-              {#if f.enabled}<span>{tr('下次 {time}', { time: relative(f.next_fetch_at) })}</span>{/if}
-              <span>{proxyLabel(f)}</span>
-            </div>
-          </div>
-          <div class="table__actions">
-            {#if f.enabled}
-              <IconButton icon="refresh" label={tr('刷新 {name}', { name: f.title })} busy={busy[f.id]} onclick={() => refresh(f)} />
-            {:else}
-              <IconButton icon="play" label={tr('恢复抓取 {name}', { name: f.title })} busy={busy[f.id]} onclick={() => refresh(f, true)} />
-            {/if}
-            <IconButton icon="edit" label={tr('编辑 {name}', { name: f.title })} aria-expanded={open} onclick={() => edit(f)} />
-          </div>
-          {#if open}
-            <form method="post" novalidate class="table__edit" bind:this={form} use:v.attach onsubmit={(ev) => save(ev, f)}>
-              {#if st.kind === 'error' || st.kind === 'paused'}
-                <Notice
-                  kind={st.kind === 'error' ? 'danger' : 'warn'}
-                  title={st.text}
-                  body={tr('上次成功 {success}，上次尝试 {attempt}', { success: relative(f.last_success_at), attempt: relative(f.last_fetched_at) })}
-                />
+            <div class="table__actions">
+              {#if f.enabled}
+                <IconButton icon="refresh" label={tr('刷新 {name}', { name: f.title })} busy={busy[f.id]} onclick={() => refresh(f)} />
+              {:else}
+                <IconButton icon="play" label={tr('恢复抓取 {name}', { name: f.title })} busy={busy[f.id]} onclick={() => refresh(f, true)} />
               {/if}
-              <div class="formgrid">
-                <Field id="ef-title" label={tr('标题')} hint={tr('留空则使用 Feed 自带的标题')}>
-                  <input class="input" id="ef-title" name="title" maxlength="300" placeholder={f.source_title} bind:value={ed.title} />
-                </Field>
-                <Field id="ef-folder" label={trc('field', '文件夹')}><Dropdown id="ef-folder" options={folderOptions()} bind:value={ed.folder} /></Field>
-                <Field id="ef-net" label={tr('网络')}><Dropdown id="ef-net" options={networkOptions()} bind:value={ed.net} /></Field>
-                <Field id="ef-interval" label={tr('抓取间隔')} hint={tr('0 表示按更新频率自适应')} error={v.errors['ef-interval']}>
-                  <NumInput id="ef-interval" unit={tr('分钟')} min="0" max="1440" bind:value={ed.interval} />
-                </Field>
-              </div>
-              <label class="check"
-                ><input type="checkbox" role="switch" class="switch" name="enabled" bind:checked={ed.enabled} /><span class="check__text"
-                  ><span class="check__label">{tr('启用抓取')}</span>{#if !f.enabled}<span class="check__hint">{tr('恢复启用会清除自动暂停并立即抓取')}</span>{/if}</span
-                ></label
-              >
-              <div class="formactions">
-                <button
-                  type="button"
-                  class="btn btn--danger"
-                  aria-haspopup="dialog"
-                  aria-expanded={confirmer.open(`unsub${f.id}`)}
-                  onclick={(ev) => unsubscribe(ev.currentTarget, f)}>{tr('退订')}</button
+              <IconButton icon="edit" label={tr('编辑 {name}', { name: f.title })} aria-expanded={editingThis} data-edit={f.id} onclick={() => edit(f)} />
+            </div>
+            {#if editingThis}
+              <form method="post" novalidate class="table__edit" bind:this={form} use:v.attach onsubmit={(ev) => save(ev, f)}>
+                {#if unsubFailed === f.id}
+                  <Notice kind="danger" role="alert" title={tr('退订失败')} body={tr('订阅没有变化，可以再试一次。')} />
+                {/if}
+                {#if !f.enabled || f.error_count > 0}
+                  <Notice
+                    kind={f.enabled ? 'danger' : 'warn'}
+                    title={feedStatus(f).text}
+                    body={tr('上次成功 {success}，上次尝试 {attempt}', { success: relative(f.last_success_at), attempt: relative(f.last_fetched_at) })}
+                  />
+                {:else}
+                  <p class="table__editmeta">
+                    {tr('上次成功 {success}', { success: relative(f.last_success_at) })}<span aria-hidden="true">·</span>{tr('下次 {time}', {
+                      time: relative(f.next_fetch_at),
+                    })}
+                  </p>
+                {/if}
+                <div class="formgrid">
+                  <div class="formgrid__wide">
+                    <Field
+                      id="ef-url"
+                      label={tr('订阅地址')}
+                      hint={f.github ? tr('由 GitHub 仓库决定，不能修改') : tr('修改后会立即重新抓取，已有文章保留')}
+                      error={v.errors['ef-url']}
+                    >
+                      <input
+                        class="input input--mono"
+                        id="ef-url"
+                        name="url"
+                        type="url"
+                        inputmode="url"
+                        maxlength="8192"
+                        required
+                        readonly={!!f.github}
+                        autocorrect="off"
+                        autocapitalize="none"
+                        spellcheck="false"
+                        bind:value={ed.url}
+                      />
+                    </Field>
+                  </div>
+                  <Field id="ef-title" label={tr('标题')} hint={tr('留空则使用 Feed 自带的标题')}>
+                    <input class="input" id="ef-title" name="title" maxlength="300" placeholder={f.source_title} bind:value={ed.title} />
+                  </Field>
+                  <Field id="ef-folder" label={trc('field', '文件夹')}><Dropdown id="ef-folder" options={folderOptions()} bind:value={ed.folder} /></Field>
+                  <Field id="ef-net" label={tr('网络')}><Dropdown id="ef-net" options={networkOptions()} bind:value={ed.net} /></Field>
+                  <Field id="ef-interval" label={tr('抓取间隔')} hint={tr('0 表示按更新频率自适应')} error={v.errors['ef-interval']}>
+                    <NumInput id="ef-interval" unit={tr('分钟')} min="0" max="1440" bind:value={ed.interval} />
+                  </Field>
+                </div>
+                <label class="check"
+                  ><input type="checkbox" role="switch" class="switch" name="enabled" bind:checked={ed.enabled} /><span class="check__text"
+                    ><span class="check__label">{tr('启用抓取')}</span>{#if !f.enabled}<span class="check__hint">{tr('恢复启用会清除自动暂停并立即抓取')}</span>{/if}</span
+                  ></label
                 >
-                <span class="spacer"></span>
-                <button type="button" class="btn" onclick={() => edit(null)}>{tr('取消')}</button>
-                <button class="btn btn--primary" class:is-busy={saving} aria-busy={saving || undefined}>{tr('保存')}</button>
-              </div>
-            </form>
-          {/if}
-        </li>
-      {/each}
+                {#if arm.is(key)}
+                  <!-- armed, the whole action row becomes the one question; Save and Cancel come back when it is answered -->
+                  <div
+                    class="formactions formactions--armed"
+                    role="group"
+                    aria-label={tr('确认退订')}
+                    use:armed={{ refocus: () => void tick().then(() => document.querySelector<HTMLElement>('.table__edit [data-unsub]')?.focus()) }}
+                  >
+                    <span class="arm__note">{tr('退订后，它的文章和阅读记录会一并删除。')}</span>
+                    <span class="spacer"></span>
+                    <button type="button" class="btn arm__cancel" onclick={() => arm.clear()}>{tr('保留订阅')}</button>
+                    <button
+                      type="button"
+                      class="btn btn--danger-solid arm__go"
+                      class:is-busy={unsubBusy}
+                      aria-busy={unsubBusy || undefined}
+                      onclick={() => unsubscribe(f)}>{tr('确认退订')}</button
+                    >
+                  </div>
+                {:else}
+                  <div class="formactions">
+                    <button type="button" class="btn btn--danger" data-unsub onclick={() => ((unsubFailed = null), arm.set(key))}>{tr('退订')}</button>
+                    <span class="spacer"></span>
+                    <button type="button" class="btn" onclick={() => edit(null)}>{tr('取消')}</button>
+                    <button class="btn btn--primary" class:is-busy={saving} aria-busy={saving || undefined}>{tr('保存')}</button>
+                  </div>
+                {/if}
+              </form>
+            {/if}
+          </li>
+        {/each}
+      {/if}
     {/each}
   </ul>
 {:else}
   <div class="empty empty--inline">
     <Icon id="search" cls="empty__icon" />
-    <p class="empty__title">{problemsOnly && !query.trim() ? tr('没有出错或已停用的订阅') : tr('没有匹配的订阅')}</p>
+    <p class="empty__title">{problemsOnly && !query.trim() && folder === 'all' ? tr('没有出错或已停用的订阅') : tr('没有匹配的订阅')}</p>
   </div>
 {/if}
+
+{#if picked.length}
+  <!-- two fixed rows (what is selected, then what to do with it): one shape in every language and width -->
+  <div class="bulkbar" role="region" aria-label={tr('批量操作')}>
+    <span class="bulkbar__text">{flashes.bulk ?? tr('已选 {n} 个订阅', { n: picked.length })}</span>
+    <IconButton
+      icon="x"
+      label={tr('取消选择')}
+      onclick={() => {
+        sel = {};
+        search?.focus();
+      }}
+    />
+    <div class="bulkbar__acts">
+      <span class="sr" id="bulk-move-label">{tr('移动到文件夹')}</span>
+      <Dropdown id="bulk-move" cls="dd--menu" menuLabel={tr('移动到')} options={folderOptions()} onchange={moveTo} />
+      <span class="sr" id="bulk-net-label">{tr('网络')}</span>
+      <Dropdown id="bulk-net" cls="dd--menu" menuLabel={tr('网络')} options={networkOptions()} onchange={setNetwork} />
+      <button type="button" class="btn" onclick={() => setEnabled(false)}><Icon id="pause" /><span class="btn__label">{tr('暂停')}</span></button>
+      <button type="button" class="btn" onclick={() => setEnabled(true)}><Icon id="play" /><span class="btn__label">{tr('恢复')}</span></button>
+      <button type="button" class="btn" class:is-busy={refreshing} aria-busy={refreshing || undefined} onclick={bulkRefresh}
+        ><Icon id="refresh" /><span class="btn__label">{tr('刷新')}</span></button
+      >
+      <button
+        type="button"
+        class="btn btn--danger"
+        aria-haspopup="dialog"
+        onclick={() => {
+          typed = '';
+          bv.reset();
+          bulkOpen = true;
+        }}>{tr('退订')}</button
+      >
+    </div>
+  </div>
+{/if}
+
+<Modal
+  open={bulkOpen}
+  labelledby="bulk-title"
+  dismissable={!bulkBusy}
+  onclose={() => (bulkOpen = false)}
+  onopen={(d) => d.querySelector<HTMLElement>('[data-cancel]')?.focus()}
+>
+  <form method="post" novalidate class="dialog__form" bind:this={bulkForm} use:bv.attach onsubmit={bulkUnsubscribe}>
+    <div class="dialog__head">
+      <h1 id="bulk-title">{tr('退订 {n} 个订阅？', { n: picked.length })}</h1>
+      <IconButton icon="x" label={tr('关闭')} key="Esc" onclick={() => (bulkOpen = false)} />
+    </div>
+    <div class="dialog__body">
+      <p class="dialog__lead">{tr('这些订阅的文章和阅读记录会一并删除，无法撤销。')}</p>
+      <ul class="namelist" aria-label={tr('将要退订的订阅')}>
+        {#each picked as f (f.id)}<li><Mono title={f.title} /><span dir="auto">{f.title}</span></li>{/each}
+      </ul>
+      {#if picked.length >= BULK_GATE}
+        <Field
+          id="bulk-n"
+          label={tr('输入 {n} 确认', { n: picked.length })}
+          hint={tr('一次退订 {min} 个或更多时需要', { min: BULK_GATE })}
+          error={bv.errors['bulk-n']}
+        >
+          <input class="input" id="bulk-n" inputmode="numeric" autocomplete="off" maxlength="6" bind:value={typed} />
+        </Field>
+      {/if}
+    </div>
+    <div class="dialog__foot">
+      <button type="button" class="btn" data-cancel onclick={() => (bulkOpen = false)}>{tr('取消')}</button>
+      <button class="btn btn--danger-solid" class:is-busy={bulkBusy} aria-busy={bulkBusy || undefined}
+        >{tr('退订 {n} 个订阅', { n: picked.length })}</button
+      >
+    </div>
+  </form>
+</Modal>

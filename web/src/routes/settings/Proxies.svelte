@@ -5,8 +5,9 @@
   import { errorText } from '../../lib/errors';
   import { tr } from '../../lib/i18n.svelte';
   import { data } from '../../lib/stores/data.svelte';
-  import { confirmer, toast } from '../../lib/ui.svelte';
+  import { announce, toast } from '../../lib/ui.svelte';
   import { Validator } from '../../lib/validate.svelte';
+  import Confirm from '../../ui/Confirm.svelte';
   import Field from '../../ui/Field.svelte';
   import Icon from '../../ui/Icon.svelte';
   import IconButton from '../../ui/IconButton.svelte';
@@ -63,7 +64,7 @@
       else await api<Proxy>('POST', '/proxies', body);
       editing = null;
       await data.loadProxies();
-      toast(tr('已保存'));
+      announce(tr('已保存'));
     } catch (e) {
       toast(errorText(e));
     } finally {
@@ -79,28 +80,22 @@
       tests[p.id] = { ok: false, status: null, elapsed_ms: 0, error: errorText(e) };
     }
   }
-  function remove(el: HTMLElement, p: Proxy): void {
-    confirmer.ask(el, {
-      key: `proxy${p.id}`,
-      title: tr('删除代理「{name}」？', { name: p.name }),
-      confirm: tr('删除'),
-      run: async () => {
-        el.focus();
-        if (p.feeds_using || p.is_default) {
-          blocked = p.id;
-          return;
-        }
-        try {
-          await api('DELETE', `/proxies/${p.id}`);
-          await data.loadProxies();
-          document.querySelector<HTMLElement>('.pagehead__actions .btn')?.focus();
-          toast(tr('已删除代理 {name}', { name: p.name }));
-        } catch (e) {
-          if (e instanceof ApiError && e.code === 'in_use') blocked = p.id;
-          else toast(errorText(e));
-        }
-      },
-    });
+  async function remove(p: Proxy): Promise<void> {
+    const back = (): Promise<void> => tick().then(() => document.querySelector<HTMLElement>(`[data-del="${p.id}"]`)?.focus());
+    if (p.feeds_using || p.is_default) {
+      blocked = p.id;
+      return back();
+    }
+    try {
+      await api('DELETE', `/proxies/${p.id}`);
+      await data.loadProxies();
+      document.querySelector<HTMLElement>('.pagehead__actions .btn')?.focus();
+      announce(tr('已删除代理 {name}', { name: p.name }));
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'in_use') blocked = p.id;
+      else toast(errorText(e));
+      void back();
+    }
   }
 </script>
 
@@ -178,14 +173,14 @@
       <div class="table__actions">
         <IconButton icon="activity" label={tr('测试连接 {name}', { name: p.name })} busy={t === 'running'} onclick={() => test(p)} />
         <IconButton icon="edit" label={tr('编辑 {name}', { name: p.name })} aria-expanded={editing === p.id} onclick={() => openForm(p)} />
-        <IconButton
-          icon="trash"
-          label={tr('删除 {name}', { name: p.name })}
-          cls="iconbtn--danger"
-          aria-haspopup="dialog"
-          aria-expanded={confirmer.open(`proxy${p.id}`)}
-          onclick={(ev) => remove(ev.currentTarget, p)}
-        />
+        <Confirm
+          key="proxy{p.id}"
+          cls="iconbtn iconbtn--danger"
+          name={tr('删除 {name}', { name: p.name })}
+          confirm={tr('确认删除')}
+          data-del={p.id}
+          run={() => remove(p)}><Icon id="trash" /></Confirm
+        >
       </div>
       {#if blocked === p.id}
         <div class="table__full">

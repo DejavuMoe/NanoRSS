@@ -27,6 +27,8 @@ class Entries {
   newest = $state<string | null>(null);
   loading = $state(false);
   error = $state<string | null>(null);
+  /** The next page failed to load; the list stays and its end offers a retry. */
+  moreError = $state(false);
   /** Keyboard / highlight position. */
   selectedId = $state<number | null>(null);
   detail = $state<EntryDetail | null>(null);
@@ -45,6 +47,7 @@ class Entries {
       this.selectedId = null;
     }
     this.error = null;
+    this.moreError = false;
     this.loading = true;
     try {
       const page = await api<EntryPage>('GET', `/entries?${scopeQuery(scope)}`);
@@ -65,14 +68,15 @@ class Entries {
     const q = scopeQuery(this.scope);
     q.set('cursor', this.next);
     this.loading = true;
+    this.moreError = false;
     try {
       const page = await api<EntryPage>('GET', `/entries?${q}`);
       if (gen !== this.generation) return;
       const seen = new Set(this.items.map((e) => e.id));
       this.items.push(...page.items.filter((e) => !seen.has(e.id)));
       this.next = page.next_cursor;
-    } catch (e) {
-      if (gen === this.generation) this.error = errorText(e);
+    } catch {
+      if (gen === this.generation) this.moreError = true;
     } finally {
       if (gen === this.generation) this.loading = false;
     }

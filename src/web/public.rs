@@ -149,6 +149,7 @@ async fn render(
                 }
                 Format::Opml if !col.settings.publish_opml => return Ok(None),
                 Format::Opml => (Vec::new(), collections::feeds(c, col.id)?),
+                Format::Rss | Format::Atom | Format::Json if !col.settings.publish_feeds => return Ok(None),
                 _ => (collections::entries(c, col.id, None, col.settings.max_items as usize)?, Vec::new()),
             };
             Ok(Some((col, entries, feeds)))

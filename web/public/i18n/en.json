@@ -423,5 +423,87 @@
  "文件超过 2 MiB": "The file is larger than 2 MiB",
  "新增 {imported} 个，已存在 {existing} 个，失败 {failed} 个。": "{imported} added, {existing} already there, {failed} failed.",
  "编辑代理": "Edit proxy",
- "留空则保留原密码": "Leave blank to keep the current password"
+ "留空则保留原密码": "Leave blank to keep the current password",
+ "请输入完整的网址，以 http:// 或 https:// 开头": "Enter a full URL starting with http:// or https://",
+ "立即抓取并刷新": "Fetch now and reload",
+ "将 {n} 篇标为已读": "Mark {n} as read",
+ "无法加载更早的文章": "Couldn’t load older articles",
+ "正在加载更早的文章…": "Loading older articles…",
+ "全部文件夹": "All folders",
+ "已保存，正在从新地址抓取": "Saved. Fetching from the new URL",
+ "已经订阅了这个地址": "You already subscribe to this URL",
+ "已退订「{name}」，文章已删除": "Unsubscribed from {name}; its articles were deleted",
+ "退订失败：{error}": "Couldn’t unsubscribe: {error}",
+ "无法重新订阅 {name}：{error}": "Couldn’t subscribe to {name} again: {error}",
+ "已重新订阅": "Subscribed again",
+ "已将 {n} 个订阅移动到「{name}」": {
+  "one": "Moved {n} feed to {name}",
+  "other": "Moved {n} feeds to {name}"
+ },
+ "已更新 {n} 个订阅的网络设置": {
+  "one": "Network updated for {n} feed",
+  "other": "Network updated for {n} feeds"
+ },
+ "已恢复 {n} 个订阅，正在抓取": {
+  "one": "Resumed {n} feed; fetching now",
+  "other": "Resumed {n} feeds; fetching now"
+ },
+ "已暂停 {n} 个订阅": {
+  "one": "Paused {n} feed",
+  "other": "Paused {n} feeds"
+ },
+ "已将 {n} 个订阅加入抓取队列": {
+  "one": "Queued {n} feed for refresh",
+  "other": "Queued {n} feeds for refresh"
+ },
+ "请输入 {n}": "Type {n}",
+ "已退订 {n} 个订阅，文章已删除": {
+  "one": "Unsubscribed from {n} feed; its articles were deleted",
+  "other": "Unsubscribed from {n} feeds; their articles were deleted"
+ },
+ "重新订阅": "Subscribe again",
+ "选择「{name}」中的全部订阅": "Select all feeds in {name}",
+ "已选 {n} 个": "{n} selected",
+ "选择 {name}": "Select {name}",
+ "退订失败": "Couldn’t unsubscribe",
+ "订阅没有变化，可以再试一次。": "Nothing changed. You can try again.",
+ "上次成功 {success}": "Last success {success}",
+ "订阅地址": "Feed URL",
+ "由 GitHub 仓库决定，不能修改": "Set by the GitHub repository; cannot be changed",
+ "修改后会立即重新抓取，已有文章保留": "Saving a new URL fetches it right away; existing articles stay",
+ "确认退订": "Confirm unsubscribe",
+ "退订后，它的文章和阅读记录会一并删除。": "Unsubscribing also deletes its articles and reading state.",
+ "保留订阅": "Keep subscription",
+ "批量操作": "Bulk actions",
+ "取消选择": "Clear selection",
+ "移动到文件夹": "Move to folder",
+ "移动到": "Move to",
+ "暂停": "Pause",
+ "恢复": "Resume",
+ "刷新": "Refresh",
+ "退订 {n} 个订阅？": {
+  "one": "Unsubscribe from {n} feed?",
+  "other": "Unsubscribe from {n} feeds?"
+ },
+ "这些订阅的文章和阅读记录会一并删除，无法撤销。": "Their articles and reading state are deleted too. This cannot be undone.",
+ "将要退订的订阅": "Feeds to unsubscribe from",
+ "输入 {n} 确认": "Type {n} to confirm",
+ "一次退订 {min} 个或更多时需要": "Asked when unsubscribing from {min} or more at once",
+ "退订 {n} 个订阅": {
+  "one": "Unsubscribe from {n} feed",
+  "other": "Unsubscribe from {n} feeds"
+ },
+ "管理 {name} 中的订阅": "Manage feeds in {name}",
+ "确认删除": "Confirm delete",
+ "其中的订阅会变为未分类": "Its feeds become uncategorized",
+ "已备份": "Backup finished",
+ "已备份到 {path}（{size}）": "Backed up to {path} ({size})",
+ "之后每个仓库只能取到最近约 10 条": "After this, only about the 10 latest items per repository",
+ "只能导入 .opml 或 .xml 文件": "Only .opml or .xml files can be imported",
+ "松开以导入": "Drop to import",
+ "选择 OPML 文件，或把文件拖到这里": "Choose an OPML file, or drop it here",
+ "旧链接会立即失效": "The old links stop working at once",
+ "不含以后新增的订阅": "Feeds added later are not included",
+ "提供订阅源": "Publish feeds",
+ "关闭后，RSS、Atom 和 JSON Feed 地址返回 404，页面上也不再列出它们": "When off, the RSS, Atom and JSON Feed URLs return 404 and the page no longer lists them"
 }

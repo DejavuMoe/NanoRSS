@@ -1,5 +1,5 @@
-// Page-wide interaction helpers: announcements, toasts, the anchored confirm popover,
-// tooltips (replacing native title) and transient scrollbars.
+// Page-wide interaction helpers: announcements, confirming in place, results said in place, toasts (only for
+// results that have no place on screen), tooltips (replacing native title) and transient scrollbars.
 
 import { tr } from './i18n.svelte';
 
@@ -52,35 +52,73 @@ export function removeToast(id: number): void {
   if (i >= 0) toasts.splice(i, 1);
 }
 
-/* ---------- confirm popover (destructive and bulk actions) ---------- */
+/* ---------- confirm in place ---------- */
 
-export interface Confirm {
-  key: string;
-  title: string;
-  body?: string;
-  confirm: string;
-  safe?: boolean;
-  run: () => unknown;
+/*
+ * Everything that asks "are you sure" asks in one way, in place: the first press arms the control and Cancel +
+ * Confirm appear in the same spot; the second press runs it. Esc, Cancel or a press anywhere else puts it back.
+ * Focus moves to Cancel, never to Confirm, and Confirm ignores presses within GUARD of arming, so neither a
+ * double click nor a held Enter can confirm. One control is armed at a time.
+ */
+const GUARD = 400;
+class Arm {
+  key = $state<string | null>(null);
+  private at = 0;
+  set(key: string): void {
+    this.key = key;
+    this.at = Date.now();
+  }
+  clear(): void {
+    this.key = null;
+  }
+  is(key: string): boolean {
+    return this.key === key;
+  }
+  /** False while the press that armed the control could still be the one confirming it. */
+  ready(): boolean {
+    return Date.now() - this.at >= GUARD;
+  }
 }
-class ConfirmState {
-  current = $state<Confirm | null>(null);
-  /** Trigger element, for placement and returning focus. */
-  anchor: HTMLElement | null = null;
-  ask(el: HTMLElement, c: Confirm): void {
-    if (this.current?.key === c.key) return this.close(true);
-    this.anchor = el;
-    this.current = c;
-  }
-  close(refocus = false): void {
-    const a = this.anchor;
-    this.current = null;
-    if (refocus && a?.isConnected) a.focus();
-  }
-  open(key: string): boolean {
-    return this.current?.key === key;
-  }
+export const arm = new Arm();
+
+/** On the armed controls: focus Cancel; Esc (back to `refocus`) or a press outside `root` disarms. */
+export function armed(
+  node: HTMLElement,
+  opts: { root?: () => HTMLElement | null | undefined; refocus?: () => void } = {},
+): { destroy: () => void } {
+  node.querySelector<HTMLElement>('.arm__cancel')?.focus();
+  const down = (ev: Event): void => {
+    if (!(opts.root?.() ?? node).contains(ev.target as Node)) arm.clear();
+  };
+  const key = (ev: KeyboardEvent): void => {
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      arm.clear();
+      opts.refocus?.();
+    } else if (ev.repeat && (ev.target as Element | null)?.classList?.contains('arm__go')) ev.preventDefault();
+  };
+  document.addEventListener('pointerdown', down, true);
+  document.addEventListener('keydown', key, true);
+  return {
+    destroy() {
+      document.removeEventListener('pointerdown', down, true);
+      document.removeEventListener('keydown', key, true);
+    },
+  };
 }
-export const confirmer = new ConfirmState();
+
+/* ---------- results said in place ---------- */
+
+/** A short result shown where the action was taken (a row, a header line), then gone. Not a toast. */
+export const flashes = $state<Record<string, string>>({});
+export function flash(key: string, text: string, ms = 4000): void {
+  flashes[key] = text;
+  announce(text);
+  setTimeout(() => {
+    if (flashes[key] === text) delete flashes[key];
+  }, ms);
+}
 
 /* ---------- placement ---------- */
 
@@ -174,7 +212,7 @@ function tipLater(el: HTMLElement | null): void {
 }
 
 /* truncated single-line text gets its full text as a tooltip on the control that owns it */
-const TRUNC = '.navitem__name, .entry__feed, .pager__title, .srow__url, .dd__value, .palette__text, .dd-menu__label';
+const TRUNC = '.listbar__status .status, .listbar__title h1, .table__row--feed .table__name, .arm__note, .navitem__name, .entry__feed, .pager__title, .srow__url, .dd__value, .palette__text, .dd-menu__label';
 function markTruncated(el: HTMLElement): void {
   const t = el.closest<HTMLElement>(TRUNC);
   if (!t) return;

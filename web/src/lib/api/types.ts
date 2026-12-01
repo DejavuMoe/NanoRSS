@@ -185,6 +185,7 @@ export interface Collection {
   hide_source_urls: boolean;
   noindex: boolean;
   publish_opml: boolean;
+  publish_feeds: boolean;
   max_items: number;
   feed_ids: number[];
   folder_ids: number[];

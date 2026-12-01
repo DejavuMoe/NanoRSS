@@ -275,27 +275,37 @@ pub fn html(v: &View<'_>) -> String {
         let _ = writeln!(out, "<meta name=\"description\" content=\"{}\">", escape(d.as_str()));
     }
     out.push_str("<link rel=\"stylesheet\" href=\"/p/style.css\">\n");
-    for (ty, file) in [
-        ("application/rss+xml", "feed.xml"),
-        ("application/atom+xml", "feed.atom"),
-        ("application/feed+json", "feed.json"),
-    ] {
-        let _ = writeln!(out, "<link rel=\"alternate\" type=\"{ty}\" title=\"{title}\" href=\"{home}/{file}\">");
+    if c.publish_feeds {
+        for (ty, file) in [
+            ("application/rss+xml", "feed.xml"),
+            ("application/atom+xml", "feed.atom"),
+            ("application/feed+json", "feed.json"),
+        ] {
+            let _ = writeln!(out, "<link rel=\"alternate\" type=\"{ty}\" title=\"{title}\" href=\"{home}/{file}\">");
+        }
     }
     out.push_str("</head>\n<body>\n<div class=\"pub\">\n<header class=\"pub__head\">\n<div class=\"pub__brand\">\n");
     let _ = writeln!(out, "<h1 dir=\"auto\"><a href=\"{home}\">{title}</a></h1>");
     if let Some(d) = &c.description {
         let _ = writeln!(out, "<p dir=\"auto\">{}</p>", escape(d.as_str()));
     }
-    let _ = write!(
-        out,
-        "</div>\n<nav class=\"pub__formats\" aria-label=\"{subscribe}\">{ICON_RSS}<a href=\"{home}/feed.xml\">RSS</a>\
-         <a href=\"{home}/feed.atom\">Atom</a><a href=\"{home}/feed.json\">JSON Feed</a>"
-    );
-    if c.publish_opml {
-        let _ = write!(out, "<a href=\"{home}/subscriptions.opml\">OPML</a>");
+    out.push_str("</div>\n");
+    // With the feeds off (and no OPML) there is nothing to subscribe to: the header is the title alone.
+    if c.publish_feeds || c.publish_opml {
+        let _ = write!(out, "<nav class=\"pub__formats\" aria-label=\"{subscribe}\">{ICON_RSS}");
+        if c.publish_feeds {
+            let _ = write!(
+                out,
+                "<a href=\"{home}/feed.xml\">RSS</a><a href=\"{home}/feed.atom\">Atom</a>\
+                 <a href=\"{home}/feed.json\">JSON Feed</a>"
+            );
+        }
+        if c.publish_opml {
+            let _ = write!(out, "<a href=\"{home}/subscriptions.opml\">OPML</a>");
+        }
+        out.push_str("</nav>\n");
     }
-    out.push_str("</nav>\n</header>\n<main class=\"pub__main\">\n");
+    out.push_str("</header>\n<main class=\"pub__main\">\n");
     if v.entries.is_empty() {
         let _ = writeln!(out, "<p class=\"pub__empty\">{empty}</p>");
     }

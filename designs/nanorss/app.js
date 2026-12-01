@@ -129,6 +129,10 @@
     'reader-help': { screen: 'reader', scope: { view: 'unread' }, entry: 1041, dialog: 'help' },
     'reader-focus': { screen: 'reader', scope: { view: 'unread' }, entry: 1041, zen: true },
     'reader-command': { screen: 'reader', scope: { view: 'unread' }, entry: 1041, dialog: 'command' },
+    'reader-fulltext': { screen: 'reader', scope: { view: 'unread' }, entry: 1040, full: { 1040: 'on' } },
+    'reader-fulltext-error': { screen: 'reader', scope: { view: 'unread' }, entry: 1039, full: { 1039: 'error' } },
+    'reader-more': { screen: 'reader', scope: { view: 'unread' }, moreState: 'loading' },
+    'reader-more-error': { screen: 'reader', scope: { view: 'unread' }, moreState: 'error' },
     'add': { screen: 'reader', scope: { view: 'unread' }, entry: 1041, dialog: 'add', add: { step: 'input', value: '' } },
     'add-found': { screen: 'reader', scope: { view: 'unread' }, entry: 1041, dialog: 'add', add: { step: 'found', value: 'https://slow-web.example/', chosen: 'https://slow-web.example/feed.xml' } },
     'add-github': { screen: 'reader', scope: { view: 'unread' }, entry: 1041, dialog: 'add', add: { step: 'input', value: 'example-org/blobstore' } },
@@ -137,12 +141,22 @@
     'settings-feeds': { screen: 'settings', section: 'feeds', filter: 'all' },
     'settings-feeds-errors': { screen: 'settings', section: 'feeds', filter: 'problems' },
     'settings-feed-edit': { screen: 'settings', section: 'feeds', filter: 'all', editing: 5 },
+    'settings-feed-unsub': { screen: 'settings', section: 'feeds', filter: 'all', editing: 5, armed: 'unsub5' },
+    'settings-feed-unsub-failed': { screen: 'settings', section: 'feeds', filter: 'all', editing: 5, rowError: 5 },
+    'settings-feeds-bulk': { screen: 'settings', section: 'feeds', filter: 'all', sel: { 1: true, 2: true, 6: true } },
+    'settings-feeds-bulk-unsub': { screen: 'settings', section: 'feeds', filter: 'all', dialog: 'bulk-unsub',
+      sel: { 1: true, 2: true, 3: true, 4: true, 5: true, 6: true, 7: true, 8: true, 9: true, 10: true, 11: true, 12: true } },
+    'settings-feeds-folder': { screen: 'settings', section: 'feeds', filter: 'all', folderFilter: 'f1' },
     'settings-folders': { screen: 'settings', section: 'folders' },
+    'settings-folder-delete': { screen: 'settings', section: 'folders', armed: 'fold2' },
     'settings-github': { screen: 'settings', section: 'github' },
     'settings-public': { screen: 'settings', section: 'public' },
     'settings-public-off': { screen: 'settings', section: 'public', data: 'public-off' },
     'settings-proxies': { screen: 'settings', section: 'proxies' },
     'settings-opml': { screen: 'settings', section: 'opml' },
+    'settings-opml-drag': { screen: 'settings', section: 'opml', drag: true },
+    'settings-opml-done': { screen: 'settings', section: 'opml', importResult: true },
+    'settings-opml-invalid': { screen: 'settings', section: 'opml', importError: '只能导入 .opml 或 .xml 文件' },
     'settings-general': { screen: 'settings', section: 'general' },
     'settings-general-menu': { screen: 'settings', section: 'general', ddOpen: 'g-proxy' },
     'settings-account': { screen: 'settings', section: 'account' },
@@ -154,6 +168,7 @@
 
   var ui = null;   // current scenario state
   var db = null;   // mutable copy of fixtures
+  var carry = null; // state handed to the next scenario by a navigation (e.g. the folder to filter by)
 
   function reset(stateId) {
     db = clone(F);
@@ -163,7 +178,8 @@
     if (ui.data === 'caught-up') { db.entries.forEach(function (e) { e.read = true; }); db.unread = {}; }
     ui.collapsed = {};
     ui.busy = {};
-    ui.confirmKey = ui.confirm ? 'markall' : null;
+    if (ui.confirm) ui.armed = 'markall';
+    ui.flash = {};                  // short results shown where the action was taken
     ui.dirty = false;
     ui.errors = ui.invalid ? { 'a-cur': tr('请填写{label}', { label: tr('当前密码') }), 'a-new': tr('至少需要 {n} 个字符', { n: 12 }) } : {};
     ui.values = ui.values || {};
@@ -176,6 +192,16 @@
     ui.settingsBase = clone(db.settings);
     ui.cmd = { q: '', active: 0 };
     ui.dd = { open: ui.ddOpen || null, active: -1, values: {} };
+    ui.sel = ui.sel || {};          // feeds picked for a bulk action
+    ui.fcollapsed = {};             // collapsed folder groups on the feeds page
+    ui.folderFilter = ui.folderFilter || 'all';
+    ui.receipts = [];               // in-place "unsubscribed" rows
+    ui.bulkMsg = null;
+    ui.full = ui.full || {};        // entry id -> 'loading' | 'on' | 'off' | 'error'
+    ui.more = { state: ui.moreState || 'idle', page: 0, hold: !!ui.moreState };
+    ui.armed = ui.armed || null;    // key of the delete button waiting for its second press
+    ui.armedAt = 0;
+    if (carry) { Object.assign(ui, carry); carry = null; }
     ui.list = listIds();
     if (ui.entry) markOpened(ui.entry);
   }
@@ -295,25 +321,45 @@
       '<span class="check__text"><span class="check__label">' + label + '</span>' + (opts.hint ? '<span class="check__hint">' + opts.hint + '</span>' : '') + '</span></label>';
   }
 
-  // Destructive and bulk actions confirm in a popover anchored to the trigger, so rows never change size.
-  var CONFIRM = {};
-  function confirmBtn(key, label, o) {
-    CONFIRM[key] = o;
-    // an icon-only trigger carries its name (and tooltip) in o.name
-    var named = o.name ? ' aria-label="' + o.name + '"' + tipAttrs(o.name) : '';
-    return '<button type="button" class="' + (o.cls || 'act act--danger') + '" data-act="ask" data-key="' + key + '"' + named + popAttrs(key) + '>' + label + '</button>' + (ui.confirmKey === key ? confirmPop() : '');
+  /*
+   * Everything that asks "are you sure" asks in one way, in place. The first press arms the control: Cancel and
+   * Confirm appear in the same spot, with one line about the consequence. The second press runs it. Esc, Cancel
+   * or a press anywhere else puts it back; nothing times out. Focus moves to Cancel, never to Confirm, and presses
+   * within ARM_GUARD of arming are ignored, so neither a double click nor a held Enter can confirm. The armed
+   * controls are anchored to the trigger's end edge and laid over its neighbours, so nothing in the row moves.
+   * o.safe marks a confirmation that destroys nothing (mark all as read): ink instead of red.
+   */
+  var ARM = {}, ARM_GUARD = 400;
+  function armGo(key, o, sm) {
+    var busy = !!ui.busy['arm:' + key];
+    return '<button type="button" class="btn ' + (sm ? 'btn--sm ' : '') + (o.safe ? 'btn--primary' : 'btn--danger-solid') + ' arm__go' + (busy ? ' is-busy' : '') + '" data-act="' + o.act + '"' + (o.data || '') +
+      (busy ? ' aria-busy="true" aria-disabled="true"' : '') + '>' + o.confirm + '</button>';
   }
-  function popAttrs(key) {
-    var open = ui.confirmKey === key;
-    return ' data-pop="' + key + '" aria-haspopup="dialog" aria-expanded="' + open + '"' + (open ? ' aria-controls="pop"' : '');
+  function armCancel(label, sm) {
+    return '<button type="button" class="btn ' + (sm ? 'btn--sm ' : '') + 'arm__cancel" data-act="arm" data-arm="">' + label + '</button>';
   }
-  function confirmPop() {
-    var k = ui.confirmKey, o = k && CONFIRM[k];
-    if (!o) return '';
-    return '<div class="pop" id="pop" role="alertdialog" popover="manual" aria-labelledby="pop-title"' + (o.body ? ' aria-describedby="pop-body"' : '') + '>' +
-      '<p class="pop__title" id="pop-title">' + o.title + '</p>' + (o.body ? '<p class="pop__body" id="pop-body">' + o.body + '</p>' : '') +
-      '<div class="pop__actions"><button type="button" class="btn btn--sm" data-act="ask" data-key="">' + tr('取消') + '</button>' +
-      '<button type="button" class="btn btn--sm ' + (o.safe ? 'btn--primary' : 'btn--danger-solid') + '" data-act="' + o.act + '"' + (o.data || '') + '>' + o.confirm + '</button></div></div>';
+  function armBtn(key, label, o) {
+    ARM[key] = o;
+    var armed = ui.armed === key;
+    var named = o.name ? ' aria-label="' + o.name + '"' + tipAttrs(o.name, o.key) : '';
+    var trigger = '<button type="button" class="' + (o.cls || 'btn btn--danger') + ' arm__trigger" data-act="' + (o.trigger || 'arm') + '" data-arm="' + key + '"' + named + (o.attrs || '') + ' aria-expanded="' + armed + '"' + (armed ? ' tabindex="-1" aria-hidden="true"' : '') + '>' + label + '</button>';
+    if (!armed) return '<span class="arm">' + trigger + '</span>';
+    return '<span class="arm is-armed">' + trigger + '<span class="arm__live" role="group" aria-label="' + o.confirm + '">' +
+      (o.note ? '<span class="arm__note">' + o.note + '</span>' : '') + armCancel(tr('取消'), !o.big) + armGo(key, o, !o.big) + '</span></span>';
+  }
+  function disarm(refocus) {
+    var prev = ui.armed;
+    if (!prev) return;
+    ui.armed = null;
+    if (refocus) ui.focus = '[data-arm="' + prev + '"]';
+    render();
+  }
+  // A short result, said where the action was taken (a row, a header line), then gone. Not a toast.
+  function flash(key, text, ms) {
+    var state = ui;
+    ui.flash[key] = text;
+    announce(text);
+    win.setTimeout(function () { if (ui === state && ui.flash[key] === text) { delete ui.flash[key]; render(); } }, ms || 4000);
   }
 
   /* ---------------- form controls (no native widgets) ---------------- */
@@ -325,9 +371,14 @@
     var v = ui.dd.values[id] != null ? ui.dd.values[id] : value;
     var idx = 0;
     options.forEach(function (o, i) { if (o[0] === v) idx = i; });
-    DD[id] = { options: options, value: options[idx][0] };
+    // opts.menu: the list is a set of actions on the current selection; the button keeps its own label and holds no value
+    DD[id] = { options: options, value: opts.menu ? null : options[idx][0], menu: !!opts.menu };
     var open = ui.dd.open === id;
     if (open && ui.dd.active < 0) ui.dd.active = idx;
+    if (opts.menu) {
+      return '<button type="button" class="dd dd--menu" id="' + id + '" role="combobox" aria-haspopup="listbox" aria-controls="' + id + '-menu" aria-labelledby="' + id + '-label" aria-expanded="' + open + '"' +
+        (open ? ' aria-activedescendant="' + id + '-opt-' + ui.dd.active + '"' : '') + ' data-act="dd-toggle" data-dd="' + id + '"><span class="dd__value">' + opts.menu + '</span>' + icon('chevron-down', 'dd__chev') + '</button>' + (open ? ddMenu() : '');
+    }
     return '<button type="button" class="dd' + (opts.cls ? ' ' + opts.cls : '') + '" id="' + id + '" role="combobox" aria-haspopup="listbox" aria-controls="' + id + '-menu" aria-expanded="' + open + '"' +
       (open ? ' aria-activedescendant="' + id + '-opt-' + ui.dd.active + '"' : '') + ' data-act="dd-toggle" data-dd="' + id + '">' +
       '<span class="dd__value"' + (options[idx][2] ? ' lang="' + options[idx][2] + '"' : '') + '>' + esc(options[idx][1]) + '</span>' + icon('chevron-down', 'dd__chev') + '</button>' +
@@ -436,6 +487,15 @@
     var m = /[\p{L}\p{N}]/u.exec(title || '');
     return '<span class="mono-mark" aria-hidden="true">' + esc(m ? m[0].toUpperCase() : '#') + '</span>';
   }
+  // The site icon when the server has one (same origin, fetched through the feed's network setting), else the monogram.
+  function feedIcon(f) {
+    if (!f || !f.icon || !db.settings.fetch_favicons) return monogram(f ? f.title : '');
+    return '<img class="favicon" src="' + f.icon + '" alt="" width="20" height="20" decoding="async">';
+  }
+  // Checkbox drawn by us; data-mixed becomes the indeterminate property after each render.
+  function box(checked, mixed, attrs) {
+    return '<input type="checkbox" class="box"' + (checked ? ' checked' : '') + (mixed ? ' data-mixed' : '') + (attrs || '') + '>';
+  }
 
   /* ---------------- reader ---------------- */
 
@@ -451,7 +511,7 @@
       var st = feedStatus(f);
       var flag = st.kind === 'error' ? icon('alert', 'navitem__flag navitem__flag--error') + '<span class="sr">' + tr('（出错）') + '</span>'
         : st.kind === 'paused' ? icon('pause', 'navitem__flag navitem__flag--paused') + '<span class="sr">' + tr('（已暂停）') + '</span>' : '';
-      return '<li><a class="navitem" href="/feed/' + f.id + '" data-act="go-feed" data-id="' + f.id + '"' + cur(s.feed === f.id) + '>' + monogram(f.title) +
+      return '<li><a class="navitem" href="/feed/' + f.id + '" data-act="go-feed" data-id="' + f.id + '"' + cur(s.feed === f.id) + '>' + feedIcon(f) +
         '<span class="navitem__name" dir="auto">' + esc(f.title) + '</span>' + flag + '<span class="navitem__count">' + badge(db.unread[f.id]) + '</span></a></li>';
     }
     var tree = db.folders.map(function (fo) {
@@ -481,25 +541,30 @@
     }).join('') + '</div>';
   }
 
+  /*
+   * A fixed view (Unread, All, Starred) has a short name: title and tools share one row. A feed or a folder has
+   * a name of any length, so the name gets the first row to itself (one line, ellipsis, full name on hover) and the
+   * tools take a second row, next to the feed's status. In a feed there is one refresh: it fetches the feed now
+   * and reloads the list (a paused feed shows Resume in its place); Edit sits by the name.
+   */
   function listHeader() {
     var s = ui.scope;
     var title = scopeTitle(s);
     var count = scopeUnread(s);
-    CONFIRM.markall = { title: tr('全部标为已读？'), body: tr('将「{scope}」中的 {n} 篇未读文章标为已读。', { scope: esc(title), n: count }), confirm: tr('全部标为已读'), act: 'mark-all-confirm', safe: true };
-    var html = '<header class="listbar"><div class="listbar__row">' +
+    var f = s.feed != null ? feedById(s.feed) : null;
+    var stack = s.feed != null || s.folder != null;
+    var refresh = !f ? iconBtn('reload', 'refresh', tr('刷新列表 (r)'), '', ui.busy.reload ? 'is-busy' : '')
+      : f.enabled ? iconBtn('refresh-feed', 'refresh', tr('立即抓取并刷新 (r)'), ' data-id="' + f.id + '"', ui.busy.feed ? 'is-busy' : '')
+        : iconBtn('resume-feed', 'play', tr('恢复抓取'), ' data-id="' + f.id + '"', ui.busy.feed ? 'is-busy' : '');
+    var tools = '<div class="listbar__tools">' + (s.view !== 'starred' ? segmented([['unread', tr('未读')], ['all', tr('全部')]], s.view, 'set-view', tr('显示')) : '') + refresh +
+      (s.view !== 'starred' ? armBtn('markall', icon('check-all'), { cls: 'iconbtn', trigger: 'mark-all', name: tr('全部标为已读'), key: 'Shift+A', attrs: count ? '' : ' disabled', confirm: tr('将 {n} 篇标为已读', { n: num(count) }), act: 'mark-all-confirm', safe: true }) : '') + '</div>';
+    var html = '<header class="listbar' + (stack ? ' listbar--stack' : '') + '"><div class="listbar__row">' +
       iconBtn('open-nav', 'menu', tr('打开导航'), ' aria-controls="nav-pane" aria-expanded="' + !!ui.navOpen + '"', 'menu-btn') +
       '<div class="listbar__title"><h1 dir="auto">' + esc(title) + '</h1>' + (s.view !== 'starred' && count ? '<span class="listbar__count"><span class="sr">' + tr('，') + '</span>' + num(count) + '<span class="sr">' + tr(' 篇未读') + '</span></span>' : '') + '</div>' +
-      '<div class="listbar__tools">' + (s.view !== 'starred' ? segmented([['unread', tr('未读')], ['all', tr('全部')]], s.view, 'set-view', tr('显示')) : '') +
-      iconBtn('reload', 'refresh', tr('刷新列表 (r)'), '', ui.busy.reload ? 'is-busy' : '') +
-      (s.view !== 'starred' ? iconBtn('mark-all', 'check-all', tr('全部标为已读 (Shift+A)'), popAttrs('markall') + (count ? '' : ' disabled')) + (ui.confirmKey === 'markall' ? confirmPop() : '') : '') + '</div></div>';
-    if (s.feed != null) {
-      var f = feedById(s.feed);
-      var st = feedStatus(f);
-      html += '<div class="feedstatus feedstatus--' + st.kind + '"><div class="feedstatus__line">' + statusHtml(f) + (f.enabled ? '<span class="feedstatus__next">' + tr('下次 {time}', { time: esc(relative(f.next_fetch_at)) }) + '</span>' : '') + '</div>' +
-        '<div class="feedstatus__actions">' +
-        (f.enabled ? '<button type="button" class="btn btn--sm' + (ui.busy.feed ? ' is-busy' : '') + '" data-act="refresh-feed" data-id="' + f.id + '"' + (ui.busy.feed ? ' aria-busy="true" aria-disabled="true"' : '') + '>' + icon('refresh') + lbl(tr('立即刷新')) + '</button>'
-          : '<button type="button" class="btn btn--sm btn--primary" data-act="resume-feed" data-id="' + f.id + '">' + tr('恢复抓取') + '</button>') +
-        '<button type="button" class="btn btn--sm" data-act="goto" data-state="settings-feed-edit">' + tr('编辑订阅') + '</button></div></div>';
+      (f ? iconBtn('goto', 'edit', tr('编辑订阅'), ' data-state="settings-feed-edit"') : '') + (stack ? '' : tools) + '</div>';
+    if (stack) {
+      html += '<div class="listbar__row listbar__row--tools"><div class="listbar__status">' +
+        (f ? (ui.flash.feed ? '<span class="status status--ok"><span class="status__dot" aria-hidden="true"></span>' + esc(ui.flash.feed) + '</span>' : statusHtml(f)) : '') + '</div>' + tools + '</div>';
     }
     return html + '</header>';
   }
@@ -556,8 +621,57 @@
       if (d !== last) { html += '<li class="daygroup" aria-hidden="true">' + esc(d) + '</li>'; last = d; }
       html += entryRow(e);
     });
-    html += '</ol><div class="listend">' + (ui.scope.feed == null && !ui.noMore ? act('more', tr('加载更多')) : '<p>' + tr('没有更早的文章') + '</p>') + '</div>';
-    return html;
+    return html + '</ol>' + listEnd();
+  }
+
+  /*
+   * The end of the list loads the next page by itself once it has stayed in view for MORE_DWELL (scrolling
+   * past it does nothing). The button stays for keyboard and assistive use and as the retry after a failure.
+   */
+  var MORE_DWELL = 600;
+  function hasMore() {
+    var s = ui.scope;
+    return s.feed == null && s.folder == null && s.view !== 'starred' && ui.more.page < F.older.length;
+  }
+  // The end of the list is one box of fixed height whatever it says, and it is never the scroll anchor:
+  // the next page is added above it and the rows on screen stay exactly where they are.
+  function listEnd() {
+    var inner;
+    if (!hasMore()) inner = '<p>' + tr('没有更早的文章') + '</p>';
+    else if (ui.more.state === 'loading') inner = '<p role="status"><span class="spinner" aria-hidden="true"></span>' + tr('正在加载更早的文章…') + '</p>';
+    else if (ui.more.state === 'error') inner = '<p class="listend__error" role="alert">' + icon('alert') + '<span>' + tr('无法加载更早的文章') + '</span></p>' + act('more', tr('重试'));
+    else inner = act('more', tr('加载更多'));
+    return '<div class="listend"' + (hasMore() && ui.more.state === 'idle' ? ' data-more' : '') + '>' + inner + '</div>';
+  }
+  function loadMore() {
+    if (!ui.scope || ui.more.state === 'loading' || !hasMore()) return;
+    var state = ui;
+    ui.more.state = 'loading'; ui.more.hold = false;
+    render();
+    win.setTimeout(function () {
+      if (ui !== state || ui.more.state !== 'loading' || ui.more.hold) return;
+      var page = clone(F.older[ui.more.page]);
+      ui.more.page += 1; ui.more.state = 'idle';
+      db.entries = db.entries.concat(page);
+      ui.list = listIds();
+      render();
+      announce(tr('已加载 {n} 篇更早的文章', { n: page.length }));
+    }, 900);
+  }
+  var moreIO = null, moreTimer = 0;
+  function watchListEnd(sec) {
+    if (!('IntersectionObserver' in win)) return;
+    if (!moreIO) {
+      moreIO = new IntersectionObserver(function (items) {
+        var on = items.some(function (i) { return i.isIntersecting && i.target.isConnected && i.target.hasAttribute('data-more'); });
+        win.clearTimeout(moreTimer);
+        if (on) moreTimer = win.setTimeout(function () { if (ui && ui.screen === 'reader' && !ui.dialog && !ui.data) loadMore(); }, MORE_DWELL);
+      });
+    }
+    moreIO.disconnect();
+    win.clearTimeout(moreTimer);
+    var end = sec.querySelector('.listend[data-more]');
+    if (end) moreIO.observe(end);
   }
 
   // Nothing open: a quiet placeholder that teaches the two shortcuts that matter.
@@ -575,13 +689,21 @@
     var idx = ui.list.indexOf(e.id);
     var prevE = idx > 0 ? entryById(ui.list[idx - 1]) : null;
     var nextE = idx >= 0 && idx < ui.list.length - 1 ? entryById(ui.list[idx + 1]) : null;
-    var content = d.content_html ? d.content_html : e.summary_text ? '<p>' + esc(e.summary_text) + '</p>' : '<p class="muted">' + tr('（没有正文）') + '</p>';
+    // Full text: fetched from the article's own page on request (through the feed's network setting), kept by the
+    // server next to what the feed sent. The button toggles between the two; a failure says why and offers a retry.
+    var fs = ui.full[e.id] || 'off';
+    var content = fs === 'on' && F.fulltext[e.id] ? F.fulltext[e.id] : d.content_html ? d.content_html : e.summary_text ? '<p>' + esc(e.summary_text) + '</p>' : '<p class="muted">' + tr('（没有正文）') + '</p>';
+    var fullTip = fs === 'on' ? tr('显示 Feed 原文') : tr('抓取全文');
+    var fullBtn = !e.url ? '' : '<button type="button" class="act full-btn' + (fs === 'on' ? ' is-on' : '') + '" data-act="toggle-full" aria-pressed="' + (fs === 'on') + '"' + tipAttrs(fullTip, 'd') +
+      (fs === 'loading' ? ' aria-busy="true" aria-disabled="true"' : '') + '>' + (fs === 'loading' ? '<span class="spinner" aria-hidden="true"></span>' : icon('file-text')) + '<span class="act__label">' + tr('全文') + '</span></button>';
+    var fullError = fs !== 'error' ? '' : '<div class="fullerror">' + notice('danger', tr('无法抓取全文'), tr('原网页返回 HTTP 403 Forbidden。下面显示的仍是 Feed 提供的内容。'), 'alert') +
+      '<button type="button" class="btn btn--sm" data-act="toggle-full">' + icon('refresh') + lbl(tr('重试')) + '</button></div>';
     var readLabel = e.read ? tr('标为未读') : tr('标为已读');
     var starLabel = tr('星标');
     var starTip = e.starred ? tr('取消星标') : tr('加星标');
     function foot(dir, label, n) {
       return '<button type="button" class="pager__link pager__link--' + dir + '" data-act="' + dir + '"' + (n ? '' : ' disabled') + '>' +
-        '<span class="pager__label">' + icon(dir === 'next' ? 'arrow-down' : 'arrow-up') + label + '</span><span class="pager__title" dir="auto">' + (n ? esc(n.title || tr('（无标题）')) : tr('没有了')) + '</span></button>';
+        '<span class="pager__label">' + (dir === 'next' ? label + icon('arrow-right') : icon('arrow-left') + label) + '</span><span class="pager__title" dir="auto">' + (n ? esc(n.title || tr('（无标题）')) : tr('没有了')) + '</span></button>';
     }
     return '<header class="artbar" role="toolbar" aria-label="' + tr('文章工具栏') + '">' +
       '<button type="button" class="act back-btn" data-act="close-entry">' + icon('chevron-left') + lbl(tr('返回列表')) + '</button>' +
@@ -591,27 +713,28 @@
       '<div class="artbar__acts">' +
       '<button type="button" class="act" data-act="toggle-read"' + tipAttrs(readLabel, 'm') + '>' + icon(e.read ? 'unread' : 'check') + '<span class="act__label">' + readLabel + '</span></button>' +
       '<button type="button" class="act' + (e.starred ? ' is-on' : '') + '" data-act="toggle-star" aria-pressed="' + e.starred + '"' + tipAttrs(starTip, 's') + '>' + icon('star') + '<span class="act__label">' + starLabel + '</span></button>' +
+      fullBtn +
       (e.url ? '<a class="act" href="' + esc(e.url) + '" target="_blank" rel="noopener noreferrer"' + tipAttrs(tr('打开原文'), 'v') + '>' + icon('external') + '<span class="act__label">' + tr('原文') + '</span></a>' : '') +
       '<span class="artbar__sep" role="separator" aria-orientation="vertical"></span>' +
       iconBtn('toggle-zen', 'focus', tr('专注阅读 (f)'), ' aria-pressed="' + !!ui.zen + '"', 'zen-btn') +
       '</div></header>' +
       '<div class="article">' +
       '<header class="article__head">' +
-      '<a class="article__feed" href="/feed/' + f.id + '" data-act="go-feed" data-id="' + f.id + '">' + monogram(f.title) + '<span dir="auto">' + esc(f.title) + '</span></a>' +
+      '<a class="article__feed" href="/feed/' + f.id + '" data-act="go-feed" data-id="' + f.id + '">' + feedIcon(f) + '<span dir="auto">' + esc(f.title) + '</span></a>' +
       '<h1 class="article__title" dir="auto"' + langAttr(f) + '>' + (e.url ? '<a href="' + esc(e.url) + '" target="_blank" rel="noopener noreferrer">' : '') + (e.title ? esc(e.title) : tr('（无标题）')) + (e.url ? '</a>' : '') + '</h1>' +
-      '<p class="article__meta">' + (e.author ? '<span dir="auto">' + esc(e.author) + '</span>' : '') + '<time datetime="' + new Date((e.published_at || e.sort_at) * 1000).toISOString() + '">' + esc(dateTime(e.published_at || e.sort_at)) + '</time>' + (e.url ? '<span>' + esc(hostname(e.url)) + '</span>' : '') + '</p>' +
-      '</header>' +
+      '<p class="article__meta">' + (e.author ? '<span dir="auto">' + esc(e.author) + '</span>' : '') + '<time datetime="' + new Date((e.published_at || e.sort_at) * 1000).toISOString() + '">' + esc(dateTime(e.published_at || e.sort_at)) + '</time>' + (e.url ? '<span>' + esc(hostname(e.url)) + '</span>' : '') + (fs === 'on' ? '<span>' + tr('已抓取全文') + '</span>' : '') + '</p>' +
+      '</header>' + fullError +
       '<div class="prose" dir="auto"' + langAttr(f) + '>' + content + '</div>' +
       (e.enclosures && e.enclosures.length ? '<section class="enclosures"><h2>' + tr('附件') + '</h2>' + e.enclosures.map(function (x) {
         return '<a class="enclosure" href="' + esc(x.url) + '" target="_blank" rel="noopener noreferrer">' + icon('paperclip') + '<span class="enclosure__name">' + esc(x.type || tr('附件')) + '</span><span class="muted">' + esc(hostname(x.url)) + '</span>' + (x.length ? '<span class="muted">' + bytes(x.length) + '</span>' : '') + '</a>';
       }).join('') + '</section>' : '') +
       '<nav class="pager" aria-label="' + tr('文章导航') + '">' + foot('prev', tr('上一篇'), prevE) + foot('next', tr('下一篇'), nextE) + '</nav></div>' +
       '<nav class="mobile-actions" aria-label="' + tr('文章操作') + '">' +
-      '<button type="button" class="mact" data-act="prev"' + (prevE ? '' : ' disabled') + '>' + icon('chevron-up') + '<span>' + tr('上一篇') + '</span></button>' +
+      '<button type="button" class="mact" data-act="prev"' + (prevE ? '' : ' disabled') + '>' + icon('arrow-left') + '<span>' + tr('上一篇') + '</span></button>' +
       '<button type="button" class="mact" data-act="toggle-read">' + icon(e.read ? 'unread' : 'check') + '<span>' + readLabel + '</span></button>' +
       '<button type="button" class="mact' + (e.starred ? ' is-on' : '') + '" data-act="toggle-star" aria-pressed="' + e.starred + '">' + icon('star') + '<span>' + starLabel + '</span></button>' +
       (e.url ? '<a class="mact" href="' + esc(e.url) + '" target="_blank" rel="noopener noreferrer">' + icon('external') + '<span>' + tr('原文') + '</span></a>' : '<span></span>') +
-      '<button type="button" class="mact" data-act="next"' + (nextE ? '' : ' disabled') + '>' + icon('chevron-down') + '<span>' + tr('下一篇') + '</span></button></nav>';
+      '<button type="button" class="mact" data-act="next"' + (nextE ? '' : ' disabled') + '>' + icon('arrow-right') + '<span>' + tr('下一篇') + '</span></button></nav>';
   }
 
   function isDrawer() { return win.matchMedia('(width < 64em)').matches; }
@@ -677,7 +800,7 @@
   }
 
   var HELP = [
-    ['阅读', [[['j', 'k'], '下一篇 / 上一篇并打开'], [['n', 'p'], '下一篇 / 上一篇（不打开）'], [['o', 'Enter'], '打开选中文章'], [['f'], '专注阅读'], [['v'], '在新标签页打开原文'], [['Esc'], '关闭文章 / 对话框']]],
+    ['阅读', [[['j', 'k'], '下一篇 / 上一篇并打开'], [['n', 'p'], '下一篇 / 上一篇（不打开）'], [['o', 'Enter'], '打开选中文章'], [['f'], '专注阅读'], [['d'], '抓取全文 / 显示 Feed 原文'], [['v'], '在新标签页打开原文'], [['Esc'], '关闭文章 / 对话框']]],
     ['标记', [[['m'], '切换已读'], [['s'], '切换星标'], [['Shift', 'A'], '当前范围全部标为已读'], [['r'], '刷新列表']]],
     ['转到', [[[MOD, 'K'], '搜索或跳转'], [['g', 'u'], '转到 未读'], [['g', 'a'], '转到 全部'], [['g', 's'], '转到 星标'], [['?'], '显示快捷键']]]
   ];
@@ -711,7 +834,7 @@
     ];
     if (problemFeeds().length) list.push({ group: tr('转到'), icon: 'alert', label: tr('异常订阅'), run: function () { goto('settings-feeds-errors'); } });
     db.folders.forEach(function (fo) { list.push({ group: tr('文件夹'), icon: 'folder', label: fo.name, meta: tr('{n} 个订阅', { n: feedsIn(fo.id).length }), run: function () { jump({ view: 'unread', folder: fo.id }); } }); });
-    db.feeds.forEach(function (f) { list.push({ group: tr('订阅'), mono: f.title, label: f.title, meta: db.unread[f.id] ? tr('{n} 篇未读', { n: db.unread[f.id] }) : '', run: function () { jump({ view: 'all', feed: f.id }); } }); });
+    db.feeds.forEach(function (f) { list.push({ group: tr('订阅'), feed: f, label: f.title, meta: db.unread[f.id] ? tr('{n} 篇未读', { n: db.unread[f.id] }) : '', run: function () { jump({ view: 'all', feed: f.id }); } }); });
     var q = (ui.cmd.q || '').trim().toLowerCase();
     return list.filter(function (c) { return c.when !== false && (!q || c.label.toLowerCase().indexOf(q) >= 0); });
   }
@@ -732,7 +855,7 @@
         last = c.group;
       }
       html += '<div class="palette__item" role="option" id="cmd-opt-' + i + '" data-act="cmd-run" data-i="' + i + '" aria-selected="' + (i === ui.cmd.active) + '">' +
-        (c.mono ? monogram(c.mono) : icon(c.icon)) + '<span class="palette__text" dir="auto">' + esc(c.label) + '</span>' +
+        (c.feed ? feedIcon(c.feed) : icon(c.icon)) + '<span class="palette__text" dir="auto">' + esc(c.label) + '</span>' +
         (c.meta ? '<span class="palette__meta">' + esc(c.meta) + '</span>' : '') + (c.keys ? '<span class="palette__keys">' + keys(c.keys) + '</span>' : '') + '</div>';
     });
     if (last) html += '</div>';
@@ -747,6 +870,7 @@
     if (ui.dialog === 'add') return addDialog();
     if (ui.dialog === 'help') return helpDialog();
     if (ui.dialog === 'command') return commandDialog();
+    if (ui.dialog === 'bulk-unsub') return bulkUnsubDialog();
     return '';
   }
 
@@ -791,50 +915,180 @@
   }
   function networkValue(mode, proxyId) { return mode === 'proxy' ? 'p' + proxyId : mode; }
 
+  function folderFilterOptions() {
+    return [['all', tr('全部文件夹')]].concat(db.folders.map(function (f) { return ['f' + f.id, f.name]; })).concat([['none', tr('未分类')]]);
+  }
+  function groupKey(f) { return f.folder_id == null ? 'none' : 'f' + f.folder_id; }
+  function visibleFeeds() {
+    var q = (ui.query || '').toLowerCase(), ff = ui.folderFilter || 'all';
+    return (ui.filter === 'problems' ? problemFeeds() : db.feeds).filter(function (f) {
+      if (ff !== 'all' && groupKey(f) !== ff) return false;
+      return !q || f.title.toLowerCase().indexOf(q) >= 0 || f.url.toLowerCase().indexOf(q) >= 0;
+    });
+  }
+  function selectedFeeds() { return db.feeds.filter(function (f) { return ui.sel[f.id]; }); }
+
+  /*
+   * Subscriptions, grouped by folder. A group folds; its checkbox picks everything in it. Picking any row
+   * brings up the bulk bar (move, network, pause, resume, refresh, unsubscribe). The folder filter narrows the
+   * page to one folder, which is also where "manage subscriptions" on the Folders page lands.
+   */
   function pageFeeds() {
     var problems = problemFeeds();
     var q = (ui.query || '').toLowerCase();
-    var list = (ui.filter === 'problems' ? problems : db.feeds).filter(function (f) { return !q || f.title.toLowerCase().indexOf(q) >= 0 || f.url.toLowerCase().indexOf(q) >= 0; });
-    var groups = db.folders.map(function (fo) { return { name: fo.name, feeds: list.filter(function (f) { return f.folder_id === fo.id; }) }; })
-      .concat([{ name: tr('未分类'), feeds: list.filter(function (f) { return f.folder_id == null; }) }]).filter(function (g) { return g.feeds.length; });
-    var rows = groups.map(function (g) {
-      return '<li class="table__group"><span>' + esc(g.name) + '</span><span class="count">' + g.feeds.length + '</span></li>' + g.feeds.map(feedRow).join('');
+    var list = visibleFeeds();
+    var groups = db.folders.map(function (fo) { return { key: 'f' + fo.id, name: fo.name }; }).concat([{ key: 'none', name: tr('未分类') }]);
+    groups.forEach(function (g) { g.feeds = list.filter(function (f) { return groupKey(f) === g.key; }); g.receipts = receiptRows(g.key); });
+    var rows = receiptRows('top') + groups.filter(function (g) { return g.feeds.length || g.receipts; }).map(function (g) {
+      var open = !ui.fcollapsed[g.key];
+      var n = g.feeds.filter(function (f) { return ui.sel[f.id]; }).length;
+      var all = n > 0 && n === g.feeds.length;
+      return '<li class="table__group" data-key="g' + g.key + '">' +
+        box(all, n > 0 && !all, ' data-act-change="sel-group" data-group="' + g.key + '" aria-label="' + tr('选择「{name}」中的全部订阅', { name: esc(g.name) }) + '"' + (g.feeds.length ? '' : ' disabled')) +
+        '<button type="button" class="table__fold" data-act="fold-group" data-group="' + g.key + '" aria-expanded="' + open + '">' + icon('chevron-right') + '<span class="table__foldname">' + esc(g.name) + '</span><span class="count">' + g.feeds.length + '</span></button>' +
+        (n ? '<span class="table__picked">' + tr('已选 {n} 个', { n: n }) + '</span>' : '') + '</li>' + g.receipts + (open ? g.feeds.map(feedRow).join('') : '');
     }).join('');
-    return pagehead(tr('订阅'), tr('{n} 个订阅，{unread} 篇未读', { n: db.feeds.length, unread: totalUnread() }),
+    return pagehead(tr('订阅'), ui.flash.feeds ? esc(ui.flash.feeds) : tr('{n} 个订阅，{unread} 篇未读', { n: db.feeds.length, unread: totalUnread() }),
       '<button type="button" class="btn" data-act="refresh-all">' + icon('refresh') + lbl(tr('全部刷新')) + '</button><button type="button" class="btn btn--primary" data-act="open-add">' + icon('plus') + lbl(tr('添加订阅')) + '</button>') +
       '<div class="filterbar">' + searchInput(' aria-label="' + tr('筛选订阅') + '" placeholder="' + tr('按标题或网址筛选') + '" value="' + esc(ui.query || '') + '" data-act-input="feed-query"') +
-      '<div class="tabs" role="group" aria-label="' + tr('状态') + '"><button type="button" class="tabs__item" data-act="feed-filter" data-filter="all" aria-pressed="' + (ui.filter !== 'problems') + '">' + tr('全部') + '<span class="tabs__count">' + num(db.feeds.length) + '</span></button>' +
-      '<button type="button" class="tabs__item" data-act="feed-filter" data-filter="problems" aria-pressed="' + (ui.filter === 'problems') + '">' + tr('异常') + '<span class="tabs__count">' + num(problems.length) + '</span></button></div></div>' +
-      (rows ? '<ul class="table">' + rows + '</ul>' : '<div class="empty empty--inline">' + icon('search', 'empty__icon') + '<p class="empty__title">' + (ui.filter === 'problems' && !q ? tr('没有出错或已停用的订阅') : tr('没有匹配的订阅')) + '</p></div>');
+      '<span class="sr" id="ff-folder-label">' + trc('field', '文件夹') + '</span>' + dd('ff-folder', folderFilterOptions(), ui.folderFilter, { cls: 'dd--filter' }) +
+      // "All" needs no number (the page header has it); the problem count sits in a badge of fixed minimum width
+      '<div class="tabs" role="group" aria-label="' + tr('状态') + '"><button type="button" class="tabs__item" data-act="feed-filter" data-filter="all" aria-pressed="' + (ui.filter !== 'problems') + '">' + tr('全部') + '</button>' +
+      '<button type="button" class="tabs__item" data-act="feed-filter" data-filter="problems" aria-pressed="' + (ui.filter === 'problems') + '">' + tr('异常') + (problems.length ? '<span class="tabs__badge">' + num(problems.length) + '</span>' : '') + '</button></div></div>' +
+      (rows ? '<ul class="table table--select">' + rows + '</ul>' : '<div class="empty empty--inline">' + icon('search', 'empty__icon') + '<p class="empty__title">' + (ui.filter === 'problems' && !q && ui.folderFilter === 'all' ? tr('没有出错或已停用的订阅') : tr('没有匹配的订阅')) + '</p></div>') +
+      bulkBar();
   }
 
+  // What is left where a subscription was: the result, said in place, with a way back. It leaves by itself.
+  function receiptRows(where) {
+    return ui.receipts.filter(function (r) { return r.where === where; }).map(function (r) {
+      var one = r.feeds.length === 1;
+      return '<li class="table__row table__row--center table__receipt" data-key="r' + r.id + '">' + icon('check', 'table__receipt-icon') +
+        '<span class="table__receipt-text">' + (one ? tr('已退订「{name}」，文章已删除', { name: esc(r.feeds[0].title) }) : tr('已退订 {n} 个订阅，文章已删除', { n: r.feeds.length })) + '</span>' +
+        '<button type="button" class="btn btn--sm" data-act="resub" data-id="' + r.id + '">' + tr('重新订阅') + '</button>' +
+        iconBtn('receipt-close', 'x', tr('关闭'), ' data-id="' + r.id + '"') + '</li>';
+    }).join('');
+  }
+  var receiptSeq = 0;
+  function addReceipt(feeds, where) {
+    var r = { id: ++receiptSeq, feeds: feeds, where: where }, state = ui;
+    ui.receipts.push(r);
+    (function wait(ms) {
+      win.setTimeout(function () {
+        if (ui !== state || ui.receipts.indexOf(r) < 0) return;
+        var el = doc.querySelector('[data-key="r' + r.id + '"]');
+        if (el && (el.matches(':hover') || el.contains(doc.activeElement))) { wait(2000); return; }
+        ui.receipts = ui.receipts.filter(function (x) { return x !== r; });
+        render();
+      }, ms);
+    })(8000);
+    return r;
+  }
+
+  var BULK_GATE = 10;   // unsubscribing this many at once asks for the number to be typed
+  function bulkBar() {
+    var n = selectedFeeds().length;
+    if (!n) return '';
+    var busy = ui.busy.bulk ? ' is-busy" aria-busy="true" aria-disabled="true' : '';
+    return '<div class="bulkbar" role="region" aria-label="' + tr('批量操作') + '">' +
+      '<span class="bulkbar__text">' + (ui.bulkMsg ? esc(ui.bulkMsg) : tr('已选 {n} 个订阅', { n: n })) + '</span>' +
+      iconBtn('sel-none', 'x', tr('取消选择')) +
+      '<div class="bulkbar__acts">' +
+      '<span class="sr" id="bulk-move-label">' + tr('移动到文件夹') + '</span>' + dd('bulk-move', folderOptions(), null, { menu: tr('移动到') }) +
+      '<span class="sr" id="bulk-net-label">' + tr('网络') + '</span>' + dd('bulk-net', networkOptions(), null, { menu: tr('网络') }) +
+      '<button type="button" class="btn" data-act="bulk" data-kind="pause">' + icon('pause') + lbl(tr('暂停')) + '</button>' +
+      '<button type="button" class="btn" data-act="bulk" data-kind="resume">' + icon('play') + lbl(tr('恢复')) + '</button>' +
+      '<button type="button" class="btn' + busy + '" data-act="bulk" data-kind="refresh">' + icon('refresh') + lbl(tr('刷新')) + '</button>' +
+      '<button type="button" class="btn btn--danger" data-act="bulk-unsub" aria-haspopup="dialog">' + tr('退订') + '</button>' +
+      '</div></div>';
+  }
+  var bulkTimer = 0;
+  function bulkDone(msg) {
+    var state = ui;
+    ui.bulkMsg = msg;
+    announce(msg);
+    render();
+    win.clearTimeout(bulkTimer);
+    bulkTimer = win.setTimeout(function () { if (ui === state) { ui.bulkMsg = null; render(); } }, 3200);
+  }
+  function bulkApply(kind, value) {
+    var sel = selectedFeeds(), n = sel.length;
+    if (!n) return;
+    if (kind === 'bulk-move') {
+      var fid = value ? +value : null;
+      sel.forEach(function (f) { f.folder_id = fid; });
+      bulkDone(tr('已将 {n} 个订阅移动到「{name}」', { n: n, name: fid ? folderById(fid).name : tr('未分类') }));
+    } else if (kind === 'bulk-net') {
+      sel.forEach(function (f) { if (value.charAt(0) === 'p') { f.proxy_mode = 'proxy'; f.proxy_id = +value.slice(1); } else { f.proxy_mode = value; f.proxy_id = null; } });
+      bulkDone(tr('已更新 {n} 个订阅的网络设置', { n: n }));
+    } else if (kind === 'pause') {
+      sel.forEach(function (f) { f.enabled = false; f.paused_reason = null; });
+      bulkDone(tr('已暂停 {n} 个订阅', { n: n }));
+    } else if (kind === 'resume') {
+      sel.forEach(function (f) { f.enabled = true; f.paused_reason = null; f.error_count = 0; });
+      bulkDone(tr('已恢复 {n} 个订阅，正在抓取', { n: n }));
+    } else if (kind === 'refresh') {
+      later('bulk', 900, function () { bulkDone(tr('已将 {n} 个订阅加入抓取队列', { n: n })); });
+    }
+  }
+  // Many at once is heavier than one: a dialog that lists what will go, focus on Cancel, and from BULK_GATE up the number typed.
+  function bulkUnsubDialog() {
+    var sel = selectedFeeds(), n = sel.length, gate = n >= BULK_GATE;
+    var body = '<p class="dialog__lead">' + tr('这些订阅的文章和阅读记录会一并删除，无法撤销。') + '</p>' +
+      '<ul class="namelist" aria-label="' + tr('将要退订的订阅') + '">' + sel.map(function (f) { return '<li>' + feedIcon(f) + '<span dir="auto">' + esc(f.title) + '</span></li>'; }).join('') + '</ul>' +
+      (gate ? field('bulk-n', tr('输入 {n} 确认', { n: n }), textInput('bulk-n', ' inputmode="numeric" autocomplete="off" maxlength="6" data-equals="' + n + '"'), tr('一次退订 {min} 个或更多时需要', { min: BULK_GATE })) : '');
+    var busy = ui.busy.bulkUnsub;
+    var foot = '<button type="button" class="btn" data-act="close-dialog">' + tr('取消') + '</button>' +
+      '<button class="btn btn--danger-solid' + (busy ? ' is-busy' : '') + '"' + (busy ? ' aria-busy="true" aria-disabled="true"' : '') + '>' + tr('退订 {n} 个订阅', { n: n }) + '</button>';
+    return sheet('bulk-title', tr('退订 {n} 个订阅？', { n: n }), body, foot, null, 'bulk-unsub');
+  }
+
+  // One row says what the subscription is and whether it is healthy; settings that differ from the defaults
+  // follow in the same line. Everything else (address, schedule) is in the editor.
+  function feedMeta(f) {
+    var note = ui.flash['f' + f.id];
+    var parts = ['<span class="table__host">' + esc(hostname(f.url)) + '</span>',
+      note ? '<span class="status status--ok"><span class="status__dot" aria-hidden="true"></span>' + esc(note) + '</span>' : statusHtml(f)];
+    if (f.interval_override) parts.push('<span>' + tr('每 {duration}', { duration: duration(f.interval_override) }) + '</span>');
+    if (f.proxy_mode !== 'inherit') parts.push('<span>' + esc(proxyLabel(f)) + '</span>');
+    if (f.fulltext) parts.push('<span>' + tr('自动抓取全文') + '</span>');
+    return parts.join('');
+  }
   function feedRow(f) {
     var open = ui.editing === f.id;
-    var interval = f.interval_override ? tr('每 {duration}', { duration: duration(f.interval_override) }) : tr('自适应间隔');
     var tags = (f.github ? tag('GitHub') : '') + (f.github && f.github.private ? tag(tr('非公开'), 'warn') : '');
-    var html = '<li class="table__row' + (f.enabled ? '' : ' is-off') + (open ? ' is-open' : '') + '" data-key="f' + f.id + '"><div class="table__main">' +
-      '<div class="table__title">' + monogram(f.title) + '<a class="table__name" href="/feed/' + f.id + '" dir="auto">' + esc(f.title) + '</a>' + tags + '</div>' +
-      '<div class="table__url table__indent">' + esc(f.url) + '</div>' +
-      '<div class="table__sub table__indent">' + statusHtml(f) + '<span>' + interval + '</span>' + (f.enabled ? '<span>' + tr('下次 {time}', { time: esc(relative(f.next_fetch_at)) }) + '</span>' : '') + '<span>' + esc(proxyLabel(f)) + '</span></div></div>' +
+    var html = '<li class="table__row table__row--feed' + (f.enabled ? '' : ' is-off') + (open ? ' is-open' : '') + (ui.sel[f.id] ? ' is-picked' : '') + '" data-key="f' + f.id + '">' +
+      box(ui.sel[f.id], false, ' data-act-change="sel-feed" data-id="' + f.id + '" aria-label="' + tr('选择 {name}', { name: esc(f.title) }) + '"') + feedIcon(f) +
+      '<div class="table__main"><div class="table__title"><a class="table__name" href="/feed/' + f.id + '" dir="auto">' + esc(f.title) + '</a>' + tags + '</div>' +
+      '<div class="table__sub">' + feedMeta(f) + '</div></div>' +
       '<div class="table__actions">' + (f.enabled
         ? iconBtn('refresh-row', 'refresh', tr('刷新 {name}', { name: esc(f.title) }), ' data-id="' + f.id + '"', ui.busy['f' + f.id] ? 'is-busy' : '')
         : iconBtn('resume-feed', 'play', tr('恢复抓取 {name}', { name: esc(f.title) }), ' data-id="' + f.id + '"')) +
       iconBtn('edit-feed', 'edit', tr('编辑 {name}', { name: esc(f.title) }), ' data-id="' + f.id + '" aria-expanded="' + open + '"') + '</div>';
     if (open) {
-      var st = feedStatus(f);
+      var st = feedStatus(f), key = 'unsub' + f.id;
+      var uo = { confirm: tr('确认退订'), act: 'unsubscribe', data: ' data-id="' + f.id + '"' };
+      ARM[key] = uo;
+      // armed, the whole action row becomes the one question; Save and Cancel come back when it is answered
+      var actions = ui.armed === key
+        ? '<div class="formactions formactions--armed" role="group" aria-label="' + tr('确认退订') + '"><span class="arm__note">' + tr('退订后，它的文章和阅读记录会一并删除。') + '</span><span class="spacer"></span>' + armCancel(tr('保留订阅')) + armGo(key, uo) + '</div>'
+        : '<div class="formactions"><button type="button" class="btn btn--danger" data-act="arm" data-arm="' + key + '">' + tr('退订') + '</button>' +
+          '<span class="spacer"></span><button type="button" class="btn" data-act="edit-feed" data-id="' + f.id + '">' + tr('取消') + '</button><button class="btn btn--primary">' + tr('保存') + '</button></div>';
       html += '<form method="post" novalidate class="table__edit" data-act-submit="save-feed">' +
-        (st.kind === 'error' || st.kind === 'paused' ? notice(st.kind === 'error' ? 'danger' : 'warn', esc(st.text), tr('上次成功 {success}，上次尝试 {attempt}', { success: esc(relative(f.last_success_at)), attempt: esc(relative(f.last_fetched_at)) })) : '') +
+        (ui.rowError === f.id ? notice('danger', tr('退订失败'), tr('网络连接失败，订阅没有变化。可以再试一次。'), 'alert') : '') +
+        (st.kind === 'error' || st.kind === 'paused' ? notice(st.kind === 'error' ? 'danger' : 'warn', esc(st.text), tr('上次成功 {success}，上次尝试 {attempt}', { success: esc(relative(f.last_success_at)), attempt: esc(relative(f.last_fetched_at)) }))
+          : '<p class="table__editmeta">' + tr('上次成功 {success}', { success: esc(relative(f.last_success_at)) }) + (f.enabled ? '<span aria-hidden="true">·</span>' + tr('下次 {time}', { time: esc(relative(f.next_fetch_at)) }) : '') + '</p>') +
         '<div class="formgrid">' +
+        '<div class="formgrid__wide">' + field('ef-url', tr('订阅地址'), textInput('ef-url', ' class="input input--mono" type="url" inputmode="url" value="' + esc(f.url) + '" maxlength="8192" required' + IDENT + (f.github ? ' readonly' : '')),
+          f.github ? tr('由 GitHub 仓库决定，不能修改') : tr('修改后会立即重新抓取，已有文章保留')) + '</div>' +
         field('ef-title', tr('标题'), textInput('ef-title', ' value="' + esc(f.user_title || '') + '" placeholder="' + esc(f.source_title) + '" maxlength="300"'), tr('留空则使用 Feed 自带的标题')) +
         field('ef-folder', trc('field', '文件夹'), dd('ef-folder', folderOptions(), f.folder_id == null ? '' : String(f.folder_id))) +
         field('ef-net', tr('网络'), dd('ef-net', networkOptions(), networkValue(f.proxy_mode, f.proxy_id))) +
         field('ef-interval', tr('抓取间隔'), numInput('ef-interval', f.interval_override ? f.interval_override / 60 : 0, tr('分钟'), ' min="0" max="1440"'), tr('0 表示按更新频率自适应')) +
         '</div>' +
         check(tr('启用抓取'), f.enabled, { hint: f.enabled ? '' : tr('恢复启用会清除自动暂停并立即抓取') }) +
-        '<div class="formactions">' +
-        confirmBtn('unsub' + f.id, tr('退订'), { cls: 'btn btn--danger', title: tr('退订「{name}」？', { name: esc(f.title) }), confirm: tr('退订'), act: 'unsubscribe', data: ' data-id="' + f.id + '"' }) +
-        '<span class="spacer"></span><button type="button" class="btn" data-act="edit-feed" data-id="' + f.id + '">' + tr('取消') + '</button><button class="btn btn--primary">' + tr('保存') + '</button>' +
-        '</div></form>';
+        (f.github ? '' : check(tr('自动抓取全文'), f.fulltext, { name: 'fulltext', hint: tr('默认使用 Feed 提供的内容。开启后，每篇新文章都会打开原网页提取正文，适合只给摘要的 Feed。') })) +
+        actions + '</form>';
     }
     return html + '</li>';
   }
@@ -846,7 +1100,8 @@
         return '<li class="table__row table__row--center" data-key="d' + f.id + '"><div class="table__main"><div class="table__title"><span class="table__lead">' + icon('folder') + '</span><a class="table__name" href="/folder/' + f.id + '">' + esc(f.name) + '</a><span class="table__meta">' + tr('{n} 个订阅', { n: feedsIn(f.id).length }) + '</span></div></div>' +
           '<div class="table__actions">' + iconBtn('move-folder', 'arrow-up', tr('上移 {name}', { name: esc(f.name) }), ' data-i="' + i + '" data-d="-1"' + (i === 0 ? ' disabled' : '')) +
           iconBtn('move-folder', 'arrow-down', tr('下移 {name}', { name: esc(f.name) }), ' data-i="' + i + '" data-d="1"' + (i === db.folders.length - 1 ? ' disabled' : '')) +
-          iconBtn('noop', 'edit', tr('重命名 {name}', { name: esc(f.name) })) + confirmBtn('fold' + f.id, icon('trash'), { cls: 'iconbtn iconbtn--danger', name: tr('删除 {name}', { name: esc(f.name) }), title: tr('删除文件夹「{name}」？', { name: esc(f.name) }), body: tr('其中的订阅不会删除，会变为未分类。'), confirm: tr('删除'), act: 'delete-folder', data: ' data-id="' + f.id + '"' }) +
+          iconBtn('manage-folder', 'rss', tr('管理 {name} 中的订阅', { name: esc(f.name) }), ' data-id="' + f.id + '"') +
+          iconBtn('noop', 'edit', tr('重命名 {name}', { name: esc(f.name) })) + armBtn('fold' + f.id, icon('trash'), { cls: 'iconbtn iconbtn--danger', name: tr('删除 {name}', { name: esc(f.name) }), confirm: tr('确认删除'), note: tr('其中的订阅会变为未分类'), act: 'delete-folder', data: ' data-id="' + f.id + '"' }) +
           '</div></li>';
       }).join('') + '</ul><p class="page__note">' + tr('删除文件夹不会删除其中的订阅，它们会变为未分类。') + '</p>';
   }
@@ -865,7 +1120,7 @@
       : '<div class="srow"><span class="srow__hint">' + tr('未配置。没有 Token 时仅使用 Atom（最近约 10 条）。') + '</span></div>';
     var replace = '<form method="post" novalidate class="srow srow--stack" data-act-submit="save-token">' + field('gh-token', t.configured ? tr('替换 Token') : tr('添加 Token'), '<div class="inlinerow">' +
       passInput('gh-token', ' name="token" autocomplete="off"' + IDENT + ' placeholder="github_pat_…" required') +
-      '<button class="btn btn--primary">' + tr('校验并保存') + '</button>' + (t.configured ? confirmBtn('token', tr('删除'), { cls: 'btn btn--danger', title: tr('删除 GitHub Token？'), body: tr('之后只能通过 Atom 获取每个仓库最近约 10 条。'), confirm: tr('删除'), act: 'delete-token' }) : '') + '</div>') + '</form>';
+      '<button class="btn btn--primary">' + tr('校验并保存') + '</button>' + (t.configured ? armBtn('token', tr('删除'), { confirm: tr('确认删除'), note: tr('之后每个仓库只能取到最近约 10 条'), act: 'delete-token', big: true }) : '') + '</div>') + '</form>';
     return pagehead('GitHub', tr('订阅仓库的 Releases、Commits 或 Tags。'), '<button type="button" class="btn btn--primary" data-act="open-add-github">' + icon('plus') + lbl(tr('订阅仓库')) + '</button>') +
       group('Token', tokenRows + replace, { badge: t.configured ? tag(tr('有效'), 'ok') : '', note: tr('建议使用 fine-grained personal access token：Repository access 选「Public repositories (read-only)」，不授予任何权限，有效期 90–180 天。Token 加密存储，只发送给 api.github.com。') }) +
       group(tr('已订阅仓库'), Object.keys(repos).map(function (k) {
@@ -880,7 +1135,7 @@
   // Every row is always rendered; switching things off dims rows instead of removing them, so nothing jumps.
   function publicLinks(c) {
     var base = 'https://rss.example.org/p/' + c.slug;
-    var rows = [[tr('网页'), base, true], ['RSS', base + '/feed.xml', true], ['Atom', base + '/feed.atom', true], ['JSON Feed', base + '/feed.json', true], ['OPML', base + '/subscriptions.opml', c.publish_opml]];
+    var rows = [[tr('网页'), base, true], ['RSS', base + '/feed.xml', c.publish_feeds], ['Atom', base + '/feed.atom', c.publish_feeds], ['JSON Feed', base + '/feed.json', c.publish_feeds], ['OPML', base + '/subscriptions.opml', c.publish_opml]];
     return rows.map(function (r) {
       var on = c.enabled && r[2];
       var dis = on ? '' : ' disabled';
@@ -897,17 +1152,24 @@
       var priv = f.github && f.github.private;
       var checked = viaFolder || c.feed_ids.indexOf(f.id) >= 0;
       return '<label class="member member--child' + (priv || viaFolder ? ' is-disabled' : '') + '"><input type="checkbox" class="box"' + (checked && !priv ? ' checked' : '') + (priv || viaFolder ? ' disabled' : '') + ' data-act-change="feed-member" data-id="' + f.id + '">' +
-        monogram(f.title) + '<span class="member__name" dir="auto">' + esc(f.title) + '</span>' +
+        feedIcon(f) + '<span class="member__name" dir="auto">' + esc(f.title) + '</span>' +
         (priv ? '<span class="member__note member__note--warn">' + tr('仓库非公开') + '</span>' : viaFolder ? '<span class="member__note">' + tr('随文件夹') + '</span>' : '') + (!f.enabled ? '<span class="member__note">' + tr('已停用，不会输出') + '</span>' : '') + '</label>';
     };
     var members = db.folders.map(function (fo) {
       var on = c.folder_ids.indexOf(fo.id) >= 0;
       return '<label class="member member--folder"><input type="checkbox" class="box"' + (on ? ' checked' : '') + ' data-act-change="folder-member" data-id="' + fo.id + '">' + icon('folder', 'member__icon') + '<span class="member__name">' + esc(fo.name) + '</span><span class="member__note">' + tr('{n} 个订阅', { n: feedsIn(fo.id).length }) + '</span></label>' +
         feedsIn(fo.id).map(function (f) { return member(f, on); }).join('');
-    }).join('') + (unfiled().length ? '<div class="member member--folder member--heading"><span class="member__lead" aria-hidden="true"></span>' + icon('folder', 'member__icon') + '<span class="member__name">' + tr('未分类') + '</span></div>' + unfiled().map(function (f) { return member(f, false); }).join('') : '');
+    }).join('');
+    // "Uncategorised" is not a folder: its checkbox picks the feeds that are there now, one by one (mixed when only some are).
+    var loose = unfiled().filter(function (f) { return !(f.github && f.github.private); });
+    var looseOn = loose.filter(function (f) { return c.feed_ids.indexOf(f.id) >= 0; }).length;
+    if (unfiled().length) {
+      members += '<label class="member member--folder">' + box(looseOn > 0 && looseOn === loose.length, looseOn > 0 && looseOn < loose.length, ' data-act-change="loose-members"' + (loose.length ? '' : ' disabled')) +
+        icon('folder', 'member__icon') + '<span class="member__name">' + tr('未分类') + '</span><span class="member__note">' + tr('不含以后新增的订阅') + '</span></label>' + unfiled().map(function (f) { return member(f, false); }).join('');
+    }
     var nFeeds = db.feeds.filter(function (f) { return !(f.github && f.github.private) && (c.feed_ids.indexOf(f.id) >= 0 || c.folder_ids.indexOf(f.folder_id) >= 0); }).length;
     var slugCtl = '<div class="slug"><span class="affix"><span class="affix__text">/p/</span><input class="affix__input input--mono" id="slug" name="slug" value="' + esc(c.slug) + '" minlength="3" maxlength="64" pattern="[a-z0-9\\-]{3,64}" required' + IDENT + ' data-act-change="pub" data-field="slug"></span>' +
-      confirmBtn('rotate', icon('refresh') + lbl(tr('随机地址')), { cls: 'btn', title: tr('更换公开地址？'), body: tr('旧链接会立即失效，已经订阅的人需要改用新地址。'), confirm: tr('更换地址'), act: 'rotate' }) + '</div>';
+      armBtn('rotate', icon('refresh') + lbl(tr('随机地址')), { cls: 'btn', confirm: tr('更换地址'), note: tr('旧链接会立即失效'), act: 'rotate', big: true }) + '</div>';
     var base = 'https://rss.example.org/p/' + c.slug;
     return pagehead(tr('公开页面'), tr('把选中的订阅和文件夹汇总到一个只读页面，同时提供 RSS、Atom 和 JSON Feed。访问不需要登录。'),
       c.enabled ? '<a class="btn" href="' + esc(base) + '" target="_blank" rel="noopener noreferrer">' + icon('external') + lbl(tr('打开公开页')) + '</a>'
@@ -919,6 +1181,7 @@
         field('pub-desc', tr('简介'), '<textarea class="textarea" id="pub-desc" maxlength="1000" rows="2" data-act-change="pub" data-field="description">' + esc(c.description || '') + '</textarea>', tr('显示在公开页面标题下方，可留空')) + '</div>', { pad: true }) +
       group(tr('输出内容'), srow(null, tr('每篇文章显示'), null, seg([['title', tr('仅标题')], ['summary', tr('摘要')], ['full', tr('全文')]], c.show_content, 'show_content', tr('每篇文章显示'), ' data-act-change="pub" data-field="show_content"')) +
         srow('max-items', tr('最多输出'), tr('更早的文章不会出现在页面和订阅源中'), numInput('max-items', c.max_items, tr('篇'), ' min="1" max="500" data-act-change="pub" data-field="max_items"')) +
+        switchRow(tr('提供订阅源'), tr('关闭后，RSS、Atom 和 JSON Feed 地址返回 404，页面上也不再列出它们'), c.publish_feeds, ' data-act-change="pub" data-field="publish_feeds"') +
         switchRow(tr('隐藏来源网站与订阅地址'), tr('只显示订阅名称'), c.hide_source_urls, ' data-act-change="pub" data-field="hide_source_urls"') +
         switchRow(tr('禁止搜索引擎索引'), null, c.noindex, ' data-act-change="pub" data-field="noindex"') +
         switchRow(tr('公开 OPML'), tr('会暴露所选订阅的地址'), c.publish_opml, ' data-act-change="pub" data-field="publish_opml"')) +
@@ -937,7 +1200,7 @@
           '<div class="table__url table__indent">' + esc(p.scheme + '://' + (p.username ? p.username + '@' : '') + p.host + ':' + p.port) + '</div>' +
           '<div class="table__sub table__indent">' + (p.has_password ? '<span>' + tr('已设置密码') + '</span>' : '') + '<span>' + tr('{n} 个订阅使用', { n: p.feeds_using }) + '</span>' + result + '</div></div>' +
           '<div class="table__actions">' + iconBtn('test-proxy', 'activity', tr('测试连接 {name}', { name: esc(p.name) }), ' data-id="' + p.id + '"', t === 'running' ? 'is-busy' : '') + iconBtn('noop', 'edit', tr('编辑 {name}', { name: esc(p.name) })) +
-          confirmBtn('proxy' + p.id, icon('trash'), { cls: 'iconbtn iconbtn--danger', name: tr('删除 {name}', { name: esc(p.name) }), title: tr('删除代理「{name}」？', { name: esc(p.name) }), confirm: tr('删除'), act: 'delete-proxy', data: ' data-id="' + p.id + '"' }) + '</div>' +
+          armBtn('proxy' + p.id, icon('trash'), { cls: 'iconbtn iconbtn--danger', name: tr('删除 {name}', { name: esc(p.name) }), confirm: tr('确认删除'), act: 'delete-proxy', data: ' data-id="' + p.id + '"' }) + '</div>' +
           (ui.proxyError === p.id ? '<div class="table__full">' + notice('danger', tr('无法删除：代理正在使用'), p.is_default ? tr('{n} 个订阅使用它，且它是默认代理。请先在订阅或「通用」中改用其他网络设置。', { n: p.feeds_using }) : tr('{n} 个订阅使用它。请先在订阅或「通用」中改用其他网络设置。', { n: p.feeds_using }), 'alert') + '</div>' : '') +
           '</li>';
       }).join('') + '</ul><p class="page__note">' + tr('代理不可用时，使用它的订阅会抓取失败，不会改用直连。默认代理在「通用」中设置。') + '</p>';
@@ -957,12 +1220,14 @@
   function pageOpml() {
     var r = ui.importResult;
     return pagehead('OPML', tr('从其他阅读器迁入或迁出订阅。'), null) +
-      group(tr('导入'), '<label class="dropzone">' + icon('file-up', 'dropzone__icon') + '<strong>' + tr('选择 OPML 文件') + '</strong><span>' + (ui.busy.import ? '<span class="spinner" aria-hidden="true"></span>' + tr('正在导入…') : tr('UTF-8，最大 2 MiB')) + '</span><input class="sr" type="file" accept=".opml,.xml" data-act-change="import"></label>' +
+      group(tr('导入'), '<label class="dropzone' + (ui.drag ? ' is-drag' : '') + '">' + icon('file-up', 'dropzone__icon') + '<strong>' + (ui.drag ? tr('松开以导入') : tr('选择 OPML 文件，或把文件拖到这里')) + '</strong><span>' + (ui.busy.import ? '<span class="spinner" aria-hidden="true"></span>' + tr('正在导入…') : tr('UTF-8，最大 2 MiB')) + '</span><input class="sr" type="file" accept=".opml,.xml" data-act-change="import"></label>' +
+        (ui.importError ? notice('danger', null, esc(tr(ui.importError)), 'alert') : '') +
         (r ? notice('ok', tr('新增 12 个，已存在 3 个，失败 1 个。'), '<span class="mono">https://old-blog.example/rss — HTTP 410 Gone</span>', 'status') : ''),
         { pad: true, note: tr('已存在的订阅会被跳过；导入的订阅会在后台陆续抓取。文件夹按 OPML 中最近的分类创建。') }) +
       group(tr('导出'), srow(null, tr('导出全部订阅'), tr('包含文件夹结构'), '<a class="btn" href="/api/v1/opml/export" data-act="noop">' + icon('download') + lbl(tr('下载 OPML')) + '</a>'));
   }
 
+  var REPO = 'https://github.com/DejavuMoe/NanoRSS';
   function pageGeneral() {
     var s = db.settings, st = db.status;
     var t = currentTheme();
@@ -976,18 +1241,21 @@
         switchRow(tr('键盘快捷键'), tr('按 {key} 查看全部快捷键', { key: '<kbd>?</kbd>' }), s.keyboard_shortcuts, ' data-act-change="gen" data-field="keyboard_shortcuts"') +
         srow('g-page', tr('每页文章数'), null, numInput('g-page', s.page_size, tr('篇'), ' min="10" max="100" data-act-change="gen" data-field="page_size"'))) +
       group(tr('抓取'), srow('g-interval', tr('默认抓取间隔'), tr('实际间隔会按订阅更新频率自适应'), numInput('g-interval', s.default_interval / 60, tr('分钟'), ' min="5" max="1440" data-act-change="gen" data-field="default_interval" data-scale="60"')) +
-        srow('g-proxy', tr('默认代理'), tr('订阅没有单独设置网络时使用'), dd('g-proxy', proxyOpts, String(s.default_proxy_id || '')))) +
+        srow('g-proxy', tr('默认代理'), tr('订阅没有单独设置网络时使用'), dd('g-proxy', proxyOpts, String(s.default_proxy_id || ''))) +
+        switchRow(tr('获取网站图标'), tr('按每个订阅的网络设置（含代理）获取并保存在服务器上，浏览器不会访问来源网站'), s.fetch_favicons, ' data-act-change="gen" data-field="fetch_favicons"')) +
       group(tr('数据保留'), srow('g-read', tr('已读文章'), null, numInput('g-read', s.retain_read_days, tr('天'), ' min="1" max="3650" data-act-change="gen" data-field="retain_read_days"')) +
         srow('g-unread', tr('未读文章'), null, numInput('g-unread', s.retain_unread_days, tr('天'), ' min="1" max="3650" data-act-change="gen" data-field="retain_unread_days"')), { note: tr('星标文章永不清理。') }) +
       savebar('discard-settings', 'save-settings') +
       st.warnings.map(function (w) { return notice('warn', null, esc(warnings[w])); }).join('') +
-      group(tr('系统'), valueRow(tr('版本'), esc(st.version)) + valueRow(tr('启动于'), esc(dateTime(st.started_at))) + valueRow(tr('数据库'), bytes(st.db_size_bytes)) + valueRow(tr('正在抓取'), tr('{n} 个订阅', { n: st.fetching })) +
-        srow(null, tr('备份数据库'), tr('写入数据目录下的 {path}', { path: '<code>backups/</code>' }), '<button type="button" class="btn' + (ui.busy.backup ? ' is-busy' : '') + '" data-act="backup"' + (ui.busy.backup ? ' aria-busy="true" aria-disabled="true"' : '') + '>' + icon('database') + lbl(tr('立即备份')) + '</button>'));
+      group(tr('系统'), valueRow(tr('版本'), '<a class="link" href="' + REPO + '/releases/tag/v' + esc(st.version) + '" target="_blank" rel="noopener noreferrer">' + esc(st.version) + icon('external') + '</a>') + valueRow(tr('启动于'), esc(dateTime(st.started_at))) + valueRow(tr('数据库'), bytes(st.db_size_bytes)) + valueRow(tr('正在抓取'), tr('{n} 个订阅', { n: st.fetching })) +
+        srow(null, tr('备份数据库'), ui.backupDone ? tr('已备份到 {path}（{size}）', { path: '<code>backups/nanorss-1796020800.db</code>', size: '48.3 MiB' }) : tr('写入数据目录下的 {path}', { path: '<code>backups/</code>' }), '<button type="button" class="btn' + (ui.busy.backup ? ' is-busy' : '') + '" data-act="backup"' + (ui.busy.backup ? ' aria-busy="true" aria-disabled="true"' : '') + '>' + icon('database') + lbl(tr('立即备份')) + '</button>')) +
+      // product credit: fixed wording, not translated
+      '<p class="credit">' + icon('logo', 'credit__mark') + '<span><a class="link" href="' + REPO + '" target="_blank" rel="noopener noreferrer">NanoRSS</a> by <a class="link" href="https://dejavu.moe" target="_blank" rel="noopener noreferrer">DejavuMoe</a></span></p>';
   }
 
   function pageAccount() {
     return pagehead(tr('账户'), null, null) +
-      formCard('change-password', tr('修改密码'), '<div class="formstack formstack--narrow">' +
+      formCard('change-password', tr('修改密码'), (ui.pwDone ? notice('ok', null, tr('密码已修改，其他会话已退出'), 'status') : '') + '<div class="formstack formstack--narrow">' +
         '<input type="text" id="a-user" name="username" autocomplete="username" value="' + esc(db.username) + '" hidden readonly>' +
         field('a-cur', tr('当前密码'), passInput('a-cur', ' name="current_password" autocomplete="current-password" required')) +
         field('a-new', tr('新密码'), passInput('a-new', ' name="new_password" autocomplete="new-password" minlength="12" required data-differs="a-user"'), tr('至少 12 个字符，不能与用户名相同')) + '</div>',
@@ -1091,7 +1359,7 @@
    * Where display/overlay cannot transition, popovers get [data-closing] and close after the fade; a modal
    * dialog closes at once there, so focus can return to its opener immediately.
    */
-  var LEAVES = 'dialog.dialog, dialog.palette, .dd-menu, .pop';
+  var LEAVES = 'dialog.dialog, dialog.palette, .dd-menu';
   function leaving(n) { return n.nodeType === 1 && n.hasAttribute('data-leaving'); }
   function isShown(n) { return n.tagName === 'DIALOG' ? n.open : POPOVER && n.matches(':popover-open'); }
   function drop(parent, n) {
@@ -1159,19 +1427,6 @@
     if (up) menu.classList.add('is-up');
     ddReveal(menu);
   }
-  // Confirm popover: right-aligned under its trigger, flipped above when there is no room.
-  function placePop() {
-    var pop = doc.getElementById('pop');
-    var a = pop && currentSection().querySelector('[data-pop="' + ui.confirmKey + '"]');
-    if (!a) return;
-    topLayer(pop, true);
-    var r = a.getBoundingClientRect(), vw = doc.documentElement.clientWidth, vh = doc.documentElement.clientHeight, gap = 6, edge = 8;
-    var w = pop.offsetWidth, h = pop.offsetHeight;
-    var up = r.bottom + gap + h > vh - edge && r.top - gap - h > edge;
-    pop.style.top = (up ? r.top - gap - h : r.bottom + gap) + 'px';
-    pop.style.left = Math.max(edge, Math.min(r.right - w, vw - w - edge)) + 'px';
-    pop.classList.toggle('is-up', up);
-  }
   function ddReveal(menu) {
     var opt = doc.getElementById(ui.dd.open + '-opt-' + ui.dd.active);
     if (!opt) return;
@@ -1198,6 +1453,8 @@
   function ddSet(id, i) {
     var d = DD[id];
     if (!d || i < 0) return;
+    if (d.menu) { bulkApply(id, d.options[i][0]); return; }
+    if (id === 'ff-folder') { ui.folderFilter = d.options[i][0]; ui.editing = null; }
     if (ui.dd.values[id] === d.options[i][0] || (ui.dd.values[id] == null && d.value === d.options[i][0])) return;
     ui.dd.values[id] = d.options[i][0];
     // language is a per-browser display preference: it applies at once, like the theme (no save step)
@@ -1286,18 +1543,17 @@
       sc.sbTimer = win.setTimeout(function () { sc.classList.remove('is-scrolling'); }, 900);
     }
     tipHide();
-    if (ui && ui.confirmKey) placePop();
     if (Date.now() - renderedAt < 200) return;
     if (ui && ui.dd.open && !(ev.target.closest && ev.target.closest('.dd-menu'))) ddClose(true);
   }, true);
-  win.addEventListener('resize', function () { tipHide(); if (ui && ui.confirmKey) placePop(); if (ui && ui.dd.open) ddClose(true); });
+  win.addEventListener('resize', function () { tipHide(); if (ui && ui.dd.open) ddClose(true); });
 
   function render() {
     var sec = currentSection();
     if (!sec) return;
     if (ui.dialog && !openDialog) opener = selectorFor(doc.activeElement);
     DD = {};
-    CONFIRM = {};
+    ARM = {};
     renderedAt = Date.now();
     var html = ui.screen === 'settings' ? settings() : ui.screen === 'login' ? login() : ui.screen === 'setup' ? setup() : reader();
     var tpl = doc.createElement('template');
@@ -1305,7 +1561,6 @@
     if (fresh) { sec.textContent = ''; fresh = false; }
     patchChildren(sec, tpl.content);
     placeDd();
-    placePop();
     tipHide();
     var target = ui.focus ? sec.querySelector(ui.focus) : null;
     syncDialog(sec);
@@ -1314,6 +1569,8 @@
     markTruncated(sec);
     syncListbar(sec);
     revealCurrentTab(sec);
+    Array.prototype.forEach.call(sec.querySelectorAll('input.box'), function (b) { b.indeterminate = b.hasAttribute('data-mixed'); });
+    if (ui.screen === 'reader') watchListEnd(sec);
     if (!target && ui.dialog && !openDialog) target = sec.querySelector('#dlg input:not([type="hidden"]), #dlg button');
     if (!target && !ui.dialog && openDialog) target = (opener && sec.querySelector(opener)) || sec.querySelector('.entry.is-selected .entry__link, .entry__link');
     if (!target && navWasOpen && !ui.navOpen && isDrawer()) target = sec.querySelector('.menu-btn');
@@ -1390,7 +1647,7 @@
     var d = sec.querySelector('dialog#dlg');
     if (d && !d.open) { try { d.showModal(); } catch (e) { d.setAttribute('open', ''); } }
   }
-  function dismissable() { return ui.dialog !== 'add' || (!ui.add.value.trim() && ui.add.step === 'input'); }
+  function dismissable() { return ui.dialog === 'bulk-unsub' ? !ui.busy.bulkUnsub : ui.dialog !== 'add' || (!ui.add.value.trim() && ui.add.step === 'input'); }
   // Fallback light dismiss where <dialog closedby> is unsupported (Safari).
   var CLOSEDBY = typeof HTMLDialogElement !== 'undefined' && 'closedBy' in HTMLDialogElement.prototype;
   var downOnBackdrop = false;
@@ -1406,10 +1663,10 @@
   // natively, so drop every layer from the state too.
   doc.addEventListener('cancel', function (ev) {
     if (ev.target.id !== 'dlg') return;
-    if (!ev.cancelable) { ui.dd.open = null; ui.dd.active = -1; ui.confirmKey = null; ui.dialog = null; render(); return; }
+    if (!ev.cancelable) { ui.dd.open = null; ui.dd.active = -1; ui.armed = null; ui.dialog = null; render(); return; }
     ev.preventDefault();
     if (ui.dd.open) { ddClose(true); return; }
-    if (ui.confirmKey) { ACT.ask({ dataset: { key: '' } }); return; }
+    if (ui.armed) { disarm(true); return; }
     ui.dialog = null; render();
   }, true);
 
@@ -1456,7 +1713,7 @@
   }
 
   /* truncated single-line text: the full text is offered as a tooltip on the control that owns it */
-  var TRUNC = '.navitem__name, .entry__feed, .pager__title, .srow__url, .dd__value, .palette__text, .dd-menu__label';
+  var TRUNC = '.listbar__status .status, .listbar__title h1, .table__row--feed .table__name, .arm__note, .navitem__name, .entry__feed, .pager__title, .srow__url, .dd__value, .palette__text, .dd-menu__label';
   function markTruncated(sec) {
     Array.prototype.forEach.call(sec.querySelectorAll('[data-tip-auto]'), function (el) { el.removeAttribute('data-tip'); el.removeAttribute('data-tip-auto'); });
     Array.prototype.forEach.call(sec.querySelectorAll(TRUNC), function (el) {
@@ -1500,9 +1757,11 @@
       var o = doc.getElementById(el.dataset.differs);
       el.setCustomValidity(o && el.value && el.value === o.value ? tr('不能与用户名相同') : '');
     }
+    if (el.dataset.equals) el.setCustomValidity(el.value.trim() === el.dataset.equals ? '' : tr('请输入 {n}', { n: el.dataset.equals }));
     var v = el.validity;
     if (!el.willValidate || v.valid) return null;
     if (v.valueMissing) return tr('请填写{label}', { label: labelOf(el) });
+    if (v.typeMismatch) return tr('请输入完整的网址，以 http:// 或 https:// 开头');
     if (v.tooShort) return tr('至少需要 {n} 个字符', { n: el.minLength });
     if (v.patternMismatch) return tr('只能使用小写字母、数字和连字符，3–64 个字符');
     if (v.rangeUnderflow || v.rangeOverflow || v.badInput || v.stepMismatch) return tr('请输入 {min}–{max} 之间的整数', { min: el.min, max: el.max });
@@ -1576,7 +1835,7 @@
     ui.scope = scope;
     ui.entry = null;
     ui.selected = null;
-    ui.confirmKey = null;
+    ui.armed = null;
     ui.navOpen = false;
     ui.noMore = false;
     ui.list = listIds();
@@ -1623,19 +1882,39 @@
     'next': function () { step(1); },
     'toggle-read': function () { var e = entryById(ui.entry); setRead(e, !e.read); render(); announce(e.read ? tr('已标为已读') : tr('已标为未读')); },
     'toggle-star': function () { var e = entryById(ui.entry); e.starred = !e.starred; db.starred += e.starred ? 1 : -1; render(); announce(e.starred ? tr('已加星标') : tr('已取消星标')); },
-    'mark-all': function () { if (!scopeUnread(ui.scope)) return; ACT.ask({ dataset: { key: ui.confirmKey === 'markall' ? '' : 'markall' } }); },
+    'mark-all': function () {
+      if (!scopeUnread(ui.scope)) return;
+      // the shortcut pressed again on the armed control is the second press
+      if (ui.armed === 'markall') { if (Date.now() - ui.armedAt >= ARM_GUARD) ACT['mark-all-confirm'](); return; }
+      ACT.arm({ dataset: { arm: 'markall' } });
+    },
     'mark-all-confirm': function () {
       var n = scopeUnread(ui.scope);
       db.entries.forEach(function (e) { if (inScope(e, ui.scope)) e.read = true; });
       Object.keys(db.unread).forEach(function (k) { var f = feedById(+k); if (ui.scope.feed == null && ui.scope.folder == null || ui.scope.feed === +k || f && f.folder_id === ui.scope.folder) db.unread[k] = 0; });
-      ui.confirmKey = null; ui.entry = null; ui.list = listIds(); ui.focus = '[data-act="mark-all"]'; render();
-      toast(tr('已将 {n} 篇标为已读', { n: n }));
+      ui.armed = null; ui.entry = null; ui.list = listIds(); ui.focus = '.listbar .seg__item[aria-pressed="true"]'; render();
+      announce(tr('已将 {n} 篇标为已读', { n: n }));
     },
-    'reload': function () { later('reload', 700, function () {}); },
     'retry': function () { ui.data = null; ui.list = []; ui.data = 'loading'; render(); win.setTimeout(function () { ui.data = null; ui.list = listIds(); render(); }, 900); },
-    'more': function () { ui.noMore = true; render(); },
-    'refresh-feed': function () { later('feed', 1200, function () { toast(tr('没有新文章')); }); },
-    'resume-feed': function (el) { var f = feedById(+el.dataset.id); f.enabled = true; f.paused_reason = null; f.error_count = 0; render(); later('feed', 1200, function () { f.last_success_at = NOW; toast(tr('已恢复抓取，新增 2 篇')); }); },
+    'more': function () { ui.more.state = 'idle'; loadMore(); },
+    'toggle-full': function () {
+      var e = entryById(ui.entry), state = ui;
+      if (!e || !e.url) return;
+      var st = ui.full[e.id] || 'off';
+      if (st === 'loading') return;
+      if (st === 'on') { ui.full[e.id] = 'off'; render(); announce(tr('已显示 Feed 原文')); return; }
+      ui.full[e.id] = 'loading';
+      render();
+      win.setTimeout(function () {
+        if (ui !== state || ui.full[e.id] !== 'loading') return;
+        ui.full[e.id] = F.fulltext[e.id] ? 'on' : 'error';
+        render();
+        announce(ui.full[e.id] === 'on' ? tr('已抓取全文') : tr('无法抓取全文'));
+      }, 900);
+    },
+    'refresh-feed': function () { later('feed', 1200, function () { flash('feed', tr('没有新文章')); }); },
+    'reload': function () { if (ui.scope && ui.scope.feed != null) { var f = feedById(ui.scope.feed); if (f && f.enabled) ACT['refresh-feed'](); return; } later('reload', 700, function () {}); },
+    'resume-feed': function (el) { var f = feedById(+el.dataset.id); f.enabled = true; f.paused_reason = null; f.error_count = 0; render(); later('feed', 1200, function () { f.last_success_at = NOW; flash(ui.screen === 'settings' ? 'f' + f.id : 'feed', tr('已恢复抓取，新增 2 篇')); }); },
     'cycle-theme': function () { var t = win.pfuiParams.get().theme; var n = { system: 'light', light: 'dark', dark: 'system' }[t] || 'light'; win.pfuiParams.apply({ theme: n }, { updateUrl: true }); },
     'goto': function (el) {
       var to = el.dataset.state;
@@ -1658,26 +1937,66 @@
     'add-subscribe': function () { later('add', 1100, function () { ui.dialog = null; toast(tr('已订阅 {name}', { name: db.candidates[0].title }), { act: 'noop', label: tr('查看') }); }); },
     'add-subscribe-github': function () { later('add', 1100, function () { ui.dialog = null; toast(tr('已订阅 {repo} 的 Releases', { repo: ui.add.value.trim() }), { act: 'noop', label: tr('查看') }); }); },
     'feed-filter': function (el) { ui.filter = el.dataset.filter; ui.editing = null; render(); },
-    'edit-feed': function (el) { var id = +el.dataset.id; ui.editing = ui.editing === id ? null : id; ui.confirmKey = null; render(); },
-    'refresh-row': function (el) { var id = el.dataset.id; later('f' + id, 1000, function () { toast(tr('已更新，新增 1 篇')); }); },
-    'refresh-all': function () { toast(tr('已将全部订阅加入抓取队列')); },
-    'ask': function (el) {
-      var prev = ui.confirmKey, key = el.dataset.key || null;
-      if (key && key === prev) key = null;
-      ui.confirmKey = key;
-      ui.focus = key ? '#pop [data-act="ask"]' : prev ? '[data-pop="' + prev + '"]' : null;
+    'edit-feed': function (el) { var id = +el.dataset.id; ui.editing = ui.editing === id ? null : id; ui.armed = null; render(); },
+    'refresh-row': function (el) { var id = el.dataset.id; later('f' + id, 1000, function () { flash('f' + id, tr('已更新，新增 1 篇')); }); },
+    'refresh-all': function () { flash('feeds', tr('已将全部订阅加入抓取队列')); render(); },
+    'arm': function (el) {
+      var key = el.dataset.arm || null;
+      if (!key) { disarm(true); return; }
+      ui.armed = key; ui.armedAt = Date.now(); ui.rowError = null;
+      ui.focus = '.arm__cancel';
       render();
+      announce(tr('再按一次「{label}」才会执行', { label: ARM[key] ? ARM[key].confirm : '' }));
     },
-    'unsubscribe': function (el) { var id = +el.dataset.id; var f = feedById(id); db.feeds = db.feeds.filter(function (x) { return x.id !== id; }); ui.editing = null; ui.confirmKey = null; ui.focus = '.search__input'; render(); toast(tr('已退订 {name}', { name: f.title })); },
+    'unsubscribe': function (el) {
+      var id = +el.dataset.id, f = feedById(id), failing = ui.id === 'settings-feed-unsub-failed' && !ui.retried;
+      later('arm:unsub' + id, 700, function () {
+        ui.armed = null;
+        if (failing) { ui.retried = true; ui.rowError = id; ui.focus = '[data-arm="unsub' + id + '"]'; announce(tr('退订失败')); return; }
+        db.feeds = db.feeds.filter(function (x) { return x.id !== id; });
+        delete ui.sel[id];
+        ui.editing = null; ui.rowError = null;
+        var r = addReceipt([f], groupKey(f));
+        ui.focus = '[data-act="resub"][data-id="' + r.id + '"]';
+        announce(tr('已退订「{name}」，文章已删除', { name: f.title }));
+      });
+    },
+    'resub': function (el) {
+      var r = ui.receipts.filter(function (x) { return x.id === +el.dataset.id; })[0];
+      if (!r) return;
+      r.feeds.forEach(function (f) { f.last_success_at = null; f.last_fetched_at = null; f.error_count = 0; f.last_error = null; f.enabled = true; f.paused_reason = null; db.unread[f.id] = 0; db.feeds.push(f); });
+      db.feeds.sort(function (a, b) { return a.id - b.id; });
+      ui.receipts = ui.receipts.filter(function (x) { return x !== r; });
+      ui.focus = '[data-act="edit-feed"][data-id="' + r.feeds[0].id + '"]';
+      render();
+      announce(r.feeds.length === 1 ? tr('已重新订阅 {name}', { name: r.feeds[0].title }) : tr('已重新订阅 {n} 个订阅', { n: r.feeds.length }));
+    },
+    'receipt-close': function (el) { ui.receipts = ui.receipts.filter(function (x) { return x.id !== +el.dataset.id; }); ui.focus = '.search__input'; render(); },
+    'fold-group': function (el) { var k = el.dataset.group; ui.fcollapsed[k] = !ui.fcollapsed[k]; render(); },
+    'sel-none': function () { ui.sel = {}; ui.bulkMsg = null; ui.focus = '.search__input'; render(); announce(tr('已取消选择')); },
+    'bulk': function (el) { bulkApply(el.dataset.kind); },
+    'bulk-unsub': function () { ui.dialog = 'bulk-unsub'; ui.focus = '#dlg .dialog__foot [data-act="close-dialog"]'; render(); },
+    'manage-folder': function (el) { carry = { folderFilter: 'f' + el.dataset.id }; nextFocus = '#ff-folder'; goto('settings-feeds', { push: true }); },
     'move-folder': function (el) { var i = +el.dataset.i, d = +el.dataset.d; var a = db.folders; var t = a[i]; a[i] = a[i + d]; a[i + d] = t; render(); },
-    'delete-folder': function (el) { var id = +el.dataset.id; var f = folderById(id), i = db.folders.indexOf(f); db.folders = db.folders.filter(function (x) { return x.id !== id; }); var n = db.folders[Math.min(i, db.folders.length - 1)]; ui.focus = n ? '[data-pop="fold' + n.id + '"]' : '#new-folder'; db.feeds.forEach(function (x) { if (x.folder_id === id) x.folder_id = null; }); ui.confirmKey = null; render(); toast(tr('已删除文件夹 {name}', { name: f.name })); },
-    'delete-token': function () { db.githubToken = { configured: false }; ui.confirmKey = null; ui.focus = '#gh-token'; render(); toast(tr('已删除 Token')); },
-    'rotate': function () { db.publicPage.slug = 'q4n2w7k3x5m6t2b7r3cdyzpvha'; ui.confirmKey = null; ui.focus = '[data-pop="rotate"]'; render(); toast(tr('已更换地址，旧链接已失效')); },
+    'delete-folder': function (el) {
+      var id = +el.dataset.id;
+      later('arm:fold' + id, 500, function () {
+        var f = folderById(id), i = db.folders.indexOf(f);
+        db.folders = db.folders.filter(function (x) { return x.id !== id; });
+        var n = db.folders[Math.min(i, db.folders.length - 1)];
+        ui.focus = n ? '[data-arm="fold' + n.id + '"]' : '#new-folder';
+        db.feeds.forEach(function (x) { if (x.folder_id === id) x.folder_id = null; });
+        ui.armed = null;
+        announce(tr('已删除文件夹 {name}', { name: f.name }));
+      });
+    },
+    'delete-token': function () { later('arm:token', 500, function () { db.githubToken = { configured: false }; ui.armed = null; ui.focus = '#gh-token'; announce(tr('已删除 Token')); }); },
+    'rotate': function () { later('arm:rotate', 500, function () { db.publicPage.slug = 'q4n2w7k3x5m6t2b7r3cdyzpvha'; ui.armed = null; ui.focus = '[data-arm="rotate"]'; announce(tr('已更换地址，旧链接已失效')); }); },
     'save-settings': function () {
-      if (!validateForm(currentSection().querySelector('.settings__inner'))) return; ui.settingsBase = clone(db.settings); ui.dirty = false; ui.focus = '.savebar__text'; render(); toast(tr('已保存')); },
+      if (!validateForm(currentSection().querySelector('.settings__inner'))) return; ui.settingsBase = clone(db.settings); ui.dirty = false; ui.focus = '.savebar__text'; render(); },
     'discard-settings': function () { db.settings = clone(ui.settingsBase); ui.errors = {}; ui.touched = {}; delete ui.dd.values['g-proxy']; ui.dirty = false; ui.focus = '.savebar__text'; render(); },
     'save-public': function () {
-      if (!validateForm(currentSection().querySelector('.settings__inner'))) return; ui.publicBase = clone(db.publicPage); ui.dirty = false; ui.focus = '.savebar__text'; render(); toast(tr('已保存')); },
+      if (!validateForm(currentSection().querySelector('.settings__inner'))) return; ui.publicBase = clone(db.publicPage); ui.dirty = false; ui.focus = '.savebar__text'; render(); },
     'discard-public': function () { db.publicPage = clone(ui.publicBase); ui.errors = {}; ui.touched = {}; ui.dirty = false; ui.focus = '.savebar__text'; render(); },
     'copy': function (el) {
       var text = el.dataset.text, cb = win.navigator.clipboard;
@@ -1690,9 +2009,19 @@
       cb.writeText(text).then(function () { done(true); }, function () { done(false); });
     },
     'test-proxy': function (el) { var id = +el.dataset.id; ui.tests = ui.tests || {}; if (ui.tests[id] === 'running') return; ui.tests[id] = 'running'; render(); win.setTimeout(function () { ui.tests[id] = db.proxyTests[id]; render(); }, 900); },
-    'delete-proxy': function (el) { var id = +el.dataset.id; var p = db.proxies.find(function (x) { return x.id === id; }); ui.confirmKey = null; ui.focus = '[data-pop="proxy' + id + '"]'; if (p.feeds_using || p.is_default) { ui.proxyError = id; render(); return; } db.proxies = db.proxies.filter(function (x) { return x.id !== id; }); ui.focus = '[data-act="add-proxy"]'; render(); toast(tr('已删除代理 {name}', { name: p.name })); },
+    'delete-proxy': function (el) {
+      var id = +el.dataset.id;
+      later('arm:proxy' + id, 500, function () {
+        var p = db.proxies.find(function (x) { return x.id === id; });
+        ui.armed = null; ui.focus = '[data-arm="proxy' + id + '"]';
+        if (p.feeds_using || p.is_default) { ui.proxyError = id; return; }
+        db.proxies = db.proxies.filter(function (x) { return x.id !== id; });
+        ui.focus = '[data-act="add-proxy"]';
+        announce(tr('已删除代理 {name}', { name: p.name }));
+      });
+    },
     'add-proxy': function () { ui.proxyForm = !ui.proxyForm; render(); },
-    'backup': function () { later('backup', 1300, function () { toast(tr('已备份：backups/nanorss-1796020800.db（48.3 MiB）')); }); },
+    'backup': function () { later('backup', 1300, function () { ui.backupDone = true; announce(tr('已备份')); }); },
     'noop': function (el, ev) { if (ev) ev.preventDefault(); },
     'dd-toggle': function (el) { var id = el.dataset.dd; if (ui.dd.open === id) { ddClose(true); return; } ui.dd.open = id; ui.dd.active = -1; ui.focus = '#' + id; render(); },
     'dd-pick': function (el) { ddPick(+el.dataset.i); },
@@ -1710,18 +2039,42 @@
     'add-find': function () { ACT['add-find'](); },
     'add-subscribe': function () { ACT['add-subscribe'](); },
     'add-subscribe-github': function () { ACT['add-subscribe-github'](); },
-    'save-feed': function () { ui.editing = null; render(); toast(tr('已保存')); },
+    'save-feed': function (form) {
+      var f = feedById(ui.editing), url = form.querySelector('#ef-url').value.trim(), full = form.querySelector('[name="fulltext"]');
+      if (db.feeds.some(function (x) { return x.id !== f.id && x.url === url; })) {
+        ui.errors['ef-url'] = tr('已经订阅了这个地址'); ui.focus = '#ef-url'; render();
+        announce(tr('{label}：{error}', { label: tr('订阅地址'), error: tr('已经订阅了这个地址') }), 400);
+        return;
+      }
+      var moved = url !== f.url;
+      f.url = url;
+      if (full) f.fulltext = full.checked;
+      ui.editing = null; ui.armed = null;
+      ui.focus = '[data-act="edit-feed"][data-id="' + f.id + '"]';
+      flash('f' + f.id, moved ? tr('已保存，正在从新地址抓取') : tr('已保存'));
+      render();
+    },
+    'bulk-unsub': function () {
+      var sel = selectedFeeds();
+      later('bulkUnsub', 800, function () {
+        db.feeds = db.feeds.filter(function (f) { return !ui.sel[f.id]; });
+        ui.sel = {}; ui.dialog = null; ui.editing = null;
+        var r = addReceipt(sel, 'top');
+        ui.focus = '[data-act="resub"][data-id="' + r.id + '"]';
+        announce(tr('已退订 {n} 个订阅，文章已删除', { n: sel.length }));
+      });
+    },
     'create-folder': function (form) { var v = form.querySelector('input').value.trim(); if (!v) return; db.folders.push({ id: 99, name: v, position: 99 }); render(); },
-    'save-token': function (form) { form.reset(); toast(tr('Token 有效，已保存')); },
-    'save-proxy': function () { ui.proxyForm = false; render(); toast(tr('已保存')); },
-    'change-password': function () { toast(tr('密码已修改，其他会话已退出')); },
+    'save-token': function (form) { form.reset(); announce(tr('Token 有效，已保存')); },
+    'save-proxy': function () { ui.proxyForm = false; render(); announce(tr('已保存')); },
+    'change-password': function (form) { form.reset(); ui.pwDone = true; render(); },
     'login': function () { if (!ui.limited) later('login', 700, function () { goto('reader'); }); },
     'setup': function () { goto('reader-first-run'); }
   };
 
   doc.addEventListener('click', function (ev) {
     if (ui && ui.dialog && downOnBackdrop && isBackdrop(ev)) { downOnBackdrop = false; if (dismissable()) { ui.dialog = null; render(); } return; }
-    if (ui && ui.confirmKey && !ev.target.closest('.pop, [data-pop]')) { ui.confirmKey = null; render(); }
+    if (ui && ui.armed && !ui.busy['arm:' + ui.armed] && !ev.target.closest('.arm, .formactions--armed')) disarm(false);
     if (ui && ui.dd.open && !ev.target.closest('.dd-menu, [data-dd="' + ui.dd.open + '"]')) {
       ui.dd.open = null; ui.dd.active = -1; render();
       if (!ev.target.isConnected && !ev.target.closest('[data-act]')) return;
@@ -1730,6 +2083,8 @@
     if (!el || !ACT[el.dataset.act]) return;
     if (el.tagName === 'A' && !el.target) ev.preventDefault();
     if (el.tagName === 'A' && el.target === '_blank') return;
+    // the press that armed a delete button cannot also confirm it
+    if (el.classList.contains('arm__go') && (Date.now() - ui.armedAt < ARM_GUARD || el.getAttribute('aria-busy') === 'true')) return;
     ACT[el.dataset.act](el, ev);
   });
   doc.addEventListener('submit', function (ev) {
@@ -1769,8 +2124,48 @@
     if (a === 'gen') genField(el);
     if (a === 'folder-member') { c.folder_ids = el.checked ? c.folder_ids.concat([id]) : c.folder_ids.filter(function (x) { return x !== id; }); ui.dirty = true; render(); }
     if (a === 'feed-member') { c.feed_ids = el.checked ? c.feed_ids.concat([id]) : c.feed_ids.filter(function (x) { return x !== id; }); ui.dirty = true; render(); }
+    if (a === 'loose-members') {
+      var loose = unfiled().filter(function (f) { return !(f.github && f.github.private); }).map(function (f) { return f.id; });
+      c.feed_ids = c.feed_ids.filter(function (x) { return loose.indexOf(x) < 0; }).concat(el.checked ? loose : []);
+      ui.dirty = true; render();
+    }
+    if (a === 'sel-feed') { if (el.checked) ui.sel[id] = true; else delete ui.sel[id]; ui.bulkMsg = null; render(); }
+    if (a === 'sel-group') {
+      visibleFeeds().forEach(function (f) { if (groupKey(f) === el.dataset.group) { if (el.checked) ui.sel[f.id] = true; else delete ui.sel[f.id]; } });
+      ui.bulkMsg = null; render();
+    }
     if (a === 'theme') { win.pfuiParams.apply({ theme: el.value }, { updateUrl: true }); return; }
-    if (a === 'import') { later('import', 1200, function () { ui.importResult = true; }); }
+    if (a === 'import') { importFile(el.files && el.files[0]); el.value = ''; }
+  });
+
+  // OPML: the same checks whether the file was picked or dropped.
+  function importFile(file) {
+    ui.importError = null; ui.importResult = false; ui.drag = false;
+    if (file && !/\.(opml|xml)$/i.test(file.name)) { ui.importError = '只能导入 .opml 或 .xml 文件'; render(); return; }
+    if (file && file.size > 2 * 1024 * 1024) { ui.importError = '文件超过 2 MiB'; render(); return; }
+    later('import', 1200, function () { ui.importResult = true; });
+  }
+  function onOpml() { return !!ui && ui.screen === 'settings' && currentSettings() === 'opml'; }
+  function hasFiles(ev) { return !!ev.dataTransfer && Array.prototype.indexOf.call(ev.dataTransfer.types || [], 'Files') >= 0; }
+  function setDrag(on) { if (!!ui.drag !== on) { ui.drag = on; render(); } }
+  // While this page is open a dropped file never navigates the browser away, wherever it lands.
+  doc.addEventListener('dragover', function (ev) {
+    if (!onOpml() || !hasFiles(ev)) return;
+    ev.preventDefault();
+    var zone = ev.target.closest && ev.target.closest('.dropzone');
+    ev.dataTransfer.dropEffect = zone && !ui.busy.import ? 'copy' : 'none';
+    setDrag(!!zone && !ui.busy.import);
+  });
+  doc.addEventListener('dragleave', function (ev) {
+    if (!onOpml()) return;
+    if (!ev.relatedTarget || !(ev.relatedTarget.closest && ev.relatedTarget.closest('.dropzone'))) setDrag(false);
+  });
+  doc.addEventListener('drop', function (ev) {
+    if (!onOpml() || !hasFiles(ev)) return;
+    ev.preventDefault();
+    var zone = ev.target.closest && ev.target.closest('.dropzone');
+    if (!zone || ui.busy.import) { setDrag(false); return; }
+    importFile(ev.dataTransfer.files[0]);
   });
 
   function genField(el) {
@@ -1823,7 +2218,9 @@
     if (!ui || (ui.screen !== 'reader' && ui.screen !== 'settings')) return;
     var t = ev.target;
     if (ddKeys(ev, t) || toolbarKeys(ev, t)) return;
-    if (ui.confirmKey && ev.key === 'Escape') { ev.preventDefault(); ACT.ask({ dataset: { key: '' } }); return; }
+    if (ui.armed && ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); if (!ui.busy['arm:' + ui.armed]) disarm(true); return; }
+    // holding Enter or Space down never confirms an armed delete
+    if (ev.repeat && t.classList && t.classList.contains('arm__go')) { ev.preventDefault(); return; }
     if (ui.dialog && ev.key === 'Escape') { ev.preventDefault(); ui.dialog = null; render(); return; }
     if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && (ev.key === 'k' || ev.key === 'K')) {
       ev.preventDefault();
@@ -1860,6 +2257,7 @@
       o: function () { if (ui.selected) openEntry(ui.selected); }, Enter: function () { if (ui.selected && t === doc.body) openEntry(ui.selected); },
       m: function () { if (ui.entry) ACT['toggle-read'](); }, s: function () { if (ui.entry) ACT['toggle-star'](); },
       f: function () { ACT['toggle-zen'](); },
+      d: function () { if (ui.entry) ACT['toggle-full'](); },
       v: function () { var e = ui.entry && entryById(ui.entry); if (e && e.url) win.open(e.url, '_blank', 'noopener,noreferrer'); },
       A: function () { ACT['mark-all'](); }, r: function () { ACT.reload(); },
       g: function () { pendingG = true; },

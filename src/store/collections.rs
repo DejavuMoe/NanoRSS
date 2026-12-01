@@ -43,6 +43,8 @@ pub struct Settings {
     pub hide_source_urls: bool,
     pub noindex: bool,
     pub publish_opml: bool,
+    /// Serve feed.xml, feed.atom and feed.json (and link to them from the page).
+    pub publish_feeds: bool,
     pub max_items: i64,
 }
 
@@ -59,7 +61,7 @@ pub struct Collection {
 }
 
 const SELECT: &str = "SELECT id, slug, title, description, enabled, show_content, hide_source_urls, noindex,
-        publish_opml, max_items, created_at, updated_at FROM collections";
+        publish_opml, max_items, created_at, updated_at, publish_feeds FROM collections";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Collection> {
     Ok(Collection {
@@ -73,6 +75,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Collection> {
             hide_source_urls: r.get(6)?,
             noindex: r.get(7)?,
             publish_opml: r.get(8)?,
+            publish_feeds: r.get(12)?,
             max_items: r.get(9)?,
         },
         feed_ids: Vec::new(),
@@ -122,8 +125,8 @@ pub fn slug_taken(conn: &Connection, slug: &str, except: Option<i64>) -> anyhow:
 pub fn create(conn: &Connection, slug: &str, s: &Settings, now: i64) -> anyhow::Result<i64> {
     conn.execute(
         "INSERT INTO collections (slug, title, description, enabled, show_content, hide_source_urls, noindex,
-                                  publish_opml, max_items, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+                                  publish_opml, max_items, created_at, updated_at, publish_feeds)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11)",
         params![
             slug,
             s.title,
@@ -134,7 +137,8 @@ pub fn create(conn: &Connection, slug: &str, s: &Settings, now: i64) -> anyhow::
             s.noindex,
             s.publish_opml,
             s.max_items,
-            now
+            now,
+            s.publish_feeds
         ],
     )?;
     Ok(conn.last_insert_rowid())
@@ -143,7 +147,8 @@ pub fn create(conn: &Connection, slug: &str, s: &Settings, now: i64) -> anyhow::
 pub fn update(conn: &Connection, id: i64, s: &Settings, now: i64) -> anyhow::Result<()> {
     conn.execute(
         "UPDATE collections SET title = ?2, description = ?3, enabled = ?4, show_content = ?5,
-                hide_source_urls = ?6, noindex = ?7, publish_opml = ?8, max_items = ?9, updated_at = ?10
+                hide_source_urls = ?6, noindex = ?7, publish_opml = ?8, max_items = ?9, updated_at = ?10,
+                publish_feeds = ?11
          WHERE id = ?1",
         params![
             id,
@@ -155,7 +160,8 @@ pub fn update(conn: &Connection, id: i64, s: &Settings, now: i64) -> anyhow::Res
             s.noindex,
             s.publish_opml,
             s.max_items,
-            now
+            now,
+            s.publish_feeds
         ],
     )?;
     Ok(())

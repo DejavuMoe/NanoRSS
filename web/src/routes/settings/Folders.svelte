@@ -5,11 +5,12 @@
   import { errorText } from '../../lib/errors';
   import { tr } from '../../lib/i18n.svelte';
   import { data } from '../../lib/stores/data.svelte';
-  import { confirmer, toast } from '../../lib/ui.svelte';
+  import { announce, toast } from '../../lib/ui.svelte';
   import { Validator } from '../../lib/validate.svelte';
   import Field from '../../ui/Field.svelte';
   import Icon from '../../ui/Icon.svelte';
   import IconButton from '../../ui/IconButton.svelte';
+  import Confirm from '../../ui/Confirm.svelte';
   import PageHead from '../../ui/PageHead.svelte';
 
   const v = new Validator();
@@ -69,20 +70,14 @@
       await api('PATCH', `/folders/${b.id}`, { position: pb });
     }).then(() => (el.isConnected && !(el as HTMLButtonElement).disabled ? el.focus() : undefined));
   }
-  function remove(el: HTMLElement, f: Folder, i: number): void {
-    confirmer.ask(el, {
-      key: `fold${f.id}`,
-      title: tr('删除文件夹「{name}」？', { name: f.name }),
-      body: tr('其中的订阅不会删除，会变为未分类。'),
-      confirm: tr('删除'),
-      run: async () => {
-        if (!(await run(() => api('DELETE', `/folders/${f.id}`)))) return;
-        await data.loadFeeds();
-        toast(tr('已删除文件夹 {name}', { name: f.name }));
-        const n = data.folders[Math.min(i, data.folders.length - 1)];
-        document.querySelector<HTMLElement>(n ? `[data-del="${n.id}"]` : '#new-folder')?.focus();
-      },
-    });
+  // The row going away is the result; nothing else is said on screen.
+  async function remove(f: Folder, i: number): Promise<void> {
+    if (!(await run(() => api('DELETE', `/folders/${f.id}`)))) return;
+    await data.loadFeeds();
+    announce(tr('已删除文件夹 {name}', { name: f.name }));
+    const n = data.folders[Math.min(i, data.folders.length - 1)];
+    await tick();
+    document.querySelector<HTMLElement>(n ? `[data-del="${n.id}"]` : '#new-folder')?.focus();
   }
 </script>
 
@@ -141,16 +136,22 @@
           disabled={i === data.folders.length - 1}
           onclick={(ev) => move(i, 1, ev.currentTarget)}
         />
+        <a
+          class="iconbtn"
+          href="/settings/feeds?folder={f.id}"
+          aria-label={tr('管理 {name} 中的订阅', { name: f.name })}
+          data-tip={tr('管理 {name} 中的订阅', { name: f.name })}><Icon id="rss" /></a
+        >
         <IconButton icon="edit" label={tr('重命名 {name}', { name: f.name })} data-rename={f.id} onclick={() => startRename(f)} />
-        <IconButton
-          icon="trash"
-          label={tr('删除 {name}', { name: f.name })}
-          cls="iconbtn--danger"
+        <Confirm
+          key="fold{f.id}"
+          cls="iconbtn iconbtn--danger"
+          name={tr('删除 {name}', { name: f.name })}
+          confirm={tr('确认删除')}
+          note={tr('其中的订阅会变为未分类')}
           data-del={f.id}
-          aria-haspopup="dialog"
-          aria-expanded={confirmer.open(`fold${f.id}`)}
-          onclick={(ev) => remove(ev.currentTarget, f, i)}
-        />
+          run={() => remove(f, i)}><Icon id="trash" /></Confirm
+        >
       </div>
     </li>
   {/each}

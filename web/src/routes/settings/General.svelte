@@ -32,6 +32,8 @@
   let status = $state<SystemStatus | null>(null);
   let busy = $state(false);
   let backingUp = $state(false);
+  let backedUp = $state<Backup | null>(null);
+  const REPO = 'https://github.com/DejavuMoe/NanoRSS';
   let lang = $state<string>(i18n.pref);
   let th = $state<Theme>(theme.current);
   const dirty = $derived(JSON.stringify(s) !== JSON.stringify(base));
@@ -61,7 +63,6 @@
       base = pick(data.settings);
       s = pick(data.settings);
       saveText?.focus();
-      toast(tr('已保存'));
     } catch (e) {
       toast(errorText(e));
     } finally {
@@ -72,8 +73,8 @@
     if (backingUp) return;
     backingUp = true;
     try {
-      const b = await api<Backup>('POST', '/system/backup');
-      toast(tr('已备份：{file}（{size}）', { file: b.file, size: bytes(b.size_bytes) }));
+      backedUp = await api<Backup>('POST', '/system/backup');
+      announce(tr('已备份'));
     } catch (e) {
       toast(errorText(e));
     } finally {
@@ -111,7 +112,7 @@
     />
   </Srow>
 </Group>
-<div bind:this={root} use:v.attach>
+<div class="settings__set" bind:this={root} use:v.attach>
   <Group title={tr('阅读')}>
     <SwitchRow label={tr('打开文章时标为已读')} bind:checked={s.mark_read_on_open} />
     <SwitchRow label={tr('键盘快捷键')} bind:checked={s.keyboard_shortcuts}>
@@ -152,15 +153,32 @@
 {#each status?.warnings ?? [] as w (w)}<Notice kind="warn" body={tr(WARN[w])} />{/each}
 {#if status}
   <Group title={tr('系统')}>
-    <ValueRow label={tr('版本')} value={status.version} />
+    <ValueRow label={tr('版本')}>
+      <a class="link" href="{REPO}/releases/tag/v{status.version}" target="_blank" rel="noopener noreferrer">{status.version}<Icon id="external" /></a>
+    </ValueRow>
     <ValueRow label={tr('启动于')} value={dateTime(status.started_at)} />
     <ValueRow label={tr('数据库')} value={bytes(status.db_size_bytes)} />
     <ValueRow label={tr('正在抓取')} value={tr('{n} 个订阅', { n: status.fetching })} />
     <Srow label={tr('备份数据库')}>
-      {#snippet hint()}{#each tr('写入数据目录下的 {path}').split('{path}') as part, i (i)}{#if i}<code>backups/</code>{/if}{part}{/each}{/snippet}
+      {#snippet hint()}
+        {#if backedUp}
+          <!-- the result stays where the action is: which file, how large -->
+          {#each tr('已备份到 {path}（{size}）', { size: bytes(backedUp.size_bytes) }).split('{path}') as part, i (i)}{#if i}<code>{backedUp.file}</code
+              >{/if}{part}{/each}
+        {:else}
+          {#each tr('写入数据目录下的 {path}').split('{path}') as part, i (i)}{#if i}<code>backups/</code>{/if}{part}{/each}
+        {/if}
+      {/snippet}
       <button type="button" class="btn" class:is-busy={backingUp} aria-busy={backingUp || undefined} onclick={backup}
         ><Icon id="database" /><span class="btn__label">{tr('立即备份')}</span></button
       >
     </Srow>
   </Group>
 {/if}
+<!-- product credit: fixed wording, not translated -->
+<p class="credit">
+  <Icon id="logo" cls="credit__mark" /><span
+    ><a class="link" href={REPO} target="_blank" rel="noopener noreferrer">NanoRSS</a> by
+    <a class="link" href="https://dejavu.moe" target="_blank" rel="noopener noreferrer">DejavuMoe</a></span
+  >
+</p>

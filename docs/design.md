@@ -308,6 +308,7 @@ CREATE TABLE collections (
   max_items        INTEGER NOT NULL DEFAULT 50 CHECK (max_items BETWEEN 1 AND 500),
   created_at       INTEGER NOT NULL,
   updated_at       INTEGER NOT NULL
+  -- 0003_publish_feeds.sql 追加：publish_feeds INTEGER NOT NULL DEFAULT 1
 ) STRICT;
 CREATE TABLE collection_feeds (
   collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
@@ -421,9 +422,9 @@ safehttp.get(url, proxy, {If-None-Match, If-Modified-Since})
 | 路径 | 输出 |
 |---|---|
 | `GET /p/{slug}` | HTML（服务端手写渲染，零 JS；每页 30 条） |
-| `GET /p/{slug}/feed.xml` | RSS 2.0 |
-| `GET /p/{slug}/feed.atom` | Atom 1.0 |
-| `GET /p/{slug}/feed.json` | JSON Feed 1.1 |
+| `GET /p/{slug}/feed.xml` | RSS 2.0（仅 `publish_feeds=1`） |
+| `GET /p/{slug}/feed.atom` | Atom 1.0（仅 `publish_feeds=1`） |
+| `GET /p/{slug}/feed.json` | JSON Feed 1.1（仅 `publish_feeds=1`） |
 | `GET /p/{slug}/subscriptions.opml` | OPML（仅 `publish_opml=1`） |
 | `GET /p/{slug}?before={cursor}` | HTML 翻页；cursor 为 `{sort_at}.{条目标识}`，不含内部 ID |
 | `GET /p/style.css` | 公共样式（slug 不能含 `.`，不会冲突） |
@@ -435,6 +436,7 @@ safehttp.get(url, proxy, {If-None-Match, If-Modified-Since})
 - 渲染：不引入 askama 等模板引擎（省依赖与体积），`src/public/` 用转义辅助函数手写 HTML/XML；链接只输出 http(s)；条目 ID 为 `tag:nanorss,2026:{SHA-256(feed_url, dedupe_key) 前 16 字节}`，RSS `guid isPermaLink="false"`。
 - feed 输出 `max_items` 条；`show_content`：`title` 只输出标题，`summary` 输出纯文本摘要，`full` 输出已清洗 HTML（无则退回摘要）。`hide_source_urls`（默认开）时不输出来源 feed/站点地址，只保留来源名称。
 - OPML 需显式开启 `publish_opml`，且必然包含成员订阅地址（与 `hide_source_urls` 无关）。
+- `publish_feeds`（默认开）关闭后，三种 feed 地址返回 404，HTML 页面不输出订阅链接导航和 `<link rel="alternate">`；页面本身照常提供。它与 `publish_opml` 相互独立。
 - 缓存：`ETag` = 响应体 SHA-256 前 16 字节（内容即版本，无需额外维护）；`Cache-Control: public, max-age=60, stale-while-revalidate=300`；支持 304。
 - 头：`X-Robots-Tag: noindex, nofollow`（`noindex=1` 时）；`Referrer-Policy: no-referrer`；CSP `default-src 'none'; img-src https: http: data:; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`。
 - `/p/*` 路由层**不挂会话中间件**，不读取任何 cookie。
@@ -510,10 +512,13 @@ Cache-Control: no-store                        (/api/v1/*)
 | POST | `/feeds/discover` | `{ url, proxy_mode?, proxy_id? }` → `{ candidates: [{url,title}] }`；本身是 feed 则返回自身，HTML 页面则解析 `<link rel=alternate>` |
 | POST | `/feeds` | `{ url, folder_id?, proxy_mode, proxy_id?, title? }`；同步抓取一次，失败则不保留并返回 422 `fetch_failed`；重复 URL → 409 |
 | GET | `/feeds/{id}` | |
-| PATCH | `/feeds/{id}` | `{ title?, folder_id?, proxy_mode?, proxy_id?, enabled?, interval? }`（`null` 清除）；恢复启用会清除自动暂停并立即抓取 |
+| PATCH | `/feeds/{id}` | `{ title?, folder_id?, proxy_mode?, proxy_id?, enabled?, interval?, url? }`（`null` 清除）；恢复启用会清除自动暂停并立即抓取。`url` 只适用于普通订阅（GitHub 子源 → 422 `url_fixed`）：经 `safehttp` 校验（422 `invalid_url`），已被其他订阅使用 → 409 `duplicate`；改动后丢弃旧地址的 ETag / Last-Modified / body hash / 待确认重定向并立即抓取，已有文章保留 |
 | DELETE | `/feeds/{id}` | |
 | POST | `/feeds/{id}/refresh` | 立即抓取；距上次抓取 < 30 s → 429，正在抓取 → 409 |
 | POST | `/feeds/refresh` | 全部置为到期并唤醒调度器（每 60 s 一次） |
+| PATCH | `/feeds/bulk` | `{ ids: [], folder_id?, proxy_mode?, proxy_id?, enabled? }`（1–1000 个）；单个事务，任一 id 不存在则全部不改（422 `invalid_feed`）；返回更新后的 Feed 数组 |
+| POST | `/feeds/bulk/delete` | `{ ids: [] }` → `{ deleted }`；已不存在的 id 跳过 |
+| POST | `/feeds/bulk/refresh` | `{ ids: [] }` → 202 `{ scheduled }`；只对启用的订阅生效 |
 | GET | `/entries` | `?view=all\|unread\|starred&feed_id&folder_id&cursor&limit(≤100，默认 page_size)&order=desc\|asc` → `{ items, next_cursor, newest_cursor }` |
 | GET | `/entries/{id}` | 含 `content_html` |
 | PATCH | `/entries/{id}` | `{ read?, starred? }` → 204 |
@@ -527,7 +532,7 @@ Cache-Control: no-store                        (/api/v1/*)
 | POST | `/proxies/{id}/test` | 经代理 GET `https://github.com/robots.txt`，返回 `{ ok, status, elapsed_ms, error }` |
 | GET/PATCH | `/settings` | 全局默认代理、默认间隔、保留天数、快捷键开关、每页条数 |
 | GET/POST | `/collections` | |
-| GET/PATCH/DELETE | `/collections/{id}` | 含成员 `feed_ids`、`folder_ids`（整体替换）；`slug` 自定义，`rotate_slug: true` 换成新的随机地址；非公开仓库的子源拒绝加入（`private_feed`） |
+| GET/PATCH/DELETE | `/collections/{id}` | 含成员 `feed_ids`、`folder_ids`（整体替换）与 `publish_feeds`；`slug` 自定义，`rotate_slug: true` 换成新的随机地址；非公开仓库的子源拒绝加入（`private_feed`） |
 | GET | `/opml/export` | `text/x-opml` 下载 |
 | POST | `/opml/import` | 请求体即 OPML 原文（非 multipart），≤ 2 MiB；拒绝含内部子集的 DOCTYPE；返回 `{ imported, existing, failed }`；导入的 feed 不同步抓取，由调度器立即处理 |
 | GET | `/system/status` | 版本、启动时间、在途抓取（`fetching`）、DB 大小、警告（KEK 同卷、未 https） |
@@ -558,7 +563,7 @@ web/
       api/types.ts           手写 API 类型
       i18n.svelte.ts         tr()/trc()，跟随浏览器或手动选择（只存本机）
       stores/*.svelte.ts     session、data、entries、shell（对话框与阅读器动作）
-      ui.svelte.ts           toast、确认气泡、读屏播报
+      ui.svelte.ts           原地确认（arm）、就地结果（flash）、toast、读屏播报
       validate.svelte.ts     表单校验（原生约束 + 自定义错误文案）
       theme.svelte.ts  keyboard.ts  format.ts  options.ts  errors.ts
     reader/                  Sidebar、ListPane、Article、订阅状态
@@ -581,13 +586,15 @@ web/
 | `/folder/:id`（默认未读，`?view=all`）、`/feed/:id`（默认全部，`?view=unread`） | 阅读器（限定范围） |
 | `…?entry=:id` | 打开文章（窄屏为独立视图；首次打开压栈，上下篇替换） |
 | `/settings` | 设置（宽屏显示订阅分区；手机为分区索引） |
-| `/settings/{feeds,folders,github,opml,public,proxies,general,account}` | 设置分区；`/settings/feeds?status=problems&edit=:id` 直达异常订阅与编辑 |
+| `/settings/{feeds,folders,github,opml,public,proxies,general,account}` | 设置分区；`/settings/feeds?status=problems&edit=:id&folder=:id\|none` 直达异常订阅、编辑与按文件夹筛选 |
 
 ### 10.4 交互
 - 布局：≥ 1024 px 三栏（侧栏 / 列表 / 正文）；768–1023 px 两栏；< 768 px 单栏堆叠。
-- 列表：游标分页 + “加载更多”（IntersectionObserver 自动触发可选）。
+- 列表：游标分页；列表末尾在视口内停留 0.6 s 后自动加载下一页（IntersectionObserver），“加载更多”按钮保留。末尾区域高度固定且不作滚动锚点，加载不会让屏幕上的行移动。
+- 确认：所有需要再确认的操作都在原地确认（触发控件原位出现“取消 / 确认”，焦点在取消，出现后 400 ms 内的点击不生效），没有确认浮层；唯一的对话框是批量退订，列出名单，10 个及以上需输入数量。
+- 反馈：结果就在眼前的不再提示；需要说一句的写在操作发生的位置（行内状态、标题下、设置项说明），数秒后恢复；toast 只用于结果不在当前画面里的情况（添加订阅成功）和没有落点的失败。
 - 打开文章即标记已读（可在设置关闭）；乐观更新 + 失败回滚。
-- 快捷键：`j/k` 下/上一篇，`n/p` 同 j/k 但不打开，`o`/`Enter` 打开，`v` 打开原文，`m` 切换已读，`s` 切换星标，`Shift+A` 当前范围全部已读（二次确认），`r` 刷新，`g u`/`g a`/`g s` 跳转未读/全部/星标，`?` 帮助，`Esc` 关闭。输入框聚焦时禁用；设置可整体关闭（WCAG 2.1.4）。
+- 快捷键：`j/k` 下/上一篇，`n/p` 同 j/k 但不打开，`o`/`Enter` 打开，`v` 打开原文，`m` 切换已读，`s` 切换星标，`Shift+A` 当前范围全部已读（原地确认，再按一次执行），`r` 刷新，`g u`/`g a`/`g s` 跳转未读/全部/星标，`?` 帮助，`Esc` 关闭。输入框聚焦时禁用；设置可整体关闭（WCAG 2.1.4）。
 - 主题：跟随系统 + 手动切换（`localStorage`）。
 - 语言：简体中文 / English，默认跟随浏览器，可在“通用”中切换（只存本机）。
 - 命令面板：`Ctrl/⌘+K` 搜索订阅、文件夹与命令。

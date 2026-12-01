@@ -154,12 +154,24 @@ pub struct Changes {
     pub proxy: Option<(ProxyMode, Option<i64>)>,
     pub enabled: Option<bool>,
     pub interval_override: Option<Option<i64>>,
+    /// A new address (already validated and known to be free).
+    pub url: Option<String>,
 }
 
 /// Apply `changes`; `false` if the feed does not exist.
 pub fn update(conn: &Connection, id: i64, changes: &Changes, now: i64) -> anyhow::Result<bool> {
     if !conn.query_row("SELECT EXISTS (SELECT 1 FROM feeds WHERE id = ?1)", [id], |r| r.get(0))? {
         return Ok(false);
+    }
+    if let Some(url) = &changes.url {
+        // A new address is a new document: the validators, the body hash and a pending redirect belong to
+        // the old one. Entries stay; the next fetch is now.
+        conn.execute(
+            "UPDATE feeds SET url = ?2, etag = NULL, last_modified = NULL, body_hash = NULL, redirect_to = NULL,
+                    redirect_count = 0, next_fetch_at = MIN(next_fetch_at, ?3)
+             WHERE id = ?1 AND url <> ?2",
+            params![id, url, now],
+        )?;
     }
     if let Some(title) = &changes.user_title {
         conn.execute("UPDATE feeds SET user_title = ?2 WHERE id = ?1", params![id, title])?;
@@ -194,6 +206,17 @@ pub fn update(conn: &Connection, id: i64, changes: &Changes, now: i64) -> anyhow
 /// Entries and tombstones go with the feed (`ON DELETE CASCADE`).
 pub fn delete(conn: &Connection, id: i64) -> anyhow::Result<bool> {
     Ok(conn.execute("DELETE FROM feeds WHERE id = ?1", [id])? == 1)
+}
+
+/// Make the enabled feeds among `ids` due now; returns how many were rescheduled.
+pub fn refresh_many(conn: &Connection, ids: &[i64], now: i64) -> anyhow::Result<usize> {
+    let mut st = conn
+        .prepare_cached("UPDATE feeds SET next_fetch_at = ?2 WHERE id = ?1 AND enabled = 1 AND next_fetch_at > ?2")?;
+    let mut n = 0;
+    for id in ids {
+        n += st.execute(params![id, now])?;
+    }
+    Ok(n)
 }
 
 /// Make every enabled feed due now; returns how many were rescheduled.

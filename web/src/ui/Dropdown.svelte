@@ -8,16 +8,26 @@
   let {
     id,
     options,
-    value = $bindable(),
+    value = $bindable(''),
     onchange,
-  }: { id: string; options: Opt[]; value: string; onchange?: (v: string) => void } = $props();
+    menuLabel,
+    cls = '',
+  }: {
+    id: string;
+    options: Opt[];
+    value?: string;
+    onchange?: (v: string) => void;
+    /** The list is a set of actions: the button keeps this label, holds no value, and every pick fires onchange. */
+    menuLabel?: string;
+    cls?: string;
+  } = $props();
 
   let open = $state(false);
   let active = $state(-1);
   let btn: HTMLButtonElement;
   let menu = $state<HTMLDivElement>();
   let openedAt = 0;
-  const idx = $derived(Math.max(0, options.findIndex((o) => o[0] === value)));
+  const idx = $derived(menuLabel != null ? 0 : Math.max(0, options.findIndex((o) => o[0] === value)));
   const cur = $derived(options[idx] ?? (['', ''] as Opt));
 
   async function show(at: number): Promise<void> {
@@ -40,7 +50,9 @@
   }
   function set(i: number): void {
     const o = options[i];
-    if (o && o[0] !== value) {
+    if (!o) return;
+    if (menuLabel != null) onchange?.(o[0]);
+    else if (o[0] !== value) {
       value = o[0];
       onchange?.(o[0]);
     }
@@ -111,7 +123,7 @@
 <button
   bind:this={btn}
   type="button"
-  class="dd"
+  class="dd {cls}"
   {id}
   role="combobox"
   aria-haspopup="listbox"
@@ -119,7 +131,7 @@
   aria-expanded={open}
   aria-activedescendant={open ? `${id}-opt-${active}` : undefined}
   onclick={() => (open ? hide() : void show(idx))}
-  {onkeydown}><span class="dd__value" lang={cur[2]}>{cur[1]}</span><Icon id="chevron-down" cls="dd__chev" /></button
+  {onkeydown}><span class="dd__value" lang={menuLabel == null ? cur[2] : undefined}>{menuLabel ?? cur[1]}</span><Icon id="chevron-down" cls="dd__chev" /></button
 >
 {#if POPOVER || open}
   <div class="dd-menu" id="{id}-menu" role="listbox" popover="manual" aria-labelledby="{id}-label" bind:this={menu}>
@@ -131,7 +143,7 @@
         class:is-active={i === active}
         role="option"
         id="{id}-opt-{i}"
-        aria-selected={o[0] === value}
+        aria-selected={menuLabel == null && o[0] === value}
         tabindex="-1"
         onclick={() => {
           set(i);
@@ -139,7 +151,7 @@
         }}
         onpointermove={() => (active = i)}
       >
-        <span class="dd-menu__label" lang={o[2]}>{o[1]}</span>{#if o[0] === value}<Icon id="check" cls="dd-menu__check" />{/if}
+        <span class="dd-menu__label" lang={o[2]}>{o[1]}</span>{#if menuLabel == null && o[0] === value}<Icon id="check" cls="dd-menu__check" />{/if}
       </div>
     {/each}
   </div>

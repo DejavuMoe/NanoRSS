@@ -6,7 +6,7 @@ import { errorText } from '../lib/errors';
 import { relative } from '../lib/format';
 import { tr } from '../lib/i18n.svelte';
 import { data } from '../lib/stores/data.svelte';
-import { toast } from '../lib/ui.svelte';
+import { flash, toast } from '../lib/ui.svelte';
 
 export type StatusKind = 'paused' | 'error' | 'pending' | 'ok';
 
@@ -37,17 +37,19 @@ export function proxyLabel(f: Feed): string {
   return tr('跟随默认设置');
 }
 
-/** Fetch one feed now (resuming it first when asked); toasts the outcome, returns new entries. */
-export async function refreshFeed(f: Feed, resume = false): Promise<number> {
+/**
+ * Fetch one feed now (resuming it first when asked); returns the number of new entries. The outcome is said in
+ * place under `key` (see `flash`); a failed fetch needs no words, the feed's own status turns to the error.
+ */
+export async function refreshFeed(f: Feed, resume = false, key = `f${f.id}`): Promise<number> {
   try {
     if (resume) data.putFeed(await api<Feed>('PATCH', `/feeds/${f.id}`, { enabled: true }));
     const r = await api<RefreshResult>('POST', `/feeds/${f.id}/refresh`);
     data.putFeed(r.feed);
-    if (r.outcome === 'failed') toast(tr('抓取失败：{error}', { error: r.error ?? '' }));
-    else if (r.inserted) {
-      toast(tr('已更新，新增 {n} 篇', { n: r.inserted }));
-      void data.loadCounters();
-    } else toast(resume ? tr('已恢复抓取') : tr('没有新文章'));
+    if (r.outcome !== 'failed') {
+      flash(key, r.inserted ? tr('已更新，新增 {n} 篇', { n: r.inserted }) : resume ? tr('已恢复抓取') : tr('没有新文章'));
+      if (r.inserted) void data.loadCounters();
+    }
     return r.inserted;
   } catch (e) {
     toast(errorText(e));
