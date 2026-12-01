@@ -10,6 +10,7 @@
   import { router } from '../lib/router.svelte';
   import { shell } from '../lib/stores/shell.svelte';
   import { MOD } from '../lib/ui.svelte';
+  import Credit from '../ui/Credit.svelte';
   import Icon from '../ui/Icon.svelte';
   import IconButton from '../ui/IconButton.svelte';
   import Account from './settings/Account.svelte';
@@ -90,6 +91,7 @@
         </ul>
       </div>
     {/each}
+    <Credit cls="settings__credit" />
   </nav>
   {#if phone && section}
     <header class="settings__bar">

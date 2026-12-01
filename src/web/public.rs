@@ -4,7 +4,7 @@
 use super::AppState;
 use super::auth::ClientIp;
 use crate::public::{self, Lang, View};
-use crate::store::collections::{self, Collection, PublicEntry, PublicFeed};
+use crate::store::collections::{self, Collection, PublicEntry, PublicFeed, ShowContent};
 use axum::body::Body;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -105,7 +105,8 @@ pub async fn page(
     render(&state, slug, Format::Html, before, &headers).await
 }
 
-/// `GET /p/{slug}/{file}`.
+/// `GET /p/{slug}/{file}`: a feed format, or one entry's own page
+/// (`{sort_at}-{identity}`).
 pub async fn file(
     State(state): State<AppState>,
     ClientIp(ip): ClientIp,
@@ -115,10 +116,45 @@ pub async fn file(
     if let Err(wait) = state.inner.public_limit.take(ip, Instant::now()) {
         return too_many(wait);
     }
-    match Format::from_file(&file) {
-        Some(format) => render(&state, slug, format, None, &headers).await,
+    if let Some(format) = Format::from_file(&file) {
+        return render(&state, slug, format, None, &headers).await;
+    }
+    match public::parse_entry_key(&file) {
+        Some((at, ident)) => entry(&state, slug, at, ident.to_owned(), &headers).await,
         None => not_found(),
     }
+}
+
+/// One entry with its neighbours. Titles-only collections have no entry
+/// pages; their titles link to the original instead.
+async fn entry(state: &AppState, slug: String, at: i64, ident: String, headers: &HeaderMap) -> Response {
+    if public::slug_problem(&slug).is_some() && !is_generated(&slug) {
+        return not_found();
+    }
+    let loaded = state
+        .inner
+        .store
+        .read(move |c| -> anyhow::Result<Option<(Collection, collections::Located)>> {
+            let Some(col) = collections::published(c, &slug)? else { return Ok(None) };
+            if col.settings.show_content == ShowContent::Title {
+                return Ok(None);
+            }
+            Ok(collections::locate(c, col.id, at, &ident)?.map(|l| (col, l)))
+        })
+        .await;
+    let (col, l) = match loaded {
+        Ok(Some(v)) => v,
+        Ok(None) => return not_found(),
+        Err(err) => {
+            tracing::error!(error = %format!("{err:#}"), "public entry failed");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+    let base = state.inner.config.base_url.as_str();
+    let lang = Lang::negotiate(headers.get(header::ACCEPT_LANGUAGE).and_then(|v| v.to_str().ok()));
+    let view = View { collection: &col, base, entries: &[], next: None, lang };
+    let body = public::entry_html(&view, &l.entry, l.newer.as_ref(), l.older.as_ref());
+    cached(body, Format::Html.content_type(), col.settings.noindex, true, headers)
 }
 
 /// The only accepted query is `before=<cursor>`.

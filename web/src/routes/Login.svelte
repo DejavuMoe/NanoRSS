@@ -5,6 +5,7 @@
   import { session } from '../lib/stores/session.svelte';
   import { announce } from '../lib/ui.svelte';
   import { Validator } from '../lib/validate.svelte';
+  import Credit from '../ui/Credit.svelte';
   import Field from '../ui/Field.svelte';
   import Icon from '../ui/Icon.svelte';
   import PassInput from '../ui/PassInput.svelte';
@@ -75,4 +76,5 @@
       aria-disabled={busy || until > 0 || undefined}>{tr('登录')}</button
     >
   </form>
+  <Credit cls="auth__credit" />
 </main>

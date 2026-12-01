@@ -29,6 +29,21 @@ pub struct View<'a> {
     pub lang: Lang,
 }
 
+const EN_MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
 /// Language of the page chrome: dates, labels and pagination.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lang {
@@ -86,25 +101,30 @@ impl Lang {
         }
     }
 
+    /// `[navigation, previous, next, none]` of an entry's own page.
+    fn entry_text(self) -> [&'static str; 4] {
+        match self {
+            Self::ZhCn => ["文章导航", "上一篇", "下一篇", "没有了"],
+            Self::En => ["Article navigation", "Previous", "Next", "No more"],
+        }
+    }
+
+    /// Full date and time (UTC) of an entry's own page.
+    fn stamp(self, secs: i64) -> String {
+        let (y, m, d) = civil(secs.div_euclid(86_400));
+        let rem = secs.rem_euclid(86_400);
+        let (hh, mm) = (rem / 3600, rem / 60 % 60);
+        match self {
+            Self::ZhCn => format!("{y}年{m}月{d}日 {hh:02}:{mm:02}"),
+            Self::En => format!("{} {d}, {y}, {hh:02}:{mm:02}", EN_MONTHS[(m - 1) as usize]),
+        }
+    }
+
     /// Day heading: the date, then the weekday in a `<span>`. The year only
     /// appears when it is not `this_year`.
     fn day(self, (y, m, d): (i64, i64, i64), weekday: usize, this_year: i64) -> String {
         const ZH_DAYS: [&str; 7] = ["日", "一", "二", "三", "四", "五", "六"];
         const EN_DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-        const EN_MONTHS: [&str; 12] = [
-            "January",
-            "February",
-            "March",
-            "April",
-            "May",
-            "June",
-            "July",
-            "August",
-            "September",
-            "October",
-            "November",
-            "December",
-        ];
         match self {
             Self::ZhCn => {
                 let year = if y == this_year { String::new() } else { format!("{y}年") };
@@ -243,55 +263,88 @@ fn rfc822(secs: i64) -> String {
 
 // ---- HTML ----
 
-/// Lucide icons (ISC License, https://lucide.dev), inline: the page loads
-/// nothing but its stylesheet.
+/// Lucide icons (ISC License, https://lucide.dev) and the NanoRSS mark,
+/// inline: the page loads nothing but its stylesheet.
 const ICON_RSS: &str = "<svg class=\"icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\">\
 <path d=\"M4 11a9 9 0 0 1 9 9\"/><path d=\"M4 4A16 16 0 0 1 20 20\"/><circle cx=\"5\" cy=\"19\" r=\"1\"/></svg>";
 const ICON_DOWN: &str = "<svg class=\"icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\">\
 <path d=\"M12 5v14\"/><path d=\"m19 12-7 7-7-7\"/></svg>";
+const ICON_BACK: &str = "<svg class=\"icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\">\
+<path d=\"m15 18-6-6 6-6\"/></svg>";
+const ICON_LEFT: &str = "<svg class=\"icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\">\
+<path d=\"m12 19-7-7 7-7\"/><path d=\"M19 12H5\"/></svg>";
+const ICON_RIGHT: &str = "<svg class=\"icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\">\
+<path d=\"M5 12h14\"/><path d=\"m12 5 7 7-7 7\"/></svg>";
+const ICON_EXTERNAL: &str = "<svg class=\"icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\">\
+<path d=\"M15 3h6v6\"/><path d=\"M10 14 21 3\"/>\
+<path d=\"M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6\"/></svg>";
+const ICON_LOGO: &str = "<svg class=\"icon credit__mark\" viewBox=\"0 0 24 24\" aria-hidden=\"true\">\
+<path d=\"M6 6v13.5\"/><path d=\"M6 12a6 6 0 0 1 12 0v7.5\"/>\
+<circle cx=\"12\" cy=\"17.25\" r=\"2.25\" fill=\"currentColor\" stroke=\"none\"/></svg>";
+
+/// Attributes of every link that leaves NanoRSS: a new tab, no referrer.
+const OUT: &str = "target=\"_blank\" rel=\"noopener noreferrer nofollow\"";
 
 /// First letter or digit of a feed title, a quiet stand-in for a favicon.
 fn monogram(title: &str) -> String {
     title.chars().find(|c| c.is_alphanumeric()).map_or_else(|| "#".to_owned(), |c| c.to_uppercase().collect())
 }
 
-/// The page: a header row, then entries grouped by (UTC) day, each with its
-/// time in a column of its own. Only the chrome follows `v.lang`.
-pub fn html(v: &View<'_>) -> String {
-    let c = &v.collection.settings;
-    let title = escape(c.title.as_str());
-    let home = v.home();
-    let [subscribe, pagination, older, untitled, empty] = v.lang.text();
-    let mut out = String::with_capacity(16 * 1024);
-    let _ = write!(out, "<!doctype html>\n<html lang=\"{}\">\n<head>\n<meta charset=\"utf-8\">\n", v.lang.tag());
-    out.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
-    out.push_str("<meta name=\"color-scheme\" content=\"light dark\">\n");
-    out.push_str("<meta name=\"referrer\" content=\"no-referrer\">\n");
-    if c.noindex {
-        out.push_str("<meta name=\"robots\" content=\"noindex, nofollow\">\n");
+/// Path segment of an entry's own page: `{sort_at}-{identity}`.
+pub fn entry_key(e: &PublicEntry) -> String {
+    format!("{}-{}", e.sort_at, e.identity)
+}
+
+pub fn parse_entry_key(s: &str) -> Option<(i64, &str)> {
+    let (at, ident) = s.rsplit_once('-')?;
+    let ok = ident.len() == 32 && ident.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    ok.then_some(())?;
+    Some((at.parse().ok()?, ident))
+}
+
+impl View<'_> {
+    /// Entries have a page of their own unless the collection shows titles only.
+    fn entry_url(&self, e: &PublicEntry) -> Option<String> {
+        (self.show() != ShowContent::Title).then(|| format!("{}/{}", self.home(), entry_key(e)))
     }
-    let _ = writeln!(out, "<title>{title}</title>");
-    if let Some(d) = &c.description {
-        let _ = writeln!(out, "<meta name=\"description\" content=\"{}\">", escape(d.as_str()));
-    }
-    out.push_str("<link rel=\"stylesheet\" href=\"/p/style.css\">\n");
-    if c.publish_feeds {
-        for (ty, file) in [
-            ("application/rss+xml", "feed.xml"),
-            ("application/atom+xml", "feed.atom"),
-            ("application/feed+json", "feed.json"),
-        ] {
-            let _ = writeln!(out, "<link rel=\"alternate\" type=\"{ty}\" title=\"{title}\" href=\"{home}/{file}\">");
+
+    /// `<!doctype html>` up to the opening `<div class="pub">`.
+    fn open(&self, out: &mut String, title: &str) {
+        let c = &self.collection.settings;
+        let home = self.home();
+        let _ = write!(out, "<!doctype html>\n<html lang=\"{}\">\n<head>\n<meta charset=\"utf-8\">\n", self.lang.tag());
+        out.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
+        out.push_str("<meta name=\"color-scheme\" content=\"light dark\">\n");
+        out.push_str("<meta name=\"referrer\" content=\"no-referrer\">\n");
+        if c.noindex {
+            out.push_str("<meta name=\"robots\" content=\"noindex, nofollow\">\n");
         }
+        let _ = writeln!(out, "<title>{title}</title>");
+        if let Some(d) = &c.description {
+            let _ = writeln!(out, "<meta name=\"description\" content=\"{}\">", escape(d.as_str()));
+        }
+        out.push_str("<link rel=\"stylesheet\" href=\"/p/style.css\">\n");
+        if c.publish_feeds {
+            let name = escape(c.title.as_str());
+            for (ty, file) in [
+                ("application/rss+xml", "feed.xml"),
+                ("application/atom+xml", "feed.atom"),
+                ("application/feed+json", "feed.json"),
+            ] {
+                let _ = writeln!(out, "<link rel=\"alternate\" type=\"{ty}\" title=\"{name}\" href=\"{home}/{file}\">");
+            }
+        }
+        out.push_str("</head>\n<body>\n<div class=\"pub\">\n");
     }
-    out.push_str("</head>\n<body>\n<div class=\"pub\">\n<header class=\"pub__head\">\n<div class=\"pub__brand\">\n");
-    let _ = writeln!(out, "<h1 dir=\"auto\"><a href=\"{home}\">{title}</a></h1>");
-    if let Some(d) = &c.description {
-        let _ = writeln!(out, "<p dir=\"auto\">{}</p>", escape(d.as_str()));
-    }
-    out.push_str("</div>\n");
-    // With the feeds off (and no OPML) there is nothing to subscribe to: the header is the title alone.
-    if c.publish_feeds || c.publish_opml {
+
+    /// The feed formats, when there is anything to subscribe to.
+    fn formats(&self, out: &mut String) {
+        let c = &self.collection.settings;
+        let home = self.home();
+        if !(c.publish_feeds || c.publish_opml) {
+            return;
+        }
+        let [subscribe, ..] = self.lang.text();
         let _ = write!(out, "<nav class=\"pub__formats\" aria-label=\"{subscribe}\">{ICON_RSS}");
         if c.publish_feeds {
             let _ = write!(
@@ -305,6 +358,35 @@ pub fn html(v: &View<'_>) -> String {
         }
         out.push_str("</nav>\n");
     }
+
+    /// The product credit, then the end of the document.
+    fn close(out: &mut String) {
+        let _ = write!(
+            out,
+            "<footer class=\"pub__foot\"><p class=\"credit\">Powered by<a class=\"credit__brand\" \
+             href=\"https://github.com/DejavuMoe/NanoRSS\" target=\"_blank\" rel=\"noopener noreferrer\">\
+             {ICON_LOGO}NanoRSS</a></p></footer>\n</div>\n</body>\n</html>\n"
+        );
+    }
+}
+
+/// The page: a header row, then entries grouped by (UTC) day, each with its
+/// time in a column of its own. Only the chrome follows `v.lang`.
+pub fn html(v: &View<'_>) -> String {
+    let c = &v.collection.settings;
+    let title = escape(c.title.as_str());
+    let home = v.home();
+    let [_, pagination, older, untitled, empty] = v.lang.text();
+    let mut out = String::with_capacity(16 * 1024);
+    v.open(&mut out, &title);
+    out.push_str("<header class=\"pub__head\">\n<div class=\"pub__brand\">\n");
+    let _ = writeln!(out, "<h1 dir=\"auto\"><a href=\"{home}\">{title}</a></h1>");
+    if let Some(d) = &c.description {
+        let _ = writeln!(out, "<p dir=\"auto\">{}</p>", escape(d.as_str()));
+    }
+    out.push_str("</div>\n");
+    // With the feeds off (and no OPML) there is nothing to subscribe to: the header is the title alone.
+    v.formats(&mut out);
     out.push_str("</header>\n<main class=\"pub__main\">\n");
     if v.entries.is_empty() {
         let _ = writeln!(out, "<p class=\"pub__empty\">{empty}</p>");
@@ -339,34 +421,38 @@ pub fn html(v: &View<'_>) -> String {
             escape(next.as_str())
         );
     }
-    out.push_str("</main>\n</div>\n</body>\n</html>\n");
+    out.push_str("</main>\n");
+    View::close(&mut out);
     out
 }
 
+/// The source of an entry: its mark, then its name, linked to the site
+/// unless source URLs are hidden.
+fn source(out: &mut String, v: &View<'_>, e: &PublicEntry, class: &str) {
+    let _ = write!(out, "<span class=\"mark\" aria-hidden=\"true\">{}</span>", escape(monogram(&e.source.title)));
+    let src = escape(e.source.title.as_str());
+    match v.site_url(&e.source) {
+        Some(u) => {
+            let _ = write!(out, "<a class=\"{class}\" dir=\"auto\" href=\"{}\" {OUT}>{src}</a>", escape(u));
+        }
+        None => {
+            let _ = write!(out, "<span class=\"{class}\" dir=\"auto\">{src}</span>");
+        }
+    }
+}
+
 /// One entry: time column, then source and author, title, and the summary or
-/// content `show_content` asks for.
+/// content `show_content` asks for. The title opens the entry's own page, or
+/// (titles only) the original in a new tab.
 fn row(out: &mut String, v: &View<'_>, e: &PublicEntry, untitled: &str) {
     let stamp = rfc3339(e.sort_at);
     let _ = write!(
         out,
         "<li class=\"row\">\n<time class=\"row__time\" datetime=\"{stamp}\">{}</time>\n<div class=\"row__body\">\n\
-         <p class=\"row__src\"><span class=\"mark\" aria-hidden=\"true\">{}</span>",
+         <p class=\"row__src\">",
         &stamp[11..16],
-        escape(monogram(&e.source.title))
     );
-    let src = escape(e.source.title.as_str());
-    match v.site_url(&e.source) {
-        Some(u) => {
-            let _ = write!(
-                out,
-                "<a class=\"row__feed\" dir=\"auto\" href=\"{}\" rel=\"noopener noreferrer nofollow\">{src}</a>",
-                escape(u)
-            );
-        }
-        None => {
-            let _ = write!(out, "<span class=\"row__feed\" dir=\"auto\">{src}</span>");
-        }
-    }
+    source(out, v, e, "row__feed");
     if let Some(a) = &e.author {
         let _ = write!(out, "<span class=\"row__by\" dir=\"auto\">{}</span>", escape(a.as_str()));
     }
@@ -378,11 +464,14 @@ fn row(out: &mut String, v: &View<'_>, e: &PublicEntry, untitled: &str) {
     } else {
         "<h3 class=\"row__title\" dir=\"auto\">"
     });
-    match link(e) {
-        Some(u) => {
-            let _ = write!(out, "<a href=\"{}\" rel=\"noopener noreferrer nofollow\">{et}</a>", escape(u));
+    match (v.entry_url(e), link(e)) {
+        (Some(own), _) => {
+            let _ = write!(out, "<a href=\"{own}\">{et}</a>");
         }
-        None => out.push_str(&et),
+        (None, Some(u)) => {
+            let _ = write!(out, "<a href=\"{}\" {OUT}>{et}</a>", escape(u));
+        }
+        (None, None) => out.push_str(&et),
     }
     out.push_str("</h3>\n");
     let summary = e.summary_text.as_deref().map(|s| format!("<p class=\"row__sum\" dir=\"auto\">{}</p>\n", escape(s)));
@@ -398,6 +487,90 @@ fn row(out: &mut String, v: &View<'_>, e: &PublicEntry, untitled: &str) {
         },
     }
     out.push_str("</div>\n</li>\n");
+}
+
+/// One entry on a page of its own (`/p/{slug}/{sort_at}-{identity}`): source,
+/// title, meta and content, then the newer and older neighbours, as in the
+/// app's reader.
+pub fn entry_html(v: &View<'_>, e: &PublicEntry, newer: Option<&PublicEntry>, older: Option<&PublicEntry>) -> String {
+    let c = &v.collection.settings;
+    let name = escape(c.title.as_str());
+    let home = v.home();
+    let [.., untitled, _] = v.lang.text();
+    let [nav_label, prev_label, next_label, none_label] = v.lang.entry_text();
+    let blank = e.title.trim().is_empty();
+    let et = if blank { untitled.into() } else { escape(e.title.as_str()) };
+    let mut out = String::with_capacity(16 * 1024);
+    v.open(&mut out, &format!("{et} · {name}"));
+    let _ = writeln!(
+        out,
+        "<header class=\"pub__head pub__head--entry\">\n\
+         <a class=\"pub__back\" href=\"{home}\">{ICON_BACK}<span dir=\"auto\">{name}</span></a>"
+    );
+    v.formats(&mut out);
+    out.push_str("</header>\n<main class=\"pub__main\">\n<article class=\"entry\">\n<header class=\"entry__head\">\n");
+    out.push_str("<p class=\"entry__src\">");
+    source(&mut out, v, e, "entry__feed");
+    out.push_str("</p>\n");
+    out.push_str(if blank {
+        "<h1 class=\"entry__title entry__title--none\">"
+    } else {
+        "<h1 class=\"entry__title\" dir=\"auto\">"
+    });
+    match link(e) {
+        Some(u) => {
+            let _ = write!(out, "<a href=\"{}\" {OUT}>{et}</a>", escape(u));
+        }
+        None => out.push_str(&et),
+    }
+    out.push_str("</h1>\n<p class=\"entry__meta\">");
+    if let Some(a) = &e.author {
+        let _ = write!(out, "<span dir=\"auto\">{}</span>", escape(a.as_str()));
+    }
+    let at = e.published_at.unwrap_or(e.sort_at);
+    let _ = write!(out, "<time datetime=\"{}\">{}</time>", rfc3339(at), v.lang.stamp(at));
+    if let Some(u) = link(e)
+        && let Some(host) = url::Url::parse(u).ok().and_then(|p| p.host_str().map(str::to_owned))
+    {
+        let _ =
+            write!(out, "<a class=\"entry__orig\" href=\"{}\" {OUT}>{}{ICON_EXTERNAL}</a>", escape(u), escape(&host));
+    }
+    out.push_str("</p>\n</header>\n");
+    let summary = || e.summary_text.as_deref().map(|s| format!("<p>{}</p>", escape(s)));
+    let body = match v.show() {
+        ShowContent::Title => None,
+        ShowContent::Summary => summary(),
+        // Sanitized with ammonia before storage (docs/design.md §5.4).
+        ShowContent::Full => e.content_html.clone().or_else(summary),
+    };
+    if let Some(b) = body {
+        let _ = writeln!(out, "<div class=\"prose\" dir=\"auto\">{b}</div>");
+    }
+    let _ = writeln!(out, "<nav class=\"pager\" aria-label=\"{nav_label}\">");
+    for (n, dir, label) in [(newer, "prev", prev_label), (older, "next", next_label)] {
+        let label = if dir == "prev" { format!("{ICON_LEFT}{label}") } else { format!("{label}{ICON_RIGHT}") };
+        match n {
+            Some(n) => {
+                let t = if n.title.trim().is_empty() { untitled.into() } else { escape(n.title.as_str()) };
+                let _ = writeln!(
+                    out,
+                    "<a class=\"pager__link pager__link--{dir}\" href=\"{home}/{}\"><span class=\"pager__label\">{label}</span>\
+                     <span class=\"pager__title\" dir=\"auto\">{t}</span></a>",
+                    entry_key(n)
+                );
+            }
+            None => {
+                let _ = writeln!(
+                    out,
+                    "<span class=\"pager__link pager__link--{dir}\" aria-disabled=\"true\"><span class=\"pager__label\">{label}</span>\
+                     <span class=\"pager__title\">{none_label}</span></span>"
+                );
+            }
+        }
+    }
+    out.push_str("</nav>\n</article>\n</main>\n");
+    View::close(&mut out);
+    out
 }
 
 // ---- RSS 2.0 ----

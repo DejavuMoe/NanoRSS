@@ -104,7 +104,9 @@ fn html_escapes_and_hides() {
     assert!(html.contains("<title>Reads &lt;&amp;&gt;</title>"));
     assert!(html.contains("First &lt;script&gt;alert(1)&lt;/script&gt;"));
     assert!(!html.contains("<script"), "no scripts at all");
-    assert!(html.contains("href=\"https://example.com/a?x=1&amp;y=2\""));
+    assert!(
+        html.contains("<a href=\"https://rss.example.org/p/my-reads/1700000100-00112233445566778899aabbccddeeff\">")
+    );
     assert!(!html.contains("javascript:"), "only web links");
     assert!(html.contains("<div class=\"row__content\" dir=\"auto\"><p>Full <em>content</em></p></div>"));
     assert!(html.contains("<meta name=\"robots\" content=\"noindex, nofollow\">"));
@@ -246,7 +248,7 @@ fn html_empty_and_untitled() {
     let mut e = entries();
     e[0].title = "  ".into();
     let page = html(&view(&c, &e));
-    assert!(page.contains("<h3 class=\"row__title row__title--none\"><a href=\"https://example.com/a?x=1&amp;y=2\" rel=\"noopener noreferrer nofollow\">（无标题）</a></h3>"));
+    assert!(page.contains("<h3 class=\"row__title row__title--none\"><a href=\"https://example.com/a?x=1&amp;y=2\" target=\"_blank\" rel=\"noopener noreferrer nofollow\">（无标题）</a></h3>"));
 }
 
 #[test]
@@ -258,4 +260,66 @@ fn days_group_entries() {
     assert_eq!(page.matches("<section class=\"day\"").count(), 2);
     assert!(page.contains(">November 12, 2023<span>Sunday</span></h2>"));
     assert_eq!(page.matches("</section>").count(), 2, "every group is closed");
+}
+
+#[test]
+fn entry_keys_roundtrip() {
+    let e = entries();
+    assert_eq!(entry_key(&e[0]), "1700000100-00112233445566778899aabbccddeeff");
+    assert_eq!(parse_entry_key(&entry_key(&e[0])), Some((1_700_000_100, "00112233445566778899aabbccddeeff")));
+    assert_eq!(parse_entry_key("-5-00112233445566778899aabbccddeeff"), Some((-5, "00112233445566778899aabbccddeeff")));
+    for bad in ["", "feed.xml", "1-0011", "x-00112233445566778899aabbccddeeff", "1.00112233445566778899aabbccddeeff"] {
+        assert_eq!(parse_entry_key(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn list_links_leave_in_new_tabs() {
+    let e = entries();
+    // Titles only: the title is the way to the original.
+    let c = collection(ShowContent::Title, false);
+    let page = html(&view(&c, &e));
+    assert!(page.contains(
+        "<a href=\"https://example.com/a?x=1&amp;y=2\" target=\"_blank\" rel=\"noopener noreferrer nofollow\">"
+    ));
+    assert!(!page.contains("/p/my-reads/1700000100-"), "no entry pages");
+    assert!(page.contains("href=\"https://example.com/\" target=\"_blank\""), "source site");
+    // Every page closes with the credit.
+    assert!(page.contains("<footer class=\"pub__foot\"><p class=\"credit\">Powered by<a class=\"credit__brand\""));
+    assert!(page.trim_end().ends_with("</html>"));
+}
+
+#[test]
+fn entry_page() {
+    let (c, e) = (collection(ShowContent::Full, false), entries());
+    let v = view(&c, &[]);
+    let page = entry_html(&v, &e[0], None, Some(&e[1]));
+    assert!(page.contains("<title>First &lt;script&gt;alert(1)&lt;/script&gt; · Reads &lt;&amp;&gt;</title>"));
+    assert!(!page.contains("<script"), "no scripts at all");
+    assert!(page.contains("<a class=\"pub__back\" href=\"https://rss.example.org/p/my-reads\">"));
+    assert!(page.contains(
+        "<h1 class=\"entry__title\" dir=\"auto\"><a href=\"https://example.com/a?x=1&amp;y=2\" target=\"_blank\""
+    ));
+    assert!(page.contains("<time datetime=\"2023-11-14T22:15:00Z\">2023年11月14日 22:15</time>"));
+    assert!(page.contains(">example.com<svg"), "host of the original");
+    assert!(page.contains("<div class=\"prose\" dir=\"auto\"><p>Full <em>content</em></p></div>"));
+    // Newest entry: nothing before it, the older one after it.
+    assert!(page.contains("aria-disabled=\"true\"><span class=\"pager__label\"><svg"));
+    assert!(page.contains("上一篇</span><span class=\"pager__title\">没有了</span>"));
+    assert!(page.contains("href=\"https://rss.example.org/p/my-reads/1699999000-ffeeddccbbaa99887766554433221100\""));
+    assert!(page.contains("<footer class=\"pub__foot\">"));
+
+    // The older entry: untitled neighbour text, a bad link stays plain, summary fallback.
+    let en = View { lang: Lang::En, ..view(&c, &[]) };
+    let page = entry_html(&en, &e[1], Some(&e[0]), None);
+    assert!(!page.contains("javascript:"));
+    assert!(page.contains("<h1 class=\"entry__title\" dir=\"auto\">Second</h1>"));
+    assert!(!page.contains("class=\"prose\""), "nothing to show");
+    assert!(page.contains("Next<svg") && page.contains(">No more</span>"));
+    assert!(page.contains(">November 14, 2023, 21:56</time>"));
+
+    let c = collection(ShowContent::Summary, true);
+    let page = entry_html(&view(&c, &[]), &e[0], None, None);
+    assert!(page.contains("<div class=\"prose\" dir=\"auto\"><p>Plain summary &lt;b&gt;not bold&lt;/b&gt;</p></div>"));
+    assert!(!page.contains("href=\"https://example.com/\""), "source site hidden");
 }

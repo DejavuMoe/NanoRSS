@@ -33,7 +33,7 @@
 - **命名代理**：HTTP / HTTPS / SOCKS5 / SOCKS5h，可设全局默认，也可每个订阅单独选择。代理不可用时抓取直接失败，**绝不回退直连**。
 - **GitHub 仓库源**：输入 `owner/repo` 即可订阅 Releases / Commits / Tags；可选一个只读 Token，用于回填历史和同步仓库改名。
 - **公开页面**：挑选订阅或文件夹，在 `/p/<地址>` 发布：
-  - 只读网页（零 JavaScript）；
+  - 只读网页（零 JavaScript），每篇文章有自己的阅读页，带上一篇 / 下一篇；
   - RSS / Atom / JSON Feed，OPML 可选。
 
   不会暴露阅读状态、内部 ID 或（默认）订阅地址。
@@ -290,6 +290,7 @@ Token 建议使用 fine-grained personal access token：Repository access 选 �
 | 地址 | 内容 |
 |---|---|
 | `/p/<地址>` | 网页（零 JavaScript，分页） |
+| `/p/<地址>/<时间>-<标识>` | 单篇文章（只显示标题时没有） |
 | `/p/<地址>/feed.xml` | RSS 2.0 |
 | `/p/<地址>/feed.atom` | Atom 1.0 |
 | `/p/<地址>/feed.json` | JSON Feed 1.1 |
