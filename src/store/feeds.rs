@@ -89,6 +89,8 @@ pub struct FeedInfo {
     pub icon: Option<i64>,
     /// Fetch the full text of every new entry from the article's own page.
     pub fulltext: bool,
+    /// This feed's own `User-Agent`; `None` follows the global setting.
+    pub user_agent: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -106,7 +108,8 @@ const INFO_SELECT: &str = "SELECT id, kind, url, site_url, COALESCE(user_title, 
         (SELECT json_object('owner', r.owner, 'name', r.name, 'kind', s.kind, 'branch', s.branch,
                             'private', json(CASE r.is_private WHEN 0 THEN 'false' ELSE 'true' END))
          FROM github_sources s JOIN github_repos r ON r.id = s.repo_id WHERE s.feed_id = feeds.id),
-        (SELECT i.checked_at FROM feed_icons i WHERE i.feed_id = feeds.id AND i.data IS NOT NULL), fulltext
+        (SELECT i.checked_at FROM feed_icons i WHERE i.feed_id = feeds.id AND i.data IS NOT NULL), fulltext,
+        user_agent
      FROM feeds";
 
 fn info(r: &rusqlite::Row<'_>) -> rusqlite::Result<FeedInfo> {
@@ -135,6 +138,7 @@ fn info(r: &rusqlite::Row<'_>) -> rusqlite::Result<FeedInfo> {
         github: r.get::<_, Option<String>>(21)?.and_then(|j| serde_json::from_str(&j).ok()),
         icon: r.get(22)?,
         fulltext: r.get(23)?,
+        user_agent: r.get(24)?,
     })
 }
 
@@ -164,6 +168,8 @@ pub struct Changes {
     /// A new address (already validated and known to be free).
     pub url: Option<String>,
     pub fulltext: Option<bool>,
+    /// Already checked; `Some(None)` goes back to following the global setting.
+    pub user_agent: Option<Option<String>>,
 }
 
 /// Apply `changes`; `false` if the feed does not exist.
@@ -194,6 +200,14 @@ pub fn update(conn: &Connection, id: i64, changes: &Changes, now: i64) -> anyhow
         conn.execute(
             "UPDATE feeds SET proxy_mode = ?2, proxy_id = ?3, next_fetch_at = MIN(next_fetch_at, ?4) WHERE id = ?1",
             params![id, mode.as_str(), proxy, now],
+        )?;
+    }
+    if let Some(ua) = &changes.user_agent {
+        // Like a new route, another name may be answered: retry promptly, but only when it did change.
+        conn.execute(
+            "UPDATE feeds SET user_agent = ?2, next_fetch_at = MIN(next_fetch_at, ?3)
+             WHERE id = ?1 AND user_agent IS NOT ?2",
+            params![id, ua, now],
         )?;
     }
     if let Some(on) = changes.fulltext {
@@ -293,6 +307,8 @@ pub struct FetchState {
     pub redirect_count: i64,
     /// See `migrations/0002_body_hash.sql`.
     pub body_hash: Option<Vec<u8>>,
+    /// The feed's own `User-Agent`, if it has one.
+    pub user_agent: Option<String>,
 }
 
 pub fn fetch_state(conn: &Connection, id: i64) -> anyhow::Result<Option<FetchState>> {
@@ -300,7 +316,7 @@ pub fn fetch_state(conn: &Connection, id: i64) -> anyhow::Result<Option<FetchSta
         .query_row(
             "SELECT id, url, etag, last_modified, proxy_mode, proxy_id, interval_override, ttl_floor,
                     skip_hours, skip_days, error_count, last_success_at, created_at, redirect_to, redirect_count,
-                    kind, body_hash
+                    kind, body_hash, user_agent
              FROM feeds WHERE id = ?1 AND enabled = 1",
             [id],
             |r| {
@@ -322,6 +338,7 @@ pub fn fetch_state(conn: &Connection, id: i64) -> anyhow::Result<Option<FetchSta
                     redirect_count: r.get(14)?,
                     kind: r.get(15)?,
                     body_hash: r.get(16)?,
+                    user_agent: r.get(17)?,
                 })
             },
         )

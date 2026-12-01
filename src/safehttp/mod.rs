@@ -18,10 +18,11 @@ mod addr;
 mod resolver;
 #[cfg(test)]
 mod tests;
+pub mod ua;
 
 pub use addr::{Cidr, DEFAULT_PORTS, Denied, Policy};
 
-use reqwest::header::{self, HeaderMap};
+use reqwest::header::{self, HeaderMap, HeaderValue};
 use reqwest::{Client, StatusCode};
 use resolver::{GuardedResolver, Lookup};
 use std::collections::HashMap;
@@ -40,6 +41,7 @@ pub struct Options {
     pub timeout: Duration,
     /// Limit on the decompressed body.
     pub max_body: usize,
+    /// Sent unless the request names its own (`Request::user_agent`).
     pub user_agent: String,
 }
 
@@ -49,7 +51,7 @@ impl Default for Options {
             connect_timeout: Duration::from_secs(10),
             timeout: Duration::from_secs(20),
             max_body: 15 << 20,
-            user_agent: format!("NanoRSS/{}", crate::VERSION),
+            user_agent: ua::default(),
         }
     }
 }
@@ -131,11 +133,23 @@ pub struct Request {
     /// Extra headers (conditional GET, Accept, Authorization, ...). All of
     /// them are dropped as soon as a redirect leaves the original origin.
     pub headers: HeaderMap,
+    /// Sent instead of the default `User-Agent`. Unlike `headers` it is kept
+    /// across origins: it says who is asking and is no secret.
+    pub user_agent: Option<HeaderValue>,
 }
 
 impl Request {
     pub fn get(url: Url) -> Self {
-        Self { url, headers: HeaderMap::new() }
+        Self { url, headers: HeaderMap::new(), user_agent: None }
+    }
+
+    /// Use this `User-Agent`. `None`, or a value no header can carry, keeps
+    /// what is already chosen.
+    pub fn with_user_agent(mut self, ua: Option<&str>) -> Self {
+        if let Some(value) = ua.and_then(|u| HeaderValue::from_str(u).ok()) {
+            self.user_agent = Some(value);
+        }
+        self
     }
 }
 
@@ -238,6 +252,7 @@ impl SafeHttp {
         let origin = req.url.origin();
         let mut url = req.url;
         let mut extra = req.headers;
+        let user_agent = req.user_agent;
         let mut hops = 0;
         let mut permanent = true;
         loop {
@@ -250,7 +265,12 @@ impl SafeHttp {
             {
                 return Err(Error::Denied(Denied::ProxyHost));
             }
-            let resp = client.get(url.clone()).headers(extra.clone()).send().await.map_err(classify)?;
+            let mut hop = client.get(url.clone()).headers(extra.clone());
+            if let Some(ua) = &user_agent {
+                // A header on the request replaces the client's default one.
+                hop = hop.header(header::USER_AGENT, ua.clone());
+            }
+            let resp = hop.send().await.map_err(classify)?;
             let status = resp.status();
             if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
                 if hops == MAX_REDIRECTS {

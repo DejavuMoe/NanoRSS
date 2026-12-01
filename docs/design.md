@@ -219,6 +219,7 @@ CREATE TABLE feeds (
   error_count      INTEGER NOT NULL DEFAULT 0,
   last_error       TEXT,                      -- 已脱敏
   paused_reason    TEXT,                      -- 自动暂停原因
+  -- user_agent    TEXT（0006 迁移）：该订阅自己的 User-Agent；NULL = 跟随全局，见 §5.4
   created_at       INTEGER NOT NULL,
   updated_at       INTEGER NOT NULL,
   CHECK ((proxy_mode = 'proxy') = (proxy_id IS NOT NULL))
@@ -380,7 +381,15 @@ safehttp.get(url, proxy, {If-None-Match, If-Modified-Since})
   - ✅ **M1 Spike 结论**：reqwest 0.13.5 的 `socks5://` 模式在连接代理前调用 client 的自定义 `dns_resolver`，并以解析出的 IP（ATYP=1/4）发起 CONNECT；`socks5h` 发送域名（ATYP=3）。两点约束已落实：① resolver 绝不返回空列表（否则 reqwest 回退为把主机名交给代理）；② 代理自身主机名也经同一 resolver 解析，故对其豁免（代理可位于 localhost/私网 sidecar）；为使豁免只覆盖“连接代理”这一步，`SafeHttp::get` 拒绝以代理主机名为目标的 URL（含重定向跳，`Denied::ProxyHost`）。测试 `src/safehttp/tests.rs` 用进程内假 SOCKS5 服务器验证：内网域名在到达代理前被拒、代理只收到已校验 IP。
   - 重定向改为**手动跟随**（`redirect::Policy::none()`）：每跳 `check_url`；离开原 origin 时丢弃全部附加请求头（含 `Authorization`、条件请求头）；全部为 301/308 时标记 `permanent_redirect`。
 - **资源限制**：连接 10 s、总 20 s（可配）、响应头 64 KiB、解压后 body 上限（流式计数）、gzip/br/deflate 解压。
-- **请求头**：`User-Agent: NanoRSS/<ver> (+https://<项目主页>)`；不发送 Cookie；不发送 Referer。
+- **请求头**：不发送 Cookie；不发送 Referer。
+- **User-Agent**（`src/safehttp/ua.rs`）：
+  - 内置默认 `NanoRSS/<ver> (+https://github.com/DejavuMoe/NanoRSS)`：产品名加版本，括号里是说明来源的项目主页，这是 Feed 阅读器的通行写法。如实表明身份，不冒充浏览器。
+  - 三级取值：订阅自己的 `feeds.user_agent` → 全局设置 `settings.user_agent` → 内置默认。订阅默认不设（跟随全局）。只能逐个订阅设置，批量接口不接受该字段。
+  - 订阅自己的 UA 用于以该订阅名义发出的全部请求：抓取 Feed、网站图标（§5.6）、文章全文（§5.7）。不属于任何订阅的请求（发现订阅源、代理测试、GitHub REST）用全局 UA。
+  - 校验：去掉首尾空白后为空表示"未设置"；否则只允许可打印 ASCII（0x20–0x7E），最长 512 字节。因此值里不可能有 CR/LF，无法注入请求头。库里存的值读取时再校验一次，不合格就退回默认。
+  - UA 不是机密，明文存储；跨 origin 重定向时保留（其他附加请求头仍然丢弃）。
+  - 订阅的 UA 改变 → 该订阅立即重试；全局 UA 改变 → 出错中的订阅立即重试（同 §5.2 的网络设置变更）。
+  - 换 UA 解决不了所有 403：站点防火墙还会看来源 IP（机房、代理出口）和 TLS 指纹。`POST /feeds/{id}/test` 用来在保存前验证某个网络加 UA 的组合是否可行。
 - **日志脱敏**：URL query 中的 `token|key|secret|password|sig|code|auth` 值、userinfo、`Authorization`、代理密码。
 
 ### 5.5 HTML 清洗（ammonia）
@@ -533,9 +542,10 @@ Cache-Control: no-store                        (/api/v1/*)
 | POST | `/feeds/discover` | `{ url, proxy_mode?, proxy_id? }` → `{ candidates: [{url,title}] }`；本身是 feed 则返回自身，HTML 页面则解析 `<link rel=alternate>` |
 | POST | `/feeds` | `{ url, folder_id?, proxy_mode, proxy_id?, title? }`；同步抓取一次，失败则不保留并返回 422 `fetch_failed`；重复 URL → 409 |
 | GET | `/feeds/{id}` | |
-| PATCH | `/feeds/{id}` | `{ title?, folder_id?, proxy_mode?, proxy_id?, enabled?, interval?, url?, fulltext? }`（`null` 清除）；恢复启用会清除自动暂停并立即抓取。`url` 只适用于普通订阅（GitHub 子源 → 422 `url_fixed`）：经 `safehttp` 校验（422 `invalid_url`），已被其他订阅使用 → 409 `duplicate`；改动后丢弃旧地址的 ETag / Last-Modified / body hash / 待确认重定向并立即抓取，已有文章保留 |
+| PATCH | `/feeds/{id}` | `{ title?, folder_id?, proxy_mode?, proxy_id?, enabled?, interval?, url?, fulltext?, user_agent? }`（`null` 清除）；`user_agent` 为 `null` 或空串表示跟随全局，不合格 → 422 `invalid_user_agent`，改变后立即抓取；恢复启用会清除自动暂停并立即抓取。`url` 只适用于普通订阅（GitHub 子源 → 422 `url_fixed`）：经 `safehttp` 校验（422 `invalid_url`），已被其他订阅使用 → 409 `duplicate`；改动后丢弃旧地址的 ETag / Last-Modified / body hash / 待确认重定向并立即抓取，已有文章保留 |
 | DELETE | `/feeds/{id}` | |
 | POST | `/feeds/{id}/refresh` | 立即抓取；距上次抓取 < 30 s → 429，正在抓取 → 409 |
+| POST | `/feeds/{id}/test` | `{ url?, proxy_mode?, proxy_id?, user_agent? }`，缺省的项取订阅已保存的值；按这组设置抓取一次并尝试解析，**不修改订阅，也不影响调度**，用于保存前验证。返回 `{ ok, status, elapsed_ms, error, user_agent }`：`ok` 表示拿到了可解析的 Feed；`status` 为 HTTP 状态（网络错误时为 `null`）；`error` 为网络错误或解析失败的原因（仅 HTTP 状态非 2xx 时为 `null`）；`user_agent` 为实际发送的值 |
 | GET | `/feeds/{id}/icon` | 网站图标（§5.6）；没有 → 404。Feed 对象的 `icon` 为图标版本号，没有图标时为 `null` |
 | POST | `/feeds/refresh` | 全部置为到期并唤醒调度器（每 60 s 一次） |
 | PATCH | `/feeds/bulk` | `{ ids: [], folder_id?, proxy_mode?, proxy_id?, enabled? }`（1–1000 个）；单个事务，任一 id 不存在则全部不改（422 `invalid_feed`）；返回更新后的 Feed 数组 |
@@ -553,7 +563,7 @@ Cache-Control: no-store                        (/api/v1/*)
 | GET/POST | `/proxies` | `{ name, scheme, host, port, username?, password? }`；密码只写不读（响应仅含 `has_password`） |
 | PATCH/DELETE | `/proxies/{id}` | 删除被 feed 引用或为默认代理 → 409 `in_use` |
 | POST | `/proxies/{id}/test` | 经代理 GET `https://github.com/robots.txt`，返回 `{ ok, status, elapsed_ms, error }` |
-| GET/PATCH | `/settings` | 全局默认代理、默认间隔、保留天数、快捷键开关、每页条数、是否获取网站图标（`fetch_favicons`） |
+| GET/PATCH | `/settings` | 全局默认代理、默认间隔、保留天数、快捷键开关、每页条数、是否获取网站图标（`fetch_favicons`）、全局 User-Agent（`user_agent`，`null` 或空串 = 内置默认，不合格 → 422 `invalid_user_agent`） |
 | GET/POST | `/collections` | |
 | GET/PATCH/DELETE | `/collections/{id}` | 含成员 `feed_ids`、`folder_ids`（整体替换）与 `publish_feeds`；`slug` 自定义，`rotate_slug: true` 换成新的随机地址；非公开仓库的子源拒绝加入（`private_feed`） |
 | GET | `/opml/export` | `text/x-opml` 下载 |

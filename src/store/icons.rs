@@ -18,6 +18,8 @@ pub struct Job {
     pub site_url: Option<String>,
     pub proxy_mode: ProxyMode,
     pub proxy_id: Option<i64>,
+    /// The feed's own `User-Agent`, if it has one.
+    pub user_agent: Option<String>,
 }
 
 /// The lookup to run for feed `id`, or `None` when icons are switched off,
@@ -28,7 +30,7 @@ pub fn job(conn: &Connection, id: i64, now: i64) -> anyhow::Result<Option<Job>> 
     }
     let row = conn
         .query_row(
-            "SELECT f.url, f.site_url, f.proxy_mode, f.proxy_id, i.checked_at, i.data IS NOT NULL
+            "SELECT f.url, f.site_url, f.proxy_mode, f.proxy_id, i.checked_at, i.data IS NOT NULL, f.user_agent
              FROM feeds f LEFT JOIN feed_icons i ON i.feed_id = f.id WHERE f.id = ?1",
             [id],
             |r| {
@@ -37,6 +39,7 @@ pub fn job(conn: &Connection, id: i64, now: i64) -> anyhow::Result<Option<Job>> 
                     site_url: r.get(1)?,
                     proxy_mode: ProxyMode::parse(&r.get::<_, String>(2)?),
                     proxy_id: r.get(3)?,
+                    user_agent: r.get(6)?,
                 };
                 Ok((job, r.get::<_, Option<i64>>(4)?, r.get::<_, bool>(5)?))
             },

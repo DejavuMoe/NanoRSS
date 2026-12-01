@@ -67,7 +67,7 @@ impl Fetcher {
             Some(Ok(u)) if matches!(u.scheme(), "http" | "https") => u,
             _ => return Ok(Err(Failure("this article has no link to fetch".into()))),
         };
-        let mut req = Request::get(url);
+        let mut req = Request::get(url).with_user_agent(job.user_agent.as_deref());
         req.headers.insert(ACCEPT, HeaderValue::from_static(ACCEPT_HTML));
         let page = match self.get_via(req, job.proxy_mode, job.proxy_id).await? {
             Ok(p) => p,

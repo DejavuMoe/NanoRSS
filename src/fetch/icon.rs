@@ -48,7 +48,10 @@ impl Fetcher {
         let http = |u: &Url| matches!(u.scheme(), "http" | "https");
         let site = job.site_url.as_deref().and_then(|s| Url::parse(s).ok()).filter(http);
         let site = site.or_else(|| Url::parse(&job.url).ok().and_then(|u| u.join("/").ok()).filter(http))?;
-        let get = |url: Url| self.get_via(Request::get(url), job.proxy_mode, job.proxy_id);
+        let get = |url: Url| {
+            let req = Request::get(url).with_user_agent(job.user_agent.as_deref());
+            self.get_via(req, job.proxy_mode, job.proxy_id)
+        };
 
         let mut candidates = Vec::new();
         if let Ok(Ok(page)) = get(site.clone()).await

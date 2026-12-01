@@ -228,8 +228,11 @@ pub async fn get_settings(State(state): State<AppState>) -> Result<Json<Settings
 
 pub async fn update_settings(
     State(state): State<AppState>,
-    ApiJson(patch): ApiJson<Patch>,
+    ApiJson(mut patch): ApiJson<Patch>,
 ) -> Result<Json<Settings>, ApiError> {
+    if let Some(Some(raw)) = &patch.user_agent {
+        patch.user_agent = Some(super::feeds::clean_user_agent(raw)?);
+    }
     if let Some((field, (lo, hi))) = patch.out_of_range() {
         return Err(ApiError::invalid("out_of_range", format!("{field} must be between {lo} and {hi}")));
     }
@@ -245,9 +248,9 @@ pub async fn update_settings(
             let before = Settings::load(tx)?;
             patch.apply(tx)?;
             let after = Settings::load(tx)?;
-            let rerouted = after.default_proxy_id != before.default_proxy_id;
+            let rerouted = after.default_proxy_id != before.default_proxy_id || after.user_agent != before.user_agent;
             if rerouted {
-                // A new default route: feeds that failed over the old one are tried again now.
+                // A new default route or name: feeds that failed with the old one are tried again now.
                 store_feeds::retry_failing(tx, store::now())?;
             }
             Ok(Ok((after, rerouted)))

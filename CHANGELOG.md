@@ -8,6 +8,13 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 ### English
 
+**Added**
+- The `User-Agent` NanoRSS fetches with can be set, globally and per subscription, for sites that refuse the default. A subscription follows the global setting unless it names its own, which is then also used for its site icon and full text. Values are limited to 512 printable ASCII characters.
+- `POST /feeds/{id}/test` fetches a subscription once with a network and `User-Agent` of your choice, without saving anything, and reports the HTTP status and whether the answer is a feed.
+
+**Changed**
+- The default `User-Agent` is now `NanoRSS/<version> (+https://github.com/DejavuMoe/NanoRSS)`, so site owners can see where the requests come from. It was `NanoRSS/<version>`.
+
 **Fixed**
 - A subscription's status no longer stays stale after an action the server carries out on its own time. "Refresh all", a bulk refresh, resuming or re-routing subscriptions, a changed address and an OPML import now update each row as its fetch finishes, without reloading the page.
 - Resuming a paused subscription no longer answers "this feed is being fetched" and leaves the old status: the interface waits for the fetch the server starts and shows its result.
@@ -15,6 +22,13 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 - Opening a subscription's editor by its link (`/settings/feeds?edit=<id>`, which is also where "Edit" in a feed's article list leads) showed a blank page.
 
 ### 中文
+
+**新增**
+- 抓取时使用的 `User-Agent` 可以自定义，分全局和单个订阅两级，用于应对拒绝默认 UA 的站点。订阅默认跟随全局设置；单独设置后，该订阅的网站图标和全文抓取也使用它。取值限制为最多 512 个可打印 ASCII 字符。
+- 新增 `POST /feeds/{id}/test`：用指定的网络和 `User-Agent` 把订阅抓取一次，不保存任何设置，返回 HTTP 状态以及内容是否为有效的 Feed。
+
+**变更**
+- 默认 `User-Agent` 改为 `NanoRSS/<版本> (+https://github.com/DejavuMoe/NanoRSS)`，站长可以据此查到请求来源。此前是 `NanoRSS/<版本>`。
 
 **修复**
 - 由服务器在后台执行的操作完成后，订阅状态不再停留在旧值。「全部刷新」、批量刷新、恢复抓取、修改网络、修改订阅地址和导入 OPML 之后，每个订阅抓取完成时所在的行会自动更新，不需要刷新页面。

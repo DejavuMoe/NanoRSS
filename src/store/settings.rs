@@ -19,6 +19,8 @@ pub struct Settings {
     pub page_size: i64,
     /// Fetch and store the site icon of each feed.
     pub fetch_favicons: bool,
+    /// `User-Agent` of outbound requests; `None` = the built-in one. A feed may name its own.
+    pub user_agent: Option<String>,
 }
 
 impl Default for Settings {
@@ -33,6 +35,7 @@ impl Default for Settings {
             mark_read_on_open: true,
             page_size: 50,
             fetch_favicons: true,
+            user_agent: None,
         }
     }
 }
@@ -56,11 +59,16 @@ impl Settings {
             mark_read_on_open: get(conn, "mark_read_on_open")?.unwrap_or(d.mark_read_on_open),
             page_size: clamp(get(conn, "page_size")?.unwrap_or(d.page_size), PAGE_SIZE_RANGE),
             fetch_favicons: get(conn, "fetch_favicons")?.unwrap_or(d.fetch_favicons),
+            // Stored already checked; a value that no longer passes falls back to the built-in one.
+            user_agent: get::<Option<String>>(conn, "user_agent")?
+                .flatten()
+                .and_then(|ua| crate::safehttp::ua::clean(&ua).ok().flatten()),
         })
     }
 }
 
-/// A partial update; `default_proxy_id: Some(None)` switches to direct.
+/// A partial update; `default_proxy_id: Some(None)` switches to direct, `user_agent: Some(None)` back to the
+/// built-in one (the API layer checks the value first).
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Patch {
@@ -74,6 +82,8 @@ pub struct Patch {
     pub mark_read_on_open: Option<bool>,
     pub page_size: Option<i64>,
     pub fetch_favicons: Option<bool>,
+    #[serde(default, deserialize_with = "crate::store::double_option")]
+    pub user_agent: Option<Option<String>>,
 }
 
 impl Patch {
@@ -108,7 +118,8 @@ impl Patch {
             keyboard_shortcuts,
             mark_read_on_open,
             page_size,
-            fetch_favicons
+            fetch_favicons,
+            user_agent
         );
         Ok(())
     }
@@ -159,5 +170,15 @@ mod tests {
         let p: Patch = serde_json::from_str(r#"{"page_size": 5}"#).unwrap();
         assert_eq!(p.out_of_range(), Some(("page_size", PAGE_SIZE_RANGE)));
         assert!(serde_json::from_str::<Patch>(r#"{"bogus": 1}"#).is_err());
+
+        let p: Patch = serde_json::from_str(r#"{"user_agent": "Reader/1.0"}"#).unwrap();
+        p.apply(&c).unwrap();
+        assert_eq!(Settings::load(&c).unwrap().user_agent.as_deref(), Some("Reader/1.0"));
+        // A row that could not be a header value is ignored, not sent.
+        set(&c, "user_agent", &"a\r\nb").unwrap();
+        assert_eq!(Settings::load(&c).unwrap().user_agent, None);
+        let p: Patch = serde_json::from_str(r#"{"user_agent": null}"#).unwrap();
+        p.apply(&c).unwrap();
+        assert_eq!(Settings::load(&c).unwrap().user_agent, None);
     }
 }

@@ -701,6 +701,152 @@ async fn failing_feeds_are_retried_when_the_network_changes() {
     assert_eq!(queued(&api).await, 0);
 }
 
+impl Api {
+    /// `User-Agent` of the latest request the feed server got for `path`.
+    fn ua_of(&self, path: &str) -> String {
+        let heads = self.heads.lock().unwrap();
+        let head = heads.iter().rev().find(|h| crate::testutil::path(h) == path);
+        let head = head.unwrap_or_else(|| panic!("no request for {path}"));
+        head_header(head, "user-agent").unwrap_or_default().to_owned()
+    }
+
+    /// Fetch a feed now, whatever the manual-refresh limit says.
+    async fn refetch(&self, id: i64) {
+        self.sql("UPDATE feeds SET last_fetched_at = 0").await;
+        let r = self.post(&format!("/feeds/{id}/refresh"), json!({})).await;
+        assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    }
+}
+
+#[tokio::test]
+async fn user_agent_built_in_global_and_per_feed() {
+    let api = Api::new().await;
+    let built_in = format!("NanoRSS/{} (+https://github.com/DejavuMoe/NanoRSS)", crate::VERSION);
+    let item = format!(
+        "<item><title>one</title><guid>one</guid><link>{}</link><description>short</description></item>",
+        api.url("/posts/one")
+    );
+    let doc = format!(r#"<rss version="2.0"><channel><title>Blog</title>{item}</channel></rss>"#);
+    api.serve("/f", resp("200 OK", "Content-Type: application/rss+xml\r\n", doc.as_bytes()));
+    let id = api.post("/feeds", json!({"url": api.url("/f")})).await.body["id"].as_i64().unwrap();
+    let feed = format!("/feeds/{id}");
+    let due = "SELECT COUNT(*) FROM feeds WHERE next_fetch_at <= unixepoch()";
+
+    // Nothing configured: the built-in one, on the feed and on discovery.
+    assert_eq!(api.ua_of("/f"), built_in);
+    assert!(api.get(&feed).await.body["user_agent"].is_null());
+    assert!(api.get("/settings").await.body["user_agent"].is_null());
+
+    // The global setting applies to feeds that name none, and to requests made for no feed.
+    let r = api.patch("/settings", json!({"user_agent": "  Global/1.0 (+https://me.test)  "})).await;
+    assert_eq!(r.body["user_agent"], "Global/1.0 (+https://me.test)", "{:?}", r.body);
+    api.refetch(id).await;
+    assert_eq!(api.ua_of("/f"), "Global/1.0 (+https://me.test)");
+    api.serve("/g", rss("Other", &["x"]));
+    assert_eq!(api.post("/feeds/discover", json!({"url": api.url("/g")})).await.status, StatusCode::OK);
+    assert_eq!(api.ua_of("/g"), "Global/1.0 (+https://me.test)");
+
+    // A feed's own value wins, and setting it retries the feed at once.
+    assert_eq!(api.sql_count(due).await, 0);
+    let r = api.patch(&feed, json!({"user_agent": "Own/2.0"})).await;
+    assert_eq!(r.body["user_agent"], "Own/2.0", "{:?}", r.body);
+    assert_eq!(api.sql_count(due).await, 1);
+    api.refetch(id).await;
+    assert_eq!(api.ua_of("/f"), "Own/2.0");
+    // Saving the same value again is no reason to fetch.
+    api.patch(&feed, json!({"user_agent": "Own/2.0"})).await;
+    assert_eq!(api.sql_count(due).await, 0);
+
+    // The site icon and the full text are asked for under the feed's name too.
+    api.sql("UPDATE feeds SET site_url = NULL; UPDATE feed_icons SET checked_at = 0").await;
+    api.serve("/", html("<p>home</p>"));
+    api.state.inner.fetcher.refresh_icon(id).await.unwrap();
+    assert_eq!(api.ua_of("/"), "Own/2.0");
+    assert_eq!(api.ua_of("/favicon.ico"), "Own/2.0");
+    api.serve("/posts/one", article("The full story"));
+    let entry = api.get(&format!("/entries?view=all&feed_id={id}")).await.body["items"][0]["id"].as_i64().unwrap();
+    let r = api.post(&format!("/entries/{entry}/fulltext"), json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(api.ua_of("/posts/one"), "Own/2.0");
+
+    // Bulk changes cannot set it.
+    let r = api.patch("/feeds/bulk", json!({"ids": [id], "user_agent": "Bulk/1.0"})).await;
+    assert!(r.status.is_client_error(), "{:?}", r.body);
+    assert_eq!(api.get(&feed).await.body["user_agent"], "Own/2.0");
+
+    // Values that could break out of the header, or that are not plain ASCII, are refused everywhere.
+    for bad in ["a\r\nX-Injected: 1", "tab\there", "caf\u{e9}/1.0", &"x".repeat(513)] {
+        assert_eq!(api.patch("/settings", json!({"user_agent": bad})).await.code(), "invalid_user_agent", "{bad:?}");
+        assert_eq!(api.patch(&feed, json!({"user_agent": bad})).await.code(), "invalid_user_agent", "{bad:?}");
+        let r = api.post(&format!("{feed}/test"), json!({"user_agent": bad})).await;
+        assert_eq!(r.code(), "invalid_user_agent", "{bad:?}");
+    }
+    assert_eq!(api.get(&feed).await.body["user_agent"], "Own/2.0");
+
+    // Empty (or null) on the feed follows the global setting again; null there brings the built-in one back.
+    assert!(api.patch(&feed, json!({"user_agent": " "})).await.body["user_agent"].is_null());
+    api.refetch(id).await;
+    assert_eq!(api.ua_of("/f"), "Global/1.0 (+https://me.test)");
+    // A new global name retries feeds that are failing.
+    api.sql("UPDATE feeds SET error_count = 2, next_fetch_at = unixepoch() + 9000").await;
+    assert!(api.patch("/settings", json!({"user_agent": null})).await.body["user_agent"].is_null());
+    assert_eq!(api.sql_count(due).await, 1);
+    api.refetch(id).await;
+    assert_eq!(api.ua_of("/f"), built_in);
+}
+
+#[tokio::test]
+async fn a_feed_can_be_tested_before_saving() {
+    let api = Api::new().await;
+    let id = api.subscribe("/f", &["a"]).await;
+    let test = format!("/feeds/{id}/test");
+    let before = api.get(&format!("/feeds/{id}")).await.body;
+
+    // As stored.
+    let r = api.post(&test, json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!((&r.body["ok"], &r.body["status"], &r.body["error"]), (&json!(true), &json!(200), &Value::Null));
+    assert!(r.body["user_agent"].as_str().unwrap().starts_with("NanoRSS/"), "{:?}", r.body);
+    assert!(r.body["elapsed_ms"].is_u64());
+
+    // Another name: sent, reported, not saved.
+    let r = api.post(&test, json!({"user_agent": "Try/1.0"})).await;
+    assert_eq!((&r.body["ok"], &r.body["user_agent"]), (&json!(true), &json!("Try/1.0")), "{:?}", r.body);
+    assert_eq!(api.ua_of("/f"), "Try/1.0");
+
+    // Refused by the site.
+    api.serve("/f", resp("403 Forbidden", "", b"go away"));
+    let r = api.post(&test, json!({})).await;
+    assert_eq!((&r.body["ok"], &r.body["status"], &r.body["error"]), (&json!(false), &json!(403), &Value::Null));
+
+    // Answered, but not with a feed.
+    api.serve("/f", html("<p>Checking your browser</p>"));
+    let r = api.post(&test, json!({})).await;
+    assert_eq!((&r.body["ok"], &r.body["status"]), (&json!(false), &json!(200)), "{:?}", r.body);
+    assert!(r.body["error"].is_string(), "{:?}", r.body);
+
+    // Another address.
+    api.serve("/moved", rss("Moved", &["x"]));
+    let r = api.post(&test, json!({"url": api.url("/moved")})).await;
+    assert_eq!(r.body["ok"], true, "{:?}", r.body);
+    assert_eq!(api.post(&test, json!({"url": "ftp://feeds.test/f"})).await.code(), "invalid_url");
+
+    // Another network: a proxy nothing listens on is an error, never a direct connection.
+    let proxy = json!({"name": "dead", "scheme": "socks5h", "host": "127.0.0.1", "port": 9});
+    let pid = api.post("/proxies", proxy).await.body["id"].as_i64().unwrap();
+    let hits = api.heads.lock().unwrap().len();
+    let r = api.post(&test, json!({"proxy_mode": "proxy", "proxy_id": pid})).await;
+    assert_eq!((&r.body["ok"], &r.body["status"]), (&json!(false), &Value::Null), "{:?}", r.body);
+    assert!(r.body["error"].is_string(), "{:?}", r.body);
+    assert_eq!(api.heads.lock().unwrap().len(), hits);
+    assert_eq!(api.post(&test, json!({"proxy_mode": "proxy", "proxy_id": 999})).await.code(), "invalid_proxy");
+    assert_eq!(api.post(&test, json!({"proxy_id": pid})).await.code(), "invalid_proxy");
+
+    assert_eq!(api.post("/feeds/999/test", json!({})).await.status, StatusCode::NOT_FOUND);
+    // None of this touched the subscription.
+    assert_eq!(api.get(&format!("/feeds/{id}")).await.body, before);
+}
+
 // ---- GitHub ----
 
 fn atom(entries: &[(&str, &str)]) -> Vec<u8> {

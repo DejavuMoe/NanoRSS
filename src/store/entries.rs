@@ -10,18 +10,22 @@ pub struct FulltextJob {
     pub url: Option<String>,
     pub proxy_mode: ProxyMode,
     pub proxy_id: Option<i64>,
+    /// The feed's own `User-Agent`, if it has one.
+    pub user_agent: Option<String>,
 }
 
 pub fn fulltext_job(conn: &Connection, entry_id: i64) -> anyhow::Result<Option<FulltextJob>> {
     Ok(conn
         .query_row(
-            "SELECT e.url, f.proxy_mode, f.proxy_id FROM entries e JOIN feeds f ON f.id = e.feed_id WHERE e.id = ?1",
+            "SELECT e.url, f.proxy_mode, f.proxy_id, f.user_agent
+             FROM entries e JOIN feeds f ON f.id = e.feed_id WHERE e.id = ?1",
             [entry_id],
             |r| {
                 Ok(FulltextJob {
                     url: r.get(0)?,
                     proxy_mode: ProxyMode::parse(&r.get::<_, String>(1)?),
                     proxy_id: r.get(2)?,
+                    user_agent: r.get(3)?,
                 })
             },
         )
