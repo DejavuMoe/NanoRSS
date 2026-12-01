@@ -2383,7 +2383,17 @@
   doc.addEventListener('pfui:params', function (ev) {
     var id = ev.detail.state || 'reader';
     if (!SCENARIOS[id]) id = 'reader';
-    if (id !== lastState) { lastState = id; reset(id); fresh = true; win.scrollTo(0, 0); ui.focus = nextFocus; ui.focusQuiet = !!nextFocus; }
+    if (id !== lastState) {
+      lastState = id; reset(id); fresh = true; win.scrollTo(0, 0); ui.focus = nextFocus; ui.focusQuiet = !!nextFocus;
+      // A state view that is not shown holds nothing. Its markup carries the same ids as the view that replaces
+      // it (#ef-folder, #entry-1041, ...), and a lookup by id would land on the hidden copy: a menu placed from a
+      // button that is not laid out opens in the corner of the window. Emptying it also closes whatever it had
+      // in the top layer (a modal dialog, a menu).
+      Array.prototype.forEach.call(doc.querySelectorAll('[data-state-view]'), function (view) {
+        if (view.getAttribute('data-state-view') !== id) view.textContent = '';
+      });
+      openDialog = null; opener = null;
+    }
     nextFocus = null;
     render();
   });
