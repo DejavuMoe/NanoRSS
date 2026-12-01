@@ -22,6 +22,9 @@
       next_fetch_at: NOW + 25 * M, last_fetched_at: NOW - 12 * M, last_success_at: NOW - 12 * M,
       error_count: 0, last_error: null, paused_reason: null, redirect_to: null,
       created_at: NOW - 200 * D, github: null,
+      fulltext: false, // fetch each new article's page and extract the text (off: keep what the feed sends)
+      icon: null,      // site icon fetched by the server through the feed's network setting; null: none found
+
       lang: 'zh-CN'   // RSS <language> / Atom xml:lang / JSON Feed language
     }, o, { source_title: o.source_title || o.title });
   }
@@ -45,6 +48,23 @@
     feed({ id: 11, lang: 'ar', title: 'مدونة التصميم', url: 'https://design-ar.example/feed', proxy_mode: 'proxy', proxy_id: 1 }),
     feed({ id: 12, lang: 'en', title: 'A Very Long Newsletter Title About Distributed Systems, Databases and Everything In Between', url: 'https://long-title.example/newsletter/feed.xml?format=rss&lang=en' })
   ];
+
+  // Synthetic site icons (data: URIs). In production they are served by NanoRSS itself, never by the source site.
+  function ico(bg, shape) {
+    return 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" rx="3" fill="' + bg + '"/>' + shape + '</svg>');
+  }
+  var ICONS = {
+    1: ico('#a8431f', '<circle cx="8" cy="8" r="3.5" fill="none" stroke="#fff" stroke-width="2"/>'),
+    2: ico('#1f4e79', '<path d="M4 11V5h2v6zm3 0V7h2v4zm3 0V3h2v8z" fill="#fff"/>'),
+    4: ico('#222', '<path d="M4 4h8v2H9v6H7V6H4z" fill="#fff"/>'),
+    6: ico('#0b6e4f', '<path d="M3 5h10v1.5H3zm0 3h10v1.5H3zm0 3h6v1.5H3z" fill="#fff"/>'),
+    8: ico('#30363d', '<path d="M8 3l5 9H3z" fill="#fff"/>'),
+    9: ico('#30363d', '<path d="M8 3l5 9H3z" fill="#fff"/>'),
+    10: ico('#30363d', '<path d="M8 3l5 9H3z" fill="#fff"/>'),
+    11: ico('#6b3fa0', '<circle cx="8" cy="8" r="4" fill="#fff"/>')
+  };
+  feeds.forEach(function (f) { f.icon = ICONS[f.id] || null; });
+  feeds[3].fulltext = true; // Type & Grid
 
   var unread = { 1: 12, 2: 4, 3: 0, 4: 7, 5: 0, 6: 86, 7: 0, 8: 2, 9: 23, 10: 0, 11: 3, 12: 1284 };
 
@@ -121,6 +141,28 @@
     }
   };
 
+  // Full text extracted from the article page on request (entry 1040's feed only sends a summary).
+  var fulltext = {
+    1040: '<p>新线路全长 31.4 公里，设 22 座车站，首班车 6:00 发出，末班车 23:10 从两端同时发车。</p>' +
+      '<p>沿线三个换乘站的客流组织方案同步调整：早高峰期间，换乘通道改为单向通行，站厅增设了临时导向标识。运营方表示，开通首月的发车间隔为 6 分钟，之后会根据客流缩短到 4 分钟。</p>' +
+      '<h2>票价与接驳</h2>' +
+      '<p>票价沿用现行的里程计价，全程最高 8 元。沿线新增 11 条接驳公交线路，其中 4 条为高峰专线。</p>' +
+      '<ul><li>首班车：6:00</li><li>末班车：23:10</li><li>高峰发车间隔：6 分钟</li></ul>' +
+      '<p>开通当天，部分车站的出入口仍在施工，预计下月中旬全部启用。</p>'
+  };
+
+  // Older pages of the article list, appended as the reader reaches the end of the list.
+  var OLDER = [
+    [6, '晨间简报：全市中小学本周五起放寒假'], [1, 'Cargo 的依赖冷却期：一个月后的回顾'], [2, 'Notes on io_uring registered buffers'],
+    [6, '午间简报：两条公交线路调整走向'], [4, '字重不是越多越好：一套界面字体只需要三档'], [12, 'Issue #211: Backpressure is a feature'],
+    [6, '晚间简报：周末有一次弱降雪过程'], [1, '本周 crate 推荐：只做一件事的命令行参数解析器'],
+    [2, 'Measuring fsync latency without lying to yourself'], [6, '晨间简报：图书馆新馆下月试运行'], [4, '行高与字号：从 1.5 这个数字说起'],
+    [12, 'Issue #210: The log is the database, again'], [6, '午间简报：老城区三条街巷恢复双向通行'], [1, '编译器内部：单态化之后发生了什么'],
+    [9, 'Bump zstd to 0.14 and drop the vendored copy'], [6, '晚间简报：本周空气质量以良为主']
+  ];
+  var older = [[], []];
+  OLDER.forEach(function (o, i) { older[i < 8 ? 0 : 1].push(entry(990 - i, o[0], o[1], (4 + i) * D + (i % 5) * H)); });
+
   var proxies = [
     { id: 1, name: 'warpsocks', scheme: 'socks5h', host: 'warpsocks', port: 1080, username: 'nanorss', has_password: true, feeds_using: 6, is_default: true, updated_at: NOW - 9 * D },
     { id: 2, name: '备用 HTTP', scheme: 'http', host: 'proxy.example', port: 3128, username: null, has_password: false, feeds_using: 0, is_default: false, updated_at: NOW - 40 * D }
@@ -133,15 +175,15 @@
 
   // One public page per instance; feeds and folders are picked by the owner.
   var publicPage = { slug: 'k7q2m4x5t3b6w6r5n2cdvzpyha', title: '公开阅读', description: '从我的订阅里挑出来的文章。', enabled: true, show_content: 'summary',
-    hide_source_urls: true, noindex: true, publish_opml: false, max_items: 50, feed_ids: [1, 2, 4], folder_ids: [4], updated_at: NOW - 2 * D };
+    hide_source_urls: true, noindex: true, publish_opml: false, publish_feeds: true, max_items: 50, feed_ids: [1, 2, 4], folder_ids: [4], updated_at: NOW - 2 * D };
 
   var githubToken = { configured: true, last4: 'a1F9', login: 'example-user', state: 'valid', validated_at: NOW - D,
     rate: { limit: 5000, remaining: 4987, reset_at: NOW + 42 * M }, cooldown_until: null };
 
   var settings = { default_interval: 1800, default_proxy_id: 1, retain_read_days: 30, retain_unread_days: 180, tombstone_days: 90,
-    keyboard_shortcuts: true, mark_read_on_open: true, page_size: 50 };
+    keyboard_shortcuts: true, mark_read_on_open: true, page_size: 50, fetch_favicons: true };
 
-  var status = { version: '0.1.0-dev', started_at: NOW - 3 * D - 4 * H, db_size_bytes: 50645811, https: true, fetching: 2, warnings: ['kek_in_data_dir'] };
+  var status = { version: '0.1.3', started_at: NOW - 3 * D - 4 * H, db_size_bytes: 50645811, https: true, fetching: 2, warnings: ['kek_in_data_dir'] };
 
   var candidates = [
     { url: 'https://slow-web.example/feed.xml', title: 'Slow Web · 全部文章' },
@@ -150,7 +192,7 @@
   ];
 
   win.FIXTURES = {
-    now: NOW, folders: folders, feeds: feeds, unread: unread, entries: entries, detail: detail,
+    now: NOW, folders: folders, feeds: feeds, unread: unread, entries: entries, detail: detail, fulltext: fulltext, older: older,
     proxies: proxies, proxyTests: proxyTests, publicPage: publicPage, githubToken: githubToken,
     settings: settings, status: status, candidates: candidates, username: 'reader', starred: 37
   };

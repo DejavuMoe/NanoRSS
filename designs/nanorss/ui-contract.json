@@ -41,6 +41,10 @@
           "reader-help",
           "reader-focus",
           "reader-command",
+          "reader-fulltext",
+          "reader-fulltext-error",
+          "reader-more",
+          "reader-more-error",
           "add",
           "add-found",
           "add-github",
@@ -49,12 +53,21 @@
           "settings-feeds",
           "settings-feeds-errors",
           "settings-feed-edit",
+          "settings-feed-unsub",
+          "settings-feed-unsub-failed",
+          "settings-feeds-bulk",
+          "settings-feeds-bulk-unsub",
+          "settings-feeds-folder",
           "settings-folders",
+          "settings-folder-delete",
           "settings-github",
           "settings-public",
           "settings-public-off",
           "settings-proxies",
           "settings-opml",
+          "settings-opml-drag",
+          "settings-opml-done",
+          "settings-opml-invalid",
           "settings-general",
           "settings-general-menu",
           "settings-account",
@@ -114,7 +127,7 @@
           "pnpm build + bundle budget (CI)"
         ]
       },
-      "status": "implemented"
+      "status": "approved"
     },
     {
       "id": "public-page",
@@ -131,7 +144,8 @@
         "states": [
           "public",
           "public-en",
-          "public-empty"
+          "public-empty",
+          "public-nolinks"
         ],
         "stableIds": [
           "public-page"
@@ -153,7 +167,7 @@
           "src/web/public.rs (html_varies_by_language)"
         ]
       },
-      "status": "implemented"
+      "status": "approved"
     }
   ]
 }
