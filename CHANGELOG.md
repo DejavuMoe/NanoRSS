@@ -6,6 +6,54 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 ## [Unreleased]
 
+### English
+
+**Added**
+- Subscriptions can be managed in bulk: tick rows (or a whole folder), then move them to a folder, change their network, pause, resume, refresh or unsubscribe. Unsubscribing from several at once lists them first, and asks for the number to be typed from ten up.
+- The subscriptions page folds folders, filters by folder, and the Folders page links to each folder's subscriptions.
+- A subscription's address can be edited. The new address is fetched right away and the articles already stored stay.
+- The public page has a "Publish feeds" switch. Off, the RSS, Atom and JSON Feed addresses return 404 and the page no longer lists them.
+- "Uncategorized" on the public page settings has a select-all checkbox.
+- OPML files can be dropped onto the import area.
+- Settings → General links the version to its GitHub release and credits the project.
+
+**Changed**
+- Every confirmation now happens in place: Cancel and Confirm appear where the button was, nothing else in the row moves, and a double click cannot confirm. The confirmation popover is gone.
+- Results are shown where the action was taken (in the row, under the page title, next to the setting) instead of in a toast. Toasts remain for results that have no place on screen.
+- The article list loads the next page by itself once its end has stayed in view for a moment, without moving the rows on screen.
+- Subscription rows are shorter: name, site and health, then only the settings that differ from the defaults.
+- A feed's or folder's article list puts the name on a row of its own, so long names no longer squeeze the buttons. In a feed there is one refresh button (fetch now, then reload).
+- The dark theme is a softer graphite instead of near black, with dimmer reading text.
+- Next and previous article at the end of an article, and on phones, read left to right.
+- Controls that share a row share a height.
+
+**Fixed**
+- The groups on the public page settings were stuck together without spacing.
+
+### 中文
+
+**新增**
+- 订阅可以批量管理：勾选若干行（或整个文件夹）后，可以移动到文件夹、修改网络、暂停、恢复、刷新或退订。一次退订多个时会先列出名单，10 个及以上还需要输入数量。
+- 订阅页的文件夹分组可以折叠，可以按文件夹筛选；「文件夹」页每行可以直接跳到该文件夹的订阅。
+- 可以修改订阅地址。保存后立即从新地址抓取，已有文章保留。
+- 公开页面新增「提供订阅源」开关。关闭后 RSS、Atom、JSON Feed 地址返回 404，页面上也不再列出它们。
+- 公开页面设置里的「未分类」有了全选框。
+- OPML 文件可以直接拖到导入区域。
+- 「设置 → 通用」的版本号链接到对应的 GitHub Release，并增加了项目署名。
+
+**变更**
+- 所有确认都改为原地确认：「取消」和「确认」出现在原按钮的位置，同一行其他内容不动，双击不会误确认。确认浮层已移除。
+- 操作结果显示在操作发生的位置（行内、页面标题下、设置项旁），不再用提示条。提示条只用于结果不在当前画面里的情况。
+- 文章列表滑到底并停留片刻后自动加载下一页，屏幕上已有的行不会移动。
+- 订阅行更简洁：名称、站点和状态，之后只列出与默认不同的设置。
+- 订阅或文件夹的文章列表把名称单独放一行，长名称不再挤压按钮；订阅里只保留一个刷新按钮（立即抓取并刷新列表）。
+- 暗色主题由接近纯黑改为更柔和的石墨灰，正文文字更暗一级。
+- 文章末尾和手机端的上一篇、下一篇改为左右方向。
+- 同一行里的控件高度一致。
+
+**修复**
+- 公开页面设置里的各个分组贴在一起，没有间距。
+
 ## [0.1.3] - 2026-12-01
 
 ### English

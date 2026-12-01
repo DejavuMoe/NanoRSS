@@ -75,7 +75,9 @@
 
 {#snippet pager(dir: 'prev' | 'next', n: EntrySummary | undefined)}
   <button type="button" class="pager__link pager__link--{dir}" disabled={!n} onclick={() => onstep(dir === 'next' ? 1 : -1)}
-    ><span class="pager__label"><Icon id={dir === 'next' ? 'arrow-down' : 'arrow-up'} />{dir === 'next' ? tr('下一篇') : tr('上一篇')}</span><span
+    ><span class="pager__label"
+      >{#if dir === 'next'}{tr('下一篇')}<Icon id="arrow-right" />{:else}<Icon id="arrow-left" />{tr('上一篇')}{/if}</span
+    ><span
       class="pager__title"
       dir="auto">{n ? n.title || tr('（无标题）') : tr('没有了')}</span
     ></button
@@ -165,7 +167,7 @@
       <nav class="pager" aria-label={tr('文章导航')}>{@render pager('prev', prev)}{@render pager('next', next)}</nav>
     </div>
     <nav class="mobile-actions" aria-label={tr('文章操作')}>
-      <button type="button" class="mact" disabled={!prev} onclick={() => onstep(-1)}><Icon id="chevron-up" /><span>{tr('上一篇')}</span></button>
+      <button type="button" class="mact" disabled={!prev} onclick={() => onstep(-1)}><Icon id="arrow-left" /><span>{tr('上一篇')}</span></button>
       <button type="button" class="mact" onclick={onread}><Icon id={entry.read ? 'unread' : 'check'} /><span>{readLabel}</span></button>
       <button type="button" class="mact" class:is-on={entry.starred} aria-pressed={entry.starred} onclick={onstar}
         ><Icon id="star" /><span>{tr('星标')}</span></button
@@ -173,7 +175,7 @@
       {#if url}
         <a class="mact" href={url} target="_blank" rel="noopener noreferrer"><Icon id="external" /><span>{tr('原文')}</span></a>
       {:else}<span></span>{/if}
-      <button type="button" class="mact" disabled={!next} onclick={() => onstep(1)}><Icon id="chevron-down" /><span>{tr('下一篇')}</span></button>
+      <button type="button" class="mact" disabled={!next} onclick={() => onstep(1)}><Icon id="arrow-right" /><span>{tr('下一篇')}</span></button>
     </nav>
   {/if}
 </article>

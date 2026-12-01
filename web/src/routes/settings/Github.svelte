@@ -7,8 +7,9 @@
   import { tr } from '../../lib/i18n.svelte';
   import { data } from '../../lib/stores/data.svelte';
   import { shell } from '../../lib/stores/shell.svelte';
-  import { confirmer, toast } from '../../lib/ui.svelte';
+  import { announce, toast } from '../../lib/ui.svelte';
   import { Validator } from '../../lib/validate.svelte';
+  import Confirm from '../../ui/Confirm.svelte';
   import Field from '../../ui/Field.svelte';
   import Group from '../../ui/Group.svelte';
   import Icon from '../../ui/Icon.svelte';
@@ -51,30 +52,22 @@
       token = await api<GithubToken>('PUT', '/github/token', { token: value.trim() });
       value = '';
       v.reset();
-      toast(tr('Token 有效，已保存'));
+      announce(tr('Token 有效，已保存'));
     } catch (e) {
       v.fail('gh-token', errorText(e));
     } finally {
       busy = false;
     }
   }
-  function remove(el: HTMLElement): void {
-    confirmer.ask(el, {
-      key: 'token',
-      title: tr('删除 GitHub Token？'),
-      body: tr('之后只能通过 Atom 获取每个仓库最近约 10 条。'),
-      confirm: tr('删除'),
-      run: async () => {
-        try {
-          await api('DELETE', '/github/token');
-          token = await api<GithubToken>('GET', '/github/token');
-          document.getElementById('gh-token')?.focus();
-          toast(tr('已删除 Token'));
-        } catch (e) {
-          toast(errorText(e));
-        }
-      },
-    });
+  async function remove(): Promise<void> {
+    try {
+      await api('DELETE', '/github/token');
+      token = await api<GithubToken>('GET', '/github/token');
+      document.getElementById('gh-token')?.focus();
+      announce(tr('已删除 Token'));
+    } catch (e) {
+      toast(errorText(e));
+    }
   }
 </script>
 
@@ -124,13 +117,7 @@
         />
         <button class="btn btn--primary" class:is-busy={busy} aria-busy={busy || undefined}>{tr('校验并保存')}</button>
         {#if token?.configured}
-          <button
-            type="button"
-            class="btn btn--danger"
-            aria-haspopup="dialog"
-            aria-expanded={confirmer.open('token')}
-            onclick={(ev) => remove(ev.currentTarget)}>{tr('删除')}</button
-          >
+          <Confirm key="token" confirm={tr('确认删除')} note={tr('之后每个仓库只能取到最近约 10 条')} big run={remove}>{tr('删除')}</Confirm>
         {/if}
       </div>
     </Field>
