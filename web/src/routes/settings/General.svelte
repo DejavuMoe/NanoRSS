@@ -23,7 +23,12 @@
   import ValueRow from '../../ui/ValueRow.svelte';
 
   // the form keeps the interval in minutes and the proxy as a dropdown value
-  const pick = (s: Settings) => ({ ...s, default_interval: s.default_interval / 60, proxy: s.default_proxy_id ? String(s.default_proxy_id) : '' });
+  const pick = (s: Settings) => ({
+    ...s,
+    default_interval: s.default_interval / 60,
+    proxy: s.default_proxy_id ? String(s.default_proxy_id) : '',
+    user_agent: s.user_agent ?? '',
+  });
   const v = new Validator();
   let root = $state<HTMLElement>();
   let saveText = $state<HTMLElement>();
@@ -53,15 +58,17 @@
   async function save(): Promise<void> {
     if (busy || !v.check(root)) return;
     busy = true;
-    const { proxy, ...rest } = s;
+    // `default_user_agent` is the server's to say
+    const { proxy, user_agent, default_user_agent: _, ...rest } = s;
     try {
-      const rerouted = proxy !== base.proxy;
+      const rerouted = proxy !== base.proxy || user_agent.trim() !== base.user_agent;
       data.settings = await api<Settings>('PATCH', '/settings', {
         ...rest,
         default_interval: Number(s.default_interval) * 60,
         default_proxy_id: proxy ? Number(proxy) : null,
+        user_agent: user_agent.trim() || null,
       });
-      // a new default network makes the server retry the feeds that were failing
+      // a new default network or User-Agent makes the server retry the feeds that were failing
       if (rerouted) data.watchFetches();
       base = pick(data.settings);
       s = pick(data.settings);
@@ -131,6 +138,21 @@
     </Srow>
     <Srow id="g-proxy" label={tr('默认代理')} hint={tr('订阅没有单独设置网络时使用')}>
       <Dropdown id="g-proxy" options={proxyOpts} bind:value={s.proxy} />
+    </Srow>
+    <!-- a long value: the control takes a line of its own under the label -->
+    <Srow id="g-ua" label="User-Agent" hint={tr('抓取时向站点表明身份。留空使用默认值，订阅可以单独设置')} error={v.errors['g-ua']} cls="srow--wide">
+      <input
+        class="input input--mono"
+        id="g-ua"
+        maxlength="512"
+        pattern="[ -~]*"
+        data-pattern-msg={tr('只能使用英文字母、数字和常见符号')}
+        placeholder={s.default_user_agent}
+        autocorrect="off"
+        autocapitalize="none"
+        spellcheck="false"
+        bind:value={s.user_agent}
+      />
     </Srow>
     <SwitchRow
       label={tr('获取网站图标')}

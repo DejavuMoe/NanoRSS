@@ -9,32 +9,42 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 ### English
 
 **Added**
-- The `User-Agent` NanoRSS fetches with can be set, globally and per subscription, for sites that refuse the default. A subscription follows the global setting unless it names its own, which is then also used for its site icon and full text. Values are limited to 512 printable ASCII characters.
-- `POST /feeds/{id}/test` fetches a subscription once with a network and `User-Agent` of your choice, without saving anything, and reports the HTTP status and whether the answer is a feed.
+- The `User-Agent` NanoRSS fetches with can be set, for sites that refuse the default: globally under Settings → General → Fetching, and per subscription in its editor. A subscription follows the global setting unless it names its own, which is then also used for its site icon and full text. Values are limited to 512 printable ASCII characters. It cannot be set in bulk.
+- "Test fetch" in a subscription's editor fetches once with the address, network and `User-Agent` as the form has them, without saving anything, and says whether the site answered with a feed (`POST /feeds/{id}/test`).
+- Errors with a known cause come with one sentence on what to try, in the subscription's editor: HTTP 403 (a firewall, so another network or `User-Agent`), and the SOCKS reply "address type not supported" (the proxy could not resolve the host name).
 
 **Changed**
 - The default `User-Agent` is now `NanoRSS/<version> (+https://github.com/DejavuMoe/NanoRSS)`, so site owners can see where the requests come from. It was `NanoRSS/<version>`.
+- The bulk toolbar on the subscriptions page is one row: the count, then quiet actions in three groups (organise, fetching, remove), with clearer labels. Pause and Resume are dimmed when no picked subscription could use them. Picked rows are tinted more lightly.
+- Rows of the article list all have the same height, whatever the length of the title and summary.
+- On desktop a subscription's row keeps its status on one line: a long error is cut with an ellipsis and shown in full in the editor.
 
 **Fixed**
 - A subscription's status no longer stays stale after an action the server carries out on its own time. "Refresh all", a bulk refresh, resuming or re-routing subscriptions, a changed address and an OPML import now update each row as its fetch finishes, without reloading the page.
 - Resuming a paused subscription no longer answers "this feed is being fetched" and leaves the old status: the interface waits for the fetch the server starts and shows its result.
 - Subscriptions that are failing are tried again at once when the default network changes or a proxy is edited, instead of sitting out their back-off of up to six hours.
 - Opening a subscription's editor by its link (`/settings/feeds?edit=<id>`, which is also where "Edit" in a feed's article list leads) showed a blank page.
+- The Folders page showed an empty bordered box once the last folder was deleted. It now says there are no folders yet.
 
 ### 中文
 
 **新增**
-- 抓取时使用的 `User-Agent` 可以自定义，分全局和单个订阅两级，用于应对拒绝默认 UA 的站点。订阅默认跟随全局设置；单独设置后，该订阅的网站图标和全文抓取也使用它。取值限制为最多 512 个可打印 ASCII 字符。
-- 新增 `POST /feeds/{id}/test`：用指定的网络和 `User-Agent` 把订阅抓取一次，不保存任何设置，返回 HTTP 状态以及内容是否为有效的 Feed。
+- 抓取时使用的 `User-Agent` 可以自定义，用于应对拒绝默认 UA 的站点：全局的在「设置 → 通用 → 抓取」，单个订阅的在它的编辑面板。订阅默认跟随全局设置；单独设置后，该订阅的网站图标和全文抓取也使用它。取值限制为最多 512 个可打印 ASCII 字符。不支持批量设置。
+- 订阅编辑面板新增「测试抓取」：按表单里当前填写的地址、网络和 `User-Agent` 抓取一次，不保存任何设置，并说明站点是否返回了有效的 Feed（`POST /feeds/{id}/test`）。
+- 原因明确的错误会在订阅的编辑面板里附一句处理建议：HTTP 403（站点防火墙拦截，可换网络或 `User-Agent`），以及 SOCKS 返回的「address type not supported」（代理没能解析域名）。
 
 **变更**
 - 默认 `User-Agent` 改为 `NanoRSS/<版本> (+https://github.com/DejavuMoe/NanoRSS)`，站长可以据此查到请求来源。此前是 `NanoRSS/<版本>`。
+- 订阅页的批量操作栏改为一行：先是已选数量，然后是分成三组（整理、抓取、移除）的弱化按钮，文案更明确。选中的订阅都用不上「暂停抓取」或「恢复抓取」时，对应按钮变灰。选中行的底色更浅。
+- 文章列表每一行高度相同，不再随标题和摘要的长短变化。
+- 桌面端订阅行的状态固定为一行：较长的错误信息以省略号截断，完整内容在编辑面板里显示。
 
 **修复**
 - 由服务器在后台执行的操作完成后，订阅状态不再停留在旧值。「全部刷新」、批量刷新、恢复抓取、修改网络、修改订阅地址和导入 OPML 之后，每个订阅抓取完成时所在的行会自动更新，不需要刷新页面。
 - 恢复已暂停的订阅时，不再提示「这个订阅正在抓取」并停留在旧状态：界面会等服务器发起的那次抓取结束，然后显示结果。
 - 修改默认网络或编辑代理后，出错中的订阅会立即重试，不再等最长 6 小时的退避时间。
 - 通过链接直接打开某个订阅的编辑面板（`/settings/feeds?edit=<id>`，订阅文章列表里的「编辑」也是跳到这里）时页面空白。
+- 删除最后一个文件夹后，「文件夹」页会留下一个空的边框。现在显示「还没有文件夹」。
 
 ## [0.1.4] - 2026-12-01
 

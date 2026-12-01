@@ -5,7 +5,7 @@
   // leaves a receipt where the row was.
   import { tick } from 'svelte';
   import { api, ApiError } from '../../lib/api/client';
-  import type { Feed } from '../../lib/api/types';
+  import type { Feed, FeedTest } from '../../lib/api/types';
   import { errorText } from '../../lib/errors';
   import { duration, hostname, relative } from '../../lib/format';
   import { tr, trc } from '../../lib/i18n.svelte';
@@ -15,7 +15,7 @@
   import { shell } from '../../lib/stores/shell.svelte';
   import { announce, arm, armed, flash, flashes, toast } from '../../lib/ui.svelte';
   import { Validator } from '../../lib/validate.svelte';
-  import { feedStatus, proxyLabel, refreshFeed } from '../../reader/status';
+  import { errorHint, feedStatus, proxyLabel, refreshFeed } from '../../reader/status';
   import Dropdown from '../../ui/Dropdown.svelte';
   import Field from '../../ui/Field.svelte';
   import Icon from '../../ui/Icon.svelte';
@@ -61,17 +61,23 @@
       .filter((g) => g.feeds.length || g.receipts.length),
   );
   const picked = $derived(data.feeds.filter((f) => sel[f.id]));
+  // pausing needs a feed that runs, resuming one that is paused
+  const canPause = $derived(picked.some((f) => f.enabled));
+  const canResume = $derived(picked.some((f) => !f.enabled));
 
   /* ---------- the editor ---------- */
 
   const v = new Validator();
   let form = $state<HTMLFormElement>();
-  let ed = $state({ url: '', title: '', folder: '', net: 'inherit', interval: 0 as number | null, enabled: true, fulltext: false });
+  let ed = $state({ url: '', title: '', folder: '', net: 'inherit', interval: 0 as number | null, enabled: true, fulltext: false, ua: '' });
   let saving = $state(false);
+  // the result of trying the form once without saving (see `testFetch`)
+  let tested = $state<FeedTest | 'running' | null>(null);
   function edit(f: Feed | null): void {
     arm.clear();
     v.reset();
     unsubFailed = null;
+    tested = null;
     editing = f && editing !== f.id ? f.id : null;
     if (f && editing)
       ed = {
@@ -82,7 +88,29 @@
         interval: f.interval_override ? f.interval_override / 60 : 0,
         enabled: f.enabled,
         fulltext: f.fulltext,
+        ua: f.user_agent ?? '',
       };
+  }
+  /** Fetch once with the address, network and User-Agent as the form has them now; nothing is saved. */
+  async function testFetch(f: Feed): Promise<void> {
+    if (tested === 'running' || !v.check(form)) return;
+    tested = 'running';
+    try {
+      const body = { ...(f.github ? {} : { url: ed.url.trim() }), ...network(ed.net), user_agent: ed.ua.trim() || null };
+      const result = await api<FeedTest>('POST', `/feeds/${f.id}/test`, body);
+      if (editing === f.id) tested = result;
+    } catch (e) {
+      tested = null;
+      toast(errorText(e));
+    }
+  }
+  function testText(t: FeedTest): string {
+    if (t.ok) return tr('可以正常抓取（HTTP {status}，{ms} ms）', { status: String(t.status), ms: t.elapsed_ms });
+    const said =
+      t.error && t.status
+        ? tr('有响应（HTTP {status}），但内容不是有效的订阅源', { status: String(t.status) })
+        : (t.error ?? tr('站点返回 HTTP {status}（{ms} ms）', { status: String(t.status), ms: t.elapsed_ms }));
+    return errorHint(t.error ?? `HTTP ${t.status}`) ? `${said} ${tr('换一种网络或 User-Agent 再试。')}` : said;
   }
   // ?edit=<id> (from the reader's feed header) opens that feed's editor
   const initial = data.feedById.get(Number(router.query.get('edit')));
@@ -108,12 +136,15 @@
           enabled: ed.enabled,
           interval: min ? min * 60 : null,
           fulltext: ed.fulltext,
+          user_agent: ed.ua.trim() || null,
           ...(moved ? { url } : {}),
         }),
       );
       editing = null;
-      // a new address, a new route or a resumed feed is fetched right away: follow it to its result
-      if (moved || (ed.enabled && !f.enabled) || ed.net !== networkValue(f.proxy_mode, f.proxy_id)) data.watchFetches();
+      tested = null;
+      // a new address, route or User-Agent, or a resumed feed, is fetched right away: follow it to its result
+      if (moved || (ed.enabled && !f.enabled) || ed.net !== networkValue(f.proxy_mode, f.proxy_id) || ed.ua.trim() !== (f.user_agent ?? ''))
+        data.watchFetches();
       flash(`f${f.id}`, moved ? tr('已保存，正在从新地址抓取') : tr('已保存'));
       void focusEdit(f.id);
     } catch (e) {
@@ -364,7 +395,7 @@
         <button type="button" class="table__fold" aria-expanded={open} onclick={() => (folded[g.key] = open)}
           ><Icon id="chevron-right" /><span class="table__foldname">{g.name}</span><span class="count">{g.feeds.length}</span></button
         >
-        {#if n}<span class="table__picked">{tr('已选 {n} 个', { n })}</span>{/if}
+        {#if n && n < g.feeds.length}<span class="table__picked">{tr('已选 {n} 个', { n })}</span>{/if}
       </li>
       {@render receiptRows(g.key)}
       {#if open}
@@ -389,7 +420,9 @@
               <div class="table__sub">
                 <span class="table__host">{hostname(f.url)}</span>
                 {#if flashes[`f${f.id}`]}
-                  <span class="status status--ok"><span class="status__dot" aria-hidden="true"></span>{flashes[`f${f.id}`]}</span>
+                  <span class="status status--ok"
+                    ><span class="status__dot" aria-hidden="true"></span><span class="status__text">{flashes[`f${f.id}`]}</span></span
+                  >
                 {:else}<Status feed={f} />{/if}
                 {#if f.interval_override}<span>{tr('每 {duration}', { duration: duration(f.interval_override) })}</span>{/if}
                 {#if f.proxy_mode !== 'inherit'}<span>{proxyLabel(f)}</span>{/if}
@@ -413,8 +446,10 @@
                   <Notice
                     kind={f.enabled ? 'danger' : 'warn'}
                     title={feedStatus(f).text}
-                    body={tr('上次成功 {success}，上次尝试 {attempt}', { success: relative(f.last_success_at), attempt: relative(f.last_fetched_at) })}
-                  />
+                    body={(f.enabled && errorHint(f.last_error)) || null}
+                    ><span>{tr('上次成功 {success}，上次尝试 {attempt}', { success: relative(f.last_success_at), attempt: relative(f.last_fetched_at) })}</span
+                    ></Notice
+                  >
                 {:else}
                   <p class="table__editmeta">
                     {tr('上次成功 {success}', { success: relative(f.last_success_at) })}<span aria-hidden="true">·</span>{tr('下次 {time}', {
@@ -454,6 +489,23 @@
                   <Field id="ef-interval" label={tr('抓取间隔')} hint={tr('0 表示按更新频率自适应')} error={v.errors['ef-interval']}>
                     <NumInput id="ef-interval" unit={tr('分钟')} min="0" max="1440" bind:value={ed.interval} />
                   </Field>
+                  <div class="formgrid__wide">
+                    <Field id="ef-ua" label="User-Agent" hint={tr('留空则跟随全局设置')} error={v.errors['ef-ua']}>
+                      <input
+                        class="input input--mono"
+                        id="ef-ua"
+                        name="user_agent"
+                        maxlength="512"
+                        pattern="[ -~]*"
+                        data-pattern-msg={tr('只能使用英文字母、数字和常见符号')}
+                        placeholder={data.settings?.user_agent ?? data.settings?.default_user_agent}
+                        autocorrect="off"
+                        autocapitalize="none"
+                        spellcheck="false"
+                        bind:value={ed.ua}
+                      />
+                    </Field>
+                  </div>
                 </div>
                 <label class="check"
                   ><input type="checkbox" role="switch" class="switch" name="enabled" bind:checked={ed.enabled} /><span class="check__text"
@@ -469,6 +521,26 @@
                     ></label
                   >
                 {/if}
+                <!-- try the form once before saving; the result has two lines of room from the start, so nothing below moves -->
+                <div class="formtest">
+                  <button
+                    type="button"
+                    class="btn"
+                    class:is-busy={tested === 'running'}
+                    aria-busy={tested === 'running' || undefined}
+                    aria-disabled={tested === 'running' || undefined}
+                    onclick={() => testFetch(f)}><Icon id="activity" /><span class="btn__label">{tr('测试抓取')}</span></button
+                  >
+                  <p class="formtest__result status" class:status--ok={tested !== 'running' && tested?.ok} class:status--danger={tested !== 'running' && tested?.ok === false} role="status">
+                    {#if tested === 'running'}
+                      <span class="spinner" aria-hidden="true"></span><span class="formtest__text">{tr('测试中…')}</span>
+                    {:else if tested}
+                      <span class="status__dot" aria-hidden="true"></span><span class="formtest__text">{testText(tested)}</span>
+                    {:else}
+                      <span class="formtest__text">{tr('用上面填写的地址、网络和 User-Agent 抓取一次，不会保存。')}</span>
+                    {/if}
+                  </p>
+                </div>
                 {#if arm.is(key)}
                   <!-- armed, the whole action row becomes the one question; Save and Cancel come back when it is answered -->
                   <div
@@ -511,37 +583,46 @@
 {/if}
 
 {#if picked.length}
-  <!-- two fixed rows (what is selected, then what to do with it): one shape in every language and width -->
-  <div class="bulkbar" role="region" aria-label={tr('批量操作')}>
-    <span class="bulkbar__text">{flashes.bulk ?? tr('已选 {n} 个订阅', { n: picked.length })}</span>
-    <IconButton
-      icon="x"
-      label={tr('取消选择')}
-      onclick={() => {
-        sel = {};
-        search?.focus();
-      }}
-    />
-    <div class="bulkbar__acts">
-      <span class="sr" id="bulk-move-label">{tr('移动到文件夹')}</span>
-      <Dropdown id="bulk-move" cls="dd--menu" menuLabel={tr('移动到')} options={folderOptions()} onchange={moveTo} />
-      <span class="sr" id="bulk-net-label">{tr('网络')}</span>
-      <Dropdown id="bulk-net" cls="dd--menu" menuLabel={tr('网络')} options={networkOptions()} onchange={setNetwork} />
-      <button type="button" class="btn" onclick={() => setEnabled(false)}><Icon id="pause" /><span class="btn__label">{tr('暂停')}</span></button>
-      <button type="button" class="btn" onclick={() => setEnabled(true)}><Icon id="play" /><span class="btn__label">{tr('恢复')}</span></button>
-      <button type="button" class="btn" class:is-busy={refreshing} aria-busy={refreshing || undefined} onclick={bulkRefresh}
-        ><Icon id="refresh" /><span class="btn__label">{tr('刷新')}</span></button
-      >
-      <button
-        type="button"
-        class="btn btn--danger"
-        aria-haspopup="dialog"
+  <!-- one toolbar: what is picked, then three groups (organise, fetching, remove); two rows only when narrow -->
+  <div class="bulkdock">
+    <div class="bulkbar" role="region" aria-label={tr('批量操作')}>
+      <span class="bulkbar__text">{flashes.bulk ?? tr('已选 {n} 个订阅', { n: picked.length })}</span>
+      <div class="bulkbar__acts">
+        <span class="sr" id="bulk-move-label">{tr('移到文件夹')}</span>
+        <Dropdown id="bulk-move" cls="dd--menu" menuLabel={tr('移到文件夹')} options={folderOptions()} onchange={moveTo} />
+        <span class="sr" id="bulk-net-label">{tr('网络')}</span>
+        <Dropdown id="bulk-net" cls="dd--menu" menuLabel={tr('网络')} options={networkOptions()} onchange={setNetwork} />
+        <span class="bulkbar__sep" aria-hidden="true"></span>
+        <button type="button" class="btn btn--sm btn--quiet" aria-disabled={!canPause || undefined} onclick={() => canPause && setEnabled(false)}
+          >{tr('暂停抓取')}</button
+        >
+        <button type="button" class="btn btn--sm btn--quiet" aria-disabled={!canResume || undefined} onclick={() => canResume && setEnabled(true)}
+          >{tr('恢复抓取')}</button
+        >
+        <button type="button" class="btn btn--sm btn--quiet" class:is-busy={refreshing} aria-busy={refreshing || undefined} onclick={bulkRefresh}
+          >{tr('立即刷新')}</button
+        >
+        <span class="bulkbar__sep" aria-hidden="true"></span>
+        <button
+          type="button"
+          class="btn btn--sm btn--quiet btn--danger"
+          aria-haspopup="dialog"
+          onclick={() => {
+            typed = '';
+            bv.reset();
+            bulkOpen = true;
+          }}>{tr('退订')}</button
+        >
+      </div>
+      <IconButton
+        icon="x"
+        label={tr('取消选择')}
+        cls="bulkbar__close"
         onclick={() => {
-          typed = '';
-          bv.reset();
-          bulkOpen = true;
-        }}>{tr('退订')}</button
-      >
+          sel = {};
+          search?.focus();
+        }}
+      />
     </div>
   </div>
 {/if}
