@@ -265,6 +265,45 @@ pub struct PublicFeed {
 /// resolved by identity); bounded for safety.
 const MAX_TIES: i64 = 5000;
 
+/// Entries of the collection's visible members with `sort_at {cond} at`,
+/// newest first (or oldest first with `asc`).
+fn select(
+    conn: &Connection,
+    collection_id: i64,
+    cond: &str,
+    at: i64,
+    n: i64,
+    asc: bool,
+) -> anyhow::Result<Vec<PublicEntry>> {
+    let order = if asc { "ASC" } else { "DESC" };
+    let mut st = conn.prepare_cached(&format!(
+        "{MEMBERS}
+         SELECT e.dedupe_key, e.url, e.title, e.author, e.summary_text, e.content_html, e.published_at,
+                e.updated_at, e.sort_at, COALESCE(f.user_title, f.title), f.url, f.site_url
+         FROM entries e JOIN visible v ON v.feed_id = e.feed_id JOIN feeds f ON f.id = e.feed_id
+         WHERE e.sort_at {cond} ?2
+         ORDER BY e.sort_at {order}, e.id {order}
+         LIMIT ?3"
+    ))?;
+    let rows = st.query_map(params![collection_id, at, n], |r| {
+        let dedupe_key: String = r.get(0)?;
+        let feed_url: String = r.get(10)?;
+        Ok(PublicEntry {
+            identity: identity(&feed_url, &dedupe_key),
+            url: r.get(1)?,
+            title: r.get(2)?,
+            author: r.get(3)?,
+            summary_text: r.get(4)?,
+            content_html: r.get(5)?,
+            published_at: r.get(6)?,
+            updated_at: r.get(7)?,
+            sort_at: r.get(8)?,
+            source: PublicFeed { title: r.get(9)?, url: feed_url, site_url: r.get(11)? },
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 /// Newest entries of the collection's visible members. `before` is the
 /// `(sort_at, identity)` of the last entry already shown.
 pub fn entries(
@@ -273,39 +312,11 @@ pub fn entries(
     before: Option<(i64, &str)>,
     limit: usize,
 ) -> anyhow::Result<Vec<PublicEntry>> {
-    let query = |cond: &str, at: i64, n: i64| -> anyhow::Result<Vec<PublicEntry>> {
-        let mut st = conn.prepare_cached(&format!(
-            "{MEMBERS}
-             SELECT e.dedupe_key, e.url, e.title, e.author, e.summary_text, e.content_html, e.published_at,
-                    e.updated_at, e.sort_at, COALESCE(f.user_title, f.title), f.url, f.site_url
-             FROM entries e JOIN visible v ON v.feed_id = e.feed_id JOIN feeds f ON f.id = e.feed_id
-             WHERE e.sort_at {cond} ?2
-             ORDER BY e.sort_at DESC, e.id DESC
-             LIMIT ?3"
-        ))?;
-        let rows = st.query_map(params![collection_id, at, n], |r| {
-            let dedupe_key: String = r.get(0)?;
-            let feed_url: String = r.get(10)?;
-            Ok(PublicEntry {
-                identity: identity(&feed_url, &dedupe_key),
-                url: r.get(1)?,
-                title: r.get(2)?,
-                author: r.get(3)?,
-                summary_text: r.get(4)?,
-                content_html: r.get(5)?,
-                published_at: r.get(6)?,
-                updated_at: r.get(7)?,
-                sort_at: r.get(8)?,
-                source: PublicFeed { title: r.get(9)?, url: feed_url, site_url: r.get(11)? },
-            })
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
-    };
     let mut out = Vec::with_capacity(limit);
     let upper = match before {
         None => i64::MAX,
         Some((at, ident)) => {
-            let ties = query("=", at, MAX_TIES)?;
+            let ties = select(conn, collection_id, "=", at, MAX_TIES, false)?;
             if let Some(i) = ties.iter().position(|e| e.identity == ident) {
                 out.extend(ties.into_iter().skip(i + 1).take(limit));
             }
@@ -313,10 +324,37 @@ pub fn entries(
         }
     };
     if out.len() < limit {
-        let more = query("<", upper, (limit - out.len()) as i64)?;
+        let more = select(conn, collection_id, "<", upper, (limit - out.len()) as i64, false)?;
         out.extend(more);
     }
     Ok(out)
+}
+
+/// One visible entry, found by `(sort_at, identity)`.
+#[derive(Debug)]
+pub struct Located {
+    /// The entry listed just above it (newer), if any.
+    pub newer: Option<PublicEntry>,
+    pub entry: PublicEntry,
+    /// The entry listed just below it (older), if any.
+    pub older: Option<PublicEntry>,
+}
+
+/// An entry of the collection with its neighbours in list order, or `None`
+/// when it is not (or no longer) visible there.
+pub fn locate(conn: &Connection, collection_id: i64, at: i64, ident: &str) -> anyhow::Result<Option<Located>> {
+    let mut ties = select(conn, collection_id, "=", at, MAX_TIES, false)?;
+    let Some(i) = ties.iter().position(|e| e.identity == ident) else { return Ok(None) };
+    let older = match ties.get(i + 1) {
+        Some(e) => Some(e.clone()),
+        None => select(conn, collection_id, "<", at, 1, false)?.pop(),
+    };
+    let newer = match i.checked_sub(1) {
+        Some(j) => Some(ties[j].clone()),
+        None => select(conn, collection_id, ">", at, 1, true)?.pop(),
+    };
+    let entry = ties.swap_remove(i);
+    Ok(Some(Located { newer, entry, older }))
 }
 
 /// Visible member feeds, by title.

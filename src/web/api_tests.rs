@@ -1127,7 +1127,7 @@ async fn collections_publish_only_what_they_should() {
     for t in ["a1", "a2", "b1", "a1 body"] {
         assert!(page.body.contains(t), "{t}");
     }
-    assert!(!page.body.contains("c1"));
+    assert!(!page.body.contains(">c1<"));
     let etag = page.headers[header::ETAG].to_str().unwrap().to_owned();
     let again = api.public(&home, Some(&etag)).await;
     assert_eq!((again.status, again.body.as_str()), (StatusCode::NOT_MODIFIED, ""));
@@ -1171,13 +1171,13 @@ async fn collections_publish_only_what_they_should() {
 
     // Disabled feeds and sources of repositories gone private drop out.
     api.patch(&format!("/feeds/{b}"), json!({"enabled": false})).await;
-    assert!(!api.public(&home, None).await.body.contains("b1"));
+    assert!(!api.public(&home, None).await.body.contains(">b1<"));
     api.sql_owned(format!(
         "INSERT INTO github_repos (id, owner, name, is_private, created_at) VALUES (1, 'o', 'r', 1, 0);
          INSERT INTO github_sources (feed_id, repo_id, kind) VALUES ({a}, 1, 'releases');"
     ))
     .await;
-    assert!(!api.public(&home, None).await.body.contains("a1"));
+    assert!(!api.public(&home, None).await.body.contains(">a1<"));
     let r = api.patch(&format!("/collections/{id}"), json!({"feed_ids": [a]})).await;
     assert_eq!(r.code(), "private_feed");
 
@@ -1244,6 +1244,69 @@ async fn collection_slugs_validation_and_paging() {
     assert_eq!(api.delete(&format!("/collections/{id}")).await.status, StatusCode::NO_CONTENT);
     assert_eq!(api.public(&format!("/p/{slug}"), None).await.status, StatusCode::NOT_FOUND);
     assert_eq!(api.get(&format!("/collections/{id}")).await.status, StatusCode::NOT_FOUND);
+}
+
+/// `/p/{slug}/{sort_at}-{id}` links of a page, in order of appearance.
+fn entry_links(body: &str, home: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in body.split(&format!("href=\"http://localhost:8080{home}/")).skip(1) {
+        let key = &part[..part.find('"').unwrap()];
+        // Feed formats are files (`feed.xml`); entry keys have no dot.
+        if !key.contains('.') && !out.iter().any(|k: &String| k == key) {
+            out.push(key.to_owned());
+        }
+    }
+    out
+}
+
+#[tokio::test]
+async fn public_entry_pages() {
+    let api = Api::new().await;
+    let a = api.subscribe("/feed-a.xml", &["a1", "a2", "a3"]).await;
+    let _hidden = api.subscribe("/feed-b.xml", &["b1"]).await;
+    // a2 and a3 share a sort_at: neighbours inside a tie and across it.
+    api.sql("UPDATE entries SET sort_at = 2000 WHERE title IN ('a2', 'a3')").await;
+    api.sql("UPDATE entries SET sort_at = 1000 WHERE title = 'a1'").await;
+    api.sql("UPDATE entries SET sort_at = 3000 WHERE title = 'b1'").await;
+    let body = json!({"title": "Picks", "slug": "picks", "enabled": true, "feed_ids": [a]});
+    let id = api.post("/collections", body).await.body["id"].as_i64().unwrap();
+
+    let list = api.public("/p/picks", None).await.body;
+    let keys = entry_links(&list, "/p/picks");
+    assert_eq!(keys.len(), 3, "{list}");
+    let pages: Vec<String> = {
+        let mut v = Vec::new();
+        for k in &keys {
+            let page = api.public(&format!("/p/picks/{k}"), None).await;
+            assert_eq!(page.status, StatusCode::OK, "{k}");
+            assert_eq!(page.headers[header::VARY], "accept-language");
+            v.push(page.body);
+        }
+        v
+    };
+    // Each page links to the one listed above and below it, nothing else.
+    for (i, page) in pages.iter().enumerate() {
+        let links = entry_links(page, "/p/picks");
+        let want: Vec<String> =
+            [i.checked_sub(1), Some(i + 1)].into_iter().flatten().filter_map(|j| keys.get(j).cloned()).collect();
+        assert_eq!(links, want, "page {i}");
+        assert_eq!(page.matches("aria-disabled=\"true\"").count(), 2 - want.len(), "page {i}");
+    }
+    assert!(pages[2].contains(">a1</h1>"), "oldest last");
+    assert!(!pages.iter().any(|p| p.contains(">b1<")), "other feeds never show");
+
+    // Unknown, malformed or foreign keys are 404s; so is any key once titles only are shown.
+    let b1 = format!("3000-{}", keys[0][keys[0].find('-').unwrap() + 1..].replace('a', "b"));
+    for bad in ["1000-00112233445566778899aabbccddeeff", "1000-xyz", &b1] {
+        assert_eq!(api.public(&format!("/p/picks/{bad}"), None).await.status, StatusCode::NOT_FOUND, "{bad}");
+    }
+    let wrong_time = format!("999-{}", &keys[2][keys[2].find('-').unwrap() + 1..]);
+    assert_eq!(api.public(&format!("/p/picks/{wrong_time}"), None).await.status, StatusCode::NOT_FOUND);
+    api.patch(&format!("/collections/{id}"), json!({"show_content": "title"})).await;
+    assert_eq!(api.public(&format!("/p/picks/{}", keys[0]), None).await.status, StatusCode::NOT_FOUND);
+    let list = api.public("/p/picks", None).await.body;
+    assert!(entry_links(&list, "/p/picks").is_empty());
+    assert!(list.contains("<h3 class=\"row__title\" dir=\"auto\">a1</h3>"), "no link of its own: plain text");
 }
 
 #[tokio::test]

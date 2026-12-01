@@ -6,6 +6,24 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 ## [Unreleased]
 
+### English
+
+**Added**
+- Articles on the public page open on a page of their own inside NanoRSS (`/p/<slug>/<time>-<id>`), laid out like the app's reader: source, title, author, time and the original's host, the content, then "Previous" / "Next" cards for the neighbouring articles. Before, a title left the site for the original in the same tab, where the source's own navigation looked nothing like the reader's. A page that shows titles only keeps linking titles to the original.
+- A centred "Powered by NanoRSS" footer at the bottom of every page: the public page, the reader's sidebar, the settings navigation and the sign-in and setup pages. It replaces the credit that only the General settings page had.
+
+**Changed**
+- Links on the public page that leave NanoRSS (original articles, source sites, links in the content, attachments) open in a new tab.
+
+### 中文
+
+**新增**
+- 公开页面的文章现在在 NanoRSS 内打开自己的阅读页（`/p/<地址>/<时间>-<标识>`），布局与管理端阅读器一致：来源、标题、作者、时间和原文域名、正文，底部是相邻文章的「上一篇 / 下一篇」卡片。之前点标题会在同一标签页跳到原文网站，看到的是原站自己的导航，和阅读器完全不同。只显示标题的公开页仍然直接链接到原文。
+- 所有页面底部居中显示「Powered by NanoRSS」：公开页面、阅读侧栏、设置导航，以及登录和初始化页面。它取代了原来只出现在「通用」设置页的署名。
+
+**变更**
+- 公开页面上离开 NanoRSS 的链接（原文、来源站点、正文里的链接、附件）改为在新标签页打开。
+
 ## [0.1.6] - 2026-12-01
 
 ### English

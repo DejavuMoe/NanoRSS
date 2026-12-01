@@ -33,7 +33,7 @@ Dark theme, the phone layout, and a public page.
 - **Named proxies.** HTTP, HTTPS, SOCKS5 and SOCKS5h. Set one global default and override it per feed. If a proxy is down, the fetch fails; it **never falls back to a direct connection**.
 - **GitHub repositories as feeds.** Type `owner/repo` to follow its Releases, Commits or Tags. An optional read-only token backfills history and tracks renames.
 - **Public page.** Pick feeds or folders and publish them at `/p/<slug>`:
-  - a read-only web page with no JavaScript;
+  - a read-only web page with no JavaScript, where each article opens on a page of its own with previous / next links;
   - RSS, Atom and JSON Feed, plus optional OPML.
 
   It never exposes read state, internal IDs or (by default) source URLs.
@@ -290,6 +290,7 @@ Under **Settings → Public page**:
 | URL | Content |
 |---|---|
 | `/p/<slug>` | Web page (no JavaScript, paginated) |
+| `/p/<slug>/<time>-<id>` | One article (unless the page shows titles only) |
 | `/p/<slug>/feed.xml` | RSS 2.0 |
 | `/p/<slug>/feed.atom` | Atom 1.0 |
 | `/p/<slug>/feed.json` | JSON Feed 1.1 |

@@ -299,6 +299,12 @@
   function themeOptions() { return THEMES.map(function (o) { return [o[0], tr(o[1])]; }); }
   var MOD = /Mac|iPhone|iPad/.test(win.navigator.platform || '') ? '⌘' : 'Ctrl';
 
+  /* product credit: one line closing the sidebar, the settings nav, the sign-in page and the public page.
+     Fixed wording, not translated. */
+  function credit(cls) {
+    return '<p class="credit' + (cls ? ' ' + cls : '') + '">Powered by<a class="credit__brand" href="' + REPO + '" target="_blank" rel="noopener noreferrer">' + icon('logo', 'credit__mark') + 'NanoRSS</a></p>';
+  }
+
   function brand(href) {
     return '<a class="brand" href="' + (href || '/unread') + '" data-act="go-view" data-view="unread">' + icon('logo', 'brand__mark') + '<span>NanoRSS</span></a>';
   }
@@ -547,7 +553,7 @@
       '<div class="sidebar__foot">' +
       (problems ? '<a class="sidebar__problems" href="/settings/feeds?status=problems" data-act="goto" data-state="settings-feeds-errors">' + icon('alert') + '<span>' + tr('{n} 个订阅异常', { n: problems }) + '</span></a>' : '') +
       '<div class="sidebar__row"><a class="navitem" href="/settings" data-act="goto" data-state="settings">' + icon('settings', 'navitem__icon') + '<span class="navitem__name">' + tr('设置') + '</span></a>' +
-      iconBtn('cycle-theme', THEME_ICON[t], tLabel) + '</div></div></nav>';
+      iconBtn('cycle-theme', THEME_ICON[t], tLabel) + '</div>' + credit('sidebar__credit') + '</div></nav>';
   }
 
   function segmented(items, current, act, label) {
@@ -915,7 +921,7 @@
           return '<li><a class="navitem" href="/settings/' + it[0] + '" data-act="goto" data-state="settings-' + it[0] + '"' + (section === it[0] && !phone ? ' aria-current="page"' : '') + '>' +
             '<span class="navitem__slot">' + icon(it[2], 'navitem__icon') + '</span><span class="navitem__name">' + tr(it[1]) + '</span>' + (phone ? icon('chevron-right', 'navitem__chev') : '') + '</a></li>';
         }).join('') + '</ul></div>';
-      }).join('') + '</nav>';
+      }).join('') + credit('settings__credit') + '</nav>';
     var bar = phone && section ? '<header class="settings__bar"><a class="act settings__up" href="/settings" data-act="goto" data-state="settings">' + icon('chevron-left') + lbl(tr('设置')) + '</a></header>' : '';
     var page = showPage ? { feeds: pageFeeds, folders: pageFolders, github: pageGithub, public: pagePublic, proxies: pageProxies, opml: pageOpml, general: pageGeneral, account: pageAccount }[section]() : '';
     return '<div class="settings' + (phone ? ' settings--stack' : '') + '">' + nav + bar + '<main class="settings__main" id="main"' + (showPage ? '' : ' hidden') + '><div class="settings__inner">' + page + '</div></main></div>' + dialog();
@@ -1297,9 +1303,7 @@
       savebar('discard-settings', 'save-settings') +
       st.warnings.map(function (w) { return notice('warn', null, esc(warnings[w])); }).join('') +
       group(tr('系统'), valueRow(tr('版本'), '<a class="link" href="' + REPO + '/releases/tag/v' + esc(st.version) + '" target="_blank" rel="noopener noreferrer">' + esc(st.version) + icon('external') + '</a>') + valueRow(tr('启动于'), esc(dateTime(st.started_at))) + valueRow(tr('数据库'), bytes(st.db_size_bytes)) + valueRow(tr('正在抓取'), tr('{n} 个订阅', { n: st.fetching })) +
-        srow(null, tr('备份数据库'), ui.backupDone ? tr('已备份到 {path}（{size}）', { path: '<code>backups/nanorss-1796020800.db</code>', size: '48.3 MiB' }) : tr('写入数据目录下的 {path}', { path: '<code>backups/</code>' }), '<button type="button" class="btn' + (ui.busy.backup ? ' is-busy' : '') + '" data-act="backup"' + (ui.busy.backup ? ' aria-busy="true" aria-disabled="true"' : '') + '>' + icon('database') + lbl(tr('立即备份')) + '</button>')) +
-      // product credit: fixed wording, not translated
-      '<p class="credit">' + icon('logo', 'credit__mark') + '<span><a class="link" href="' + REPO + '" target="_blank" rel="noopener noreferrer">NanoRSS</a> by <a class="link" href="https://dejavu.moe" target="_blank" rel="noopener noreferrer">DejavuMoe</a></span></p>';
+        srow(null, tr('备份数据库'), ui.backupDone ? tr('已备份到 {path}（{size}）', { path: '<code>backups/nanorss-1796020800.db</code>', size: '48.3 MiB' }) : tr('写入数据目录下的 {path}', { path: '<code>backups/</code>' }), '<button type="button" class="btn' + (ui.busy.backup ? ' is-busy' : '') + '" data-act="backup"' + (ui.busy.backup ? ' aria-busy="true" aria-disabled="true"' : '') + '>' + icon('database') + lbl(tr('立即备份')) + '</button>'));
   }
 
   function pageAccount() {
@@ -1324,7 +1328,7 @@
       field('l-user', tr('用户名'), textInput('l-user', ' name="username" autocomplete="username"' + IDENT + ' value="' + (limited ? 'reader' : '') + '" required')) +
       field('l-pass', tr('密码'), passInput('l-pass', ' name="password" autocomplete="current-password" enterkeyhint="done" required' + (limited ? ' aria-describedby="login-err"' : ''))) +
       (limited ? '<div class="notice notice--danger" id="login-err">' + icon('alert', 'notice__icon') + '<div class="notice__text"><span>' + tr('尝试次数过多，请 {n} 秒后再试', { n: 60 }) + '</span></div></div>' : '') +
-      '<button class="btn btn--primary btn--block btn--lg' + (ui.busy.login ? ' is-busy' : '') + '"' + (ui.busy.login || limited ? ' aria-disabled="true"' : '') + (ui.busy.login ? ' aria-busy="true"' : '') + '>' + tr('登录') + '</button></form></main>';
+      '<button class="btn btn--primary btn--block btn--lg' + (ui.busy.login ? ' is-busy' : '') + '"' + (ui.busy.login || limited ? ' aria-disabled="true"' : '') + (ui.busy.login ? ' aria-busy="true"' : '') + '>' + tr('登录') + '</button></form>' + credit('auth__credit') + '</main>';
   }
 
   function setup() {
@@ -1332,7 +1336,7 @@
       field('s-token', tr('设置令牌'), textInput('s-token', ' class="input input--mono" name="setup_token" autocomplete="one-time-code"' + IDENT + ' required')) +
       field('s-user', tr('用户名'), textInput('s-user', ' name="username" autocomplete="username" maxlength="64"' + IDENT + ' required')) +
       field('s-pass', tr('密码'), passInput('s-pass', ' name="password" autocomplete="new-password" minlength="12" required data-differs="s-user"'), tr('至少 12 个字符，不能与用户名相同')) +
-      '<button class="btn btn--primary btn--block btn--lg">' + tr('创建账户') + '</button></form></main>';
+      '<button class="btn btn--primary btn--block btn--lg">' + tr('创建账户') + '</button></form>' + credit('auth__credit') + '</main>';
   }
 
   /* ---------------- render loop ---------------- */
