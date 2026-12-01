@@ -222,14 +222,32 @@ pub async fn test_proxy(State(state): State<AppState>, Path(id): Path<i64>) -> R
 
 // ---- settings ----
 
-pub async fn get_settings(State(state): State<AppState>) -> Result<Json<Settings>, ApiError> {
-    Ok(Json(state.inner.store.read(Settings::load).await?))
+/// The settings as the API shows them: what is stored, and what is built in where the interface has to show it.
+#[derive(Serialize)]
+pub struct SettingsView {
+    #[serde(flatten)]
+    settings: Settings,
+    /// What is sent while `user_agent` is `null`. Read-only: a PATCH that names it is refused.
+    default_user_agent: String,
+}
+
+impl From<Settings> for SettingsView {
+    fn from(settings: Settings) -> Self {
+        Self { settings, default_user_agent: safehttp::ua::default() }
+    }
+}
+
+pub async fn get_settings(State(state): State<AppState>) -> Result<Json<SettingsView>, ApiError> {
+    Ok(Json(state.inner.store.read(Settings::load).await?.into()))
 }
 
 pub async fn update_settings(
     State(state): State<AppState>,
-    ApiJson(patch): ApiJson<Patch>,
-) -> Result<Json<Settings>, ApiError> {
+    ApiJson(mut patch): ApiJson<Patch>,
+) -> Result<Json<SettingsView>, ApiError> {
+    if let Some(Some(raw)) = &patch.user_agent {
+        patch.user_agent = Some(super::feeds::clean_user_agent(raw)?);
+    }
     if let Some((field, (lo, hi))) = patch.out_of_range() {
         return Err(ApiError::invalid("out_of_range", format!("{field} must be between {lo} and {hi}")));
     }
@@ -245,9 +263,9 @@ pub async fn update_settings(
             let before = Settings::load(tx)?;
             patch.apply(tx)?;
             let after = Settings::load(tx)?;
-            let rerouted = after.default_proxy_id != before.default_proxy_id;
+            let rerouted = after.default_proxy_id != before.default_proxy_id || after.user_agent != before.user_agent;
             if rerouted {
-                // A new default route: feeds that failed over the old one are tried again now.
+                // A new default route or name: feeds that failed with the old one are tried again now.
                 store_feeds::retry_failing(tx, store::now())?;
             }
             Ok(Ok((after, rerouted)))
@@ -256,7 +274,7 @@ pub async fn update_settings(
     if rerouted {
         state.inner.fetcher.wake();
     }
-    Ok(Json(settings))
+    Ok(Json(settings.into()))
 }
 
 // ---- system ----

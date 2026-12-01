@@ -6,4 +6,4 @@
   const s = $derived(feedStatus(feed));
 </script>
 
-<span class={STATUS_CLASS[s.kind]}><span class="status__dot" aria-hidden="true"></span>{s.text}</span>
+<span class={STATUS_CLASS[s.kind]}><span class="status__dot" aria-hidden="true"></span><span class="status__text">{s.text}</span></span>
