@@ -58,8 +58,13 @@ impl Store {
             .spawn(move || {
                 let mut conn = conn;
                 // Ends when every Store clone (and thus the Sender) is dropped.
-                for job in rx {
+                while let Ok(job) = rx.recv() {
                     job(&mut conn);
+                    while let Ok(job) = rx.try_recv() {
+                        job(&mut conn);
+                    }
+                    // About to wait: give back what the queue left behind.
+                    crate::collect_thread_heap();
                 }
             })
             .context("spawn db writer thread")?;

@@ -27,7 +27,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[cfg(target_env = "musl")]
 fn tune_allocator() {
     use std::ffi::{c_int, c_long};
-    // `mi_option_e` in the bundled mimalloc v2 `mimalloc.h`; libmimalloc-sys
+    // `mi_option_e` in the bundled mimalloc v3 `mimalloc.h`; libmimalloc-sys
     // only exports these ids behind its `extended` feature.
     const ARENA_EAGER_COMMIT: c_int = 4;
     const PURGE_DELAY: c_int = 15;
@@ -45,6 +45,26 @@ fn tune_allocator() {
 
 #[cfg(not(target_env = "musl"))]
 fn tune_allocator() {}
+
+/// Hand the calling thread's freed heap pages back to the allocator, and so to the OS.
+/// mimalloc only notices blocks that another thread freed when the owning thread
+/// allocates again. A fetch reads the body on a runtime worker, parses it on a blocking
+/// thread and stores it on the database writer, so a thread that goes idle after a
+/// burst would keep its high-water mark resident for good. Call it where a
+/// long-lived thread is about to wait.
+#[cfg(target_env = "musl")]
+pub fn collect_thread_heap() {
+    unsafe extern "C" {
+        fn mi_collect(force: bool);
+    }
+    // SAFETY: a plain call into the statically linked mimalloc; it only touches the
+    // calling thread's heap and takes no pointers. Forced, because a normal collect
+    // skips full pages and keeps emptied ones for a few more rounds.
+    unsafe { mi_collect(true) };
+}
+
+#[cfg(not(target_env = "musl"))]
+pub fn collect_thread_heap() {}
 
 /// Package version, plus `+<commit>` for untagged CI builds (see build.rs).
 pub const VERSION: &str = env!("NANORSS_VERSION");
@@ -83,7 +103,8 @@ fn serve() -> anyhow::Result<()> {
     let config = config::Config::from_env()?;
     init_tracing(&config);
 
-    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    let runtime =
+        tokio::runtime::Builder::new_multi_thread().enable_all().on_thread_park(collect_thread_heap).build()?;
     runtime.block_on(async move {
         let store = store::Store::open(&config.data_dir)?;
         tracing::info!(version = VERSION, data_dir = %config.data_dir.display(), "store ready");
