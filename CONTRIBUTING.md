@@ -70,7 +70,7 @@ Weakening any of these needs a design-doc change in the same PR.
 
 ## Releases (maintainer)
 
-1. Set the version in `Cargo.toml`, `Cargo.lock` and `web/package.json`.
+1. Set the version in `Cargo.toml`, `Cargo.lock`, `web/package.json` and the image tag in `compose.yaml`.
 2. Move `## [Unreleased]` in `CHANGELOG.md` under `## [X.Y.Z] - YYYY-MM-DD` (both languages) and update the links.
 3. Merge, then push the tag `vX.Y.Z`. CI refuses a tag that disagrees with those files, then publishes the image
    (`vX.Y.Z`, `latest`) and the GitHub Release with static binaries, `SHA256SUMS` and that version's notes.

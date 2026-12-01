@@ -120,13 +120,15 @@ jobs:
           install_args: rust
           cache_key_prefix: mise-rust
       - run: cargo fmt --check
-      - name: Release tag matches Cargo.toml, web/package.json and CHANGELOG
+      - run: docker compose config -q
+      - name: Release tag matches Cargo.toml, web/package.json, compose.yaml and CHANGELOG
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           v="${GITHUB_REF_NAME#v}"
           grep -qx "version = \"$v\"" Cargo.toml
           grep -q "^  \"version\": \"$v\"," web/package.json
           grep -q "^## \[$v\]" CHANGELOG.md
+          grep -q "^    image: ghcr.io/dejavumoe/nanorss:v$v$" compose.yaml
 
   clippy:
     runs-on: ubuntu-24.04
