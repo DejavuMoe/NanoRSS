@@ -36,7 +36,7 @@
 
 前端预算原为 60 KiB，后改为 85 KiB，现为 88 KiB：第八版界面（原地确认、批量管理、网站图标、全文）实现并清理掉不再使用的样式后，全部 JS+CSS 实测 87,759 B gzip，超出 85 KiB 约 0.7 KiB，再压只能删功能。
 
-0.1.7 之后包体一度到 90,111 B，距上限只剩 1 B。状态模型重构（`web/src/lib/model/`）没有调高预算，而是先腾出空间：关闭 Vite 的 modulepreload polyfill（只有一个 chunk、没有动态 import，永远没有可处理的预加载链接）和 Svelte 的版本披露，忙碌状态只保留 `aria-busy` 一种写法，把 7 处“句子里嵌一段标记”的手写循环收成 `ui/Rich.svelte`。重构并修复竞态之后实测 89,942 B，比改动前小 169 B。新增前端代码时先量 `dist/assets` 的 gzip 体积。
+0.1.7 之后包体一度到 90,111 B，距上限只剩 1 B。状态模型重构（`web/src/lib/model/`）没有调高预算，而是先腾出空间：关闭 Vite 的 modulepreload polyfill（只有一个 chunk、没有动态 import，永远没有可处理的预加载链接）和 Svelte 的版本披露，忙碌状态只保留 `aria-busy` 一种写法，把 7 处“句子里嵌一段标记”的手写循环收成 `ui/Rich.svelte`。重构并修复竞态之后实测 89,943 B，比改动前小 168 B。新增前端代码时先量 `dist/assets` 的 gzip 体积。
 
 以下是从 60 KiB 改为 85 KiB 时的记录。前端预算原为 60 KiB。按批准的界面原型实现后（双语界面、命令面板、设置分区堆栈、公开页面设置、完整的空/错/加载状态），全部 JS+CSS 实测约 79 KiB gzip，其中 Svelte 运行时约 22 KiB。懒加载设置页后首屏仍约 65 KiB，删功能才能压回 60 KiB，因此改为 85 KiB 并保持“全部产物”口径（CI 统计 `dist/assets` 下全部 JS 与 CSS），为后续小改动留约 6 KiB 余量。
 

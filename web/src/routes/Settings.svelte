@@ -56,7 +56,9 @@
     const to = router.path;
     untrack(() => {
       const from = router.from;
-      if (!phone) return;
+      // Only a move between levels moves focus. On arrival (a reload, a link from outside) nothing was left
+      // behind, and a heading that takes focus by itself is drawn with a focus ring nobody asked for.
+      if (!phone || !from) return;
       const sel =
         to.startsWith('/settings/') && !from.startsWith('/settings/')
           ? '.settings__main h1'
