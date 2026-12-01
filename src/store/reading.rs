@@ -67,8 +67,10 @@ pub struct EntryDetail {
     pub summary: EntrySummary,
     pub updated_at: Option<i64>,
     pub feed_title: String,
-    /// Sanitised at ingestion; the only field the SPA renders as HTML.
+    /// Sanitised at ingestion; with `full_html`, the only fields the SPA renders as HTML.
     pub content_html: Option<String>,
+    /// The article's own page reduced to its text (sanitised the same way), when it was fetched.
+    pub full_html: Option<String>,
 }
 
 const SUMMARY_COLUMNS: &str = "e.id, e.feed_id, e.title, e.url, e.author, e.summary_text, e.published_at, e.sort_at,
@@ -143,7 +145,7 @@ pub fn list(
 
 pub fn get(conn: &Connection, id: i64) -> anyhow::Result<Option<EntryDetail>> {
     let query = format!(
-        "SELECT {SUMMARY_COLUMNS}, e.updated_at, COALESCE(f.user_title, f.title), e.content_html
+        "SELECT {SUMMARY_COLUMNS}, e.updated_at, COALESCE(f.user_title, f.title), e.content_html, e.full_html
          FROM entries e JOIN feeds f ON f.id = e.feed_id WHERE e.id = ?1"
     );
     Ok(conn
@@ -153,6 +155,7 @@ pub fn get(conn: &Connection, id: i64) -> anyhow::Result<Option<EntryDetail>> {
                 updated_at: r.get(11)?,
                 feed_title: r.get(12)?,
                 content_html: r.get(13)?,
+                full_html: r.get(14)?,
             })
         })
         .optional()?)

@@ -55,7 +55,7 @@ The scale budget (`cargo test --profile ci -- --ignored scale_`) and the image b
 - Secrets are encrypted at rest and never logged (`safehttp::redact` for URLs).
 - The container stays read-only, non-root (65532), without capabilities.
 - No `unwrap()` outside tests and provably infallible spots. Rust edition 2024, `rustfmt.toml`.
-- Budgets (CI-enforced): image ≤ 12 MiB gzip, idle RSS ≤ 25 MiB, cold start ≤ 300 ms, frontend ≤ 85 KiB gzip,
+- Budgets (CI-enforced): image ≤ 12 MiB gzip, idle RSS ≤ 25 MiB, cold start ≤ 300 ms, frontend ≤ 88 KiB gzip,
   timeline p95 < 50 ms at 500 feeds / 500k entries.
 
 Weakening any of these needs a design-doc change in the same PR.

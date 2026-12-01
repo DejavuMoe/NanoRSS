@@ -237,6 +237,8 @@ pub struct UpdateFeed {
     interval: Option<Option<i64>>,
     /// A new address for a plain feed; it is fetched right away and the entries stay.
     url: Option<String>,
+    /// Fetch the full text of every new entry from the article's own page.
+    fulltext: Option<bool>,
 }
 
 /// How many subscriptions one bulk request may name.
@@ -402,6 +404,7 @@ pub async fn update_feed(
         enabled: body.enabled,
         interval_override: body.interval,
         url,
+        fulltext: body.fulltext,
     };
     let wake = changes.enabled == Some(true) || changes.proxy.is_some() || changes.url.is_some();
     let info = s

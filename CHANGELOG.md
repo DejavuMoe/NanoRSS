@@ -16,6 +16,7 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 - "Uncategorized" on the public page settings has a select-all checkbox.
 - OPML files can be dropped onto the import area.
 - Settings → General links the version to its GitHub release and credits the project.
+- Full text for feeds that only send summaries. By default the feed's own content is used; while reading, the Full text button (or `d`) fetches the article's page and shows its text, and pressing it again goes back to what the feed sent. A subscription can also be set to fetch the full text of every new article. Pages are fetched over the subscription's own network setting and sanitized like feed content.
 - Subscriptions show their site's icon. The server fetches it over the same route as the feed (its proxy included) and serves it itself, so the browser never contacts the source site. Switch it off under Settings → General → Fetching.
 
 **Changed**
@@ -41,6 +42,7 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 - 公开页面设置里的「未分类」有了全选框。
 - OPML 文件可以直接拖到导入区域。
 - 「设置 → 通用」的版本号链接到对应的 GitHub Release，并增加了项目署名。
+- 为只提供摘要的 Feed 提供全文。默认使用 Feed 自带的内容；阅读时点「全文」（或按 `d`）会抓取文章网页并显示正文，再按一次回到 Feed 原文。也可以为某个订阅开启「自动抓取全文」，每篇新文章都自动抓取。网页按该订阅的网络设置获取，并与 Feed 内容经过同样的清洗。
 - 订阅显示来源网站的图标。图标由服务器按该订阅的网络设置（含代理）获取并自己提供，浏览器不会访问来源网站。可在「设置 → 通用 → 抓取」中关闭。
 
 **变更**

@@ -2,6 +2,52 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::feeds::ProxyMode;
+
+/// What is needed to fetch the full text of one entry: its link and its feed's route.
+#[derive(Debug, Clone)]
+pub struct FulltextJob {
+    pub url: Option<String>,
+    pub proxy_mode: ProxyMode,
+    pub proxy_id: Option<i64>,
+}
+
+pub fn fulltext_job(conn: &Connection, entry_id: i64) -> anyhow::Result<Option<FulltextJob>> {
+    Ok(conn
+        .query_row(
+            "SELECT e.url, f.proxy_mode, f.proxy_id FROM entries e JOIN feeds f ON f.id = e.feed_id WHERE e.id = ?1",
+            [entry_id],
+            |r| {
+                Ok(FulltextJob {
+                    url: r.get(0)?,
+                    proxy_mode: ProxyMode::parse(&r.get::<_, String>(1)?),
+                    proxy_id: r.get(2)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// Record an attempt. A failed attempt keeps full text found earlier.
+pub fn set_fulltext(conn: &Connection, entry_id: i64, html: Option<&str>, now: i64) -> anyhow::Result<()> {
+    conn.execute(
+        "UPDATE entries SET full_html = COALESCE(?2, full_html), full_at = ?3 WHERE id = ?1",
+        params![entry_id, html, now],
+    )?;
+    Ok(())
+}
+
+/// Newest entries of a feed with automatic full text that have a link and were never tried.
+pub fn fulltext_backlog(conn: &Connection, feed_id: i64, limit: usize) -> anyhow::Result<Vec<i64>> {
+    let mut st = conn.prepare_cached(
+        "SELECT e.id FROM entries e JOIN feeds f ON f.id = e.feed_id
+         WHERE e.feed_id = ?1 AND f.fulltext = 1 AND e.full_at IS NULL AND e.url IS NOT NULL
+         ORDER BY e.sort_at DESC, e.id DESC LIMIT ?2",
+    )?;
+    let rows = st.query_map(params![feed_id, limit as i64], |r| r.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 /// A normalised, sanitised entry ready for storage.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewEntry {

@@ -126,9 +126,6 @@ html { scrollbar-color: var(--sb-thumb) var(--sb-track); }
 .act:hover:not(:disabled) { background: var(--sunken); color: var(--ink); }
 .act:active:not(:disabled) { background: var(--selected); }
 .act:disabled { color: var(--ink-3); opacity: 0.6; }
-.act--strong { color: var(--ink); font-weight: 600; }
-.act--danger { color: var(--danger); }
-.act--danger:hover:not(:disabled) { background: var(--danger-wash); color: var(--danger); }
 .act.is-on { color: var(--ink); }
 .act.is-on .icon, .iconbtn.is-on .icon, .mact.is-on .icon { fill: currentColor; }
 
@@ -200,7 +197,6 @@ html { scrollbar-color: var(--sb-thumb) var(--sb-track); }
 .tabs__item { cursor: pointer; user-select: none; }
 .tabs__radio { position: absolute; inset: 0; margin: 0; opacity: 0; appearance: none; cursor: pointer; }
 .tabs__item:has(.tabs__radio:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
-.tabs__count { color: var(--ink-3); font-variant-numeric: tabular-nums; }
 /* a count on a tab is a badge with a fixed minimum width: one or two digits never resize the control */
 .tabs__badge { display: inline-grid; place-items: center; min-width: 1.25rem; height: 1.125rem; padding: 0 0.3125rem; border-radius: 999px; background: var(--danger-wash); color: var(--danger); font-size: var(--fs-xs); font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1; }
 
@@ -397,7 +393,6 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .formstack { display: grid; gap: var(--s4); }
 .formstack--narrow { max-width: 22rem; }
 .formactions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
-.formactions--end { justify-content: flex-end; }
 .inlinerow { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--s2); }
 .inlinerow > .input { flex: 1 1 14rem; width: auto; }
 .spacer { flex: 1; }
@@ -781,7 +776,6 @@ html:has(.savebar) { scroll-padding-bottom: 5.5rem; }
 .pagehead h1 { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); font-size: var(--fs-xl); font-weight: 700; letter-spacing: -0.015em; line-height: var(--lh-tight); text-wrap: balance; }
 .pagehead p { color: var(--ink-2); max-width: 36rem; }
 .pagehead__actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
-.crumb { justify-self: start; margin: 0 0 calc(-1 * var(--s5)) calc(-1 * var(--s2)); }
 .page__note { margin-top: calc(-1 * var(--s5)); padding-inline: 2px; color: var(--ink-3); font-size: var(--fs-sm); }
 
 /* a group: heading outside, rows inside one card */
@@ -800,8 +794,6 @@ html:has(.savebar) { scroll-padding-bottom: 5.5rem; }
 .group__footnote { flex: 1 1 12rem; min-width: 0; color: var(--ink-3); font-size: var(--fs-sm); }
 /* the commit buttons wrap as one unit, never one by one */
 .group__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s2); margin-left: auto; }
-.group--danger .group__card { border-color: color-mix(in srgb, var(--danger) 32%, var(--line)); }
-.group--danger .group__title h2 { color: var(--danger); }
 
 /* settings row: text left, control right; wraps under on narrow screens */
 .srow { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s6); min-height: 3.25rem; padding: var(--s3) var(--s4); }
@@ -820,8 +812,6 @@ html:has(.savebar) { scroll-padding-bottom: 5.5rem; }
 .srow--value { min-height: 2.75rem; padding-block: var(--s2); }
 .srow--value .srow__label { font-weight: 400; color: var(--ink-2); }
 .srow__value { color: var(--ink); text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.srow--form { justify-content: flex-start; gap: var(--s2); }
-.srow--form .input { flex: 1 1 16rem; width: auto; }
 .srow--stack { display: block; }
 .srow--stack .pw { flex: 1 1 16rem; }
 .srow--link {

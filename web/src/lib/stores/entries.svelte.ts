@@ -33,6 +33,10 @@ class Entries {
   selectedId = $state<number | null>(null);
   detail = $state<EntryDetail | null>(null);
   detailError = $state<string | null>(null);
+  /** Full text of the open entry: shown instead of the feed's content, being fetched, or why it failed. */
+  showFull = $state(true);
+  fullBusy = $state(false);
+  fullError = $state<string | null>(null);
 
   private generation = 0;
 
@@ -91,6 +95,8 @@ class Entries {
     this.selectedId = id;
     if (this.detail?.id === id) return;
     this.detailError = null;
+    this.fullError = null;
+    this.showFull = true;
     try {
       const detail = await api<EntryDetail>('GET', `/entries/${id}`);
       if (this.selectedId !== id) return;
@@ -104,6 +110,30 @@ class Entries {
   close(): void {
     this.detail = null;
     this.detailError = null;
+    this.fullError = null;
+  }
+
+  /** The full-text button: fetch the article's own page, or switch between it and what the feed sent. */
+  async toggleFull(): Promise<void> {
+    const d = this.detail;
+    if (!d || this.fullBusy) return;
+    if (d.full_html) {
+      this.showFull = !this.showFull;
+      return;
+    }
+    this.fullBusy = true;
+    this.fullError = null;
+    try {
+      const full = await api<EntryDetail>('POST', `/entries/${d.id}/fulltext`);
+      if (this.detail?.id === d.id) {
+        this.detail.full_html = full.full_html;
+        this.showFull = true;
+      }
+    } catch (e) {
+      if (this.detail?.id === d.id) this.fullError = errorText(e);
+    } finally {
+      this.fullBusy = false;
+    }
   }
 
   private patchLocal(id: number, change: Partial<EntrySummary>): void {

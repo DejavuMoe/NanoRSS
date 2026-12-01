@@ -1,6 +1,7 @@
 //! Feed fetching: scheduler loop, single-fetch pipeline, daily maintenance
 //! (docs/design.md §5.1–§5.3).
 
+pub mod fulltext;
 mod icon;
 pub mod schedule;
 #[cfg(test)]
@@ -44,7 +45,8 @@ pub struct Fetcher {
     global: Arc<Semaphore>,
     per_host: usize,
     hosts: Mutex<HashMap<String, Arc<Semaphore>>>,
-    /// Feeds whose site icon may be due; drained by one background task (see `icon`).
+    /// Feeds that just answered: their site icon may be due (see `icon`) and new entries may want their
+    /// full text (see `fulltext`). Drained by one background task.
     icon_tx: UnboundedSender<i64>,
     icon_rx: Mutex<Option<UnboundedReceiver<i64>>>,
 }
@@ -129,6 +131,9 @@ impl Fetcher {
                 while let Some(id) = due.recv().await {
                     if let Err(e) = this.refresh_icon(id).await {
                         tracing::debug!(feed = id, error = %format!("{e:#}"), "icon lookup failed");
+                    }
+                    if let Err(e) = this.fulltext_backlog(id).await {
+                        tracing::debug!(feed = id, error = %format!("{e:#}"), "full text pass failed");
                     }
                 }
             });
@@ -289,7 +294,8 @@ impl Fetcher {
     pub async fn fetch_one(&self, id: i64) -> anyhow::Result<Outcome> {
         let outcome = self.fetch_feed(id).await?;
         if matches!(outcome, Outcome::Updated(_) | Outcome::NotModified) {
-            // The site answers: see whether its icon is due. Off this path, and never an error of the feed.
+            // The site answers: see whether its icon is due and whether new entries want their full text.
+            // Off this path, and never an error of the feed.
             let _ = self.icon_tx.send(id);
         }
         Ok(outcome)
