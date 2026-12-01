@@ -7,6 +7,7 @@
   import { tick, untrack, type Component } from 'svelte';
   import { tr } from '../lib/i18n.svelte';
   import { router } from '../lib/router.svelte';
+  import { drafts } from '../lib/stores/drafts.svelte';
   import { shell } from '../lib/stores/shell.svelte';
   import { arm, media, MOD } from '../lib/ui.svelte';
   import Credit from '../ui/Credit.svelte';
@@ -85,7 +86,9 @@
             <li>
               <a class="navitem" href="/settings/{id}" aria-current={section?.[0] === id && !phone ? 'page' : undefined}
                 ><span class="navitem__slot"><Icon id={icon} cls="navitem__icon" /></span><span class="navitem__name">{tr(label)}</span
-                >{#if phone}<Icon id="chevron-right" cls="navitem__chev" />{/if}</a
+                ><!-- in words (a dot would need explaining, and has no tooltip on touch); the space is for the row's name -->{#if id in drafts.kept}{' '}<span
+                    class="navitem__mark">{tr('未保存')}</span
+                  >{/if}{#if phone}<Icon id="chevron-right" cls="navitem__chev" />{/if}</a
               >
             </li>
           {/each}

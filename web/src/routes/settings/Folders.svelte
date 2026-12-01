@@ -121,7 +121,7 @@
             }}
           >
             <input
-              class="input"
+              class="input input--sm"
               id="rn-{f.id}"
               maxlength="100"
               aria-label={tr('重命名 {name}', { name: f.name })}
@@ -135,8 +135,8 @@
                 }
               }}
             />
-            <button class="btn btn--primary">{tr('保存')}</button>
-            <button type="button" class="btn" onclick={() => stopRename(f, false)}>{tr('取消')}</button>
+            <button class="btn btn--sm btn--primary">{tr('保存')}</button>
+            <button type="button" class="btn btn--sm" onclick={() => stopRename(f, false)}>{tr('取消')}</button>
           </form>
         {:else}
           <div class="table__title">

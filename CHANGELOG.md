@@ -6,6 +6,24 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 ## [Unreleased]
 
+### English
+
+**Added**
+- Changes to the General settings and to the Public page that were not saved are no longer lost when another section is opened. They are on screen again when the section is opened next, still unsaved, and meanwhile the section's row in the settings navigation says "Unsaved". The browser asks before a page with unsaved settings is closed or reloaded. Signing out drops them.
+- A proxy's stored password can be removed: "Clear password" beside the password box of a proxy that has one. It is removed when the form is saved, and "Undo" or "Cancel" takes the request back. Before, a password could only be replaced.
+
+**Changed**
+- Renaming a folder no longer makes its row 4px taller: the editor's field and buttons are the size of the row's own actions.
+
+### 中文
+
+**新增**
+- 「通用」和「公开页面」里没有保存的修改，不再因为打开别的分区而丢失：回到该分区时修改还在，仍然是未保存；期间设置导航里这个分区的行尾写着「未保存」。有未保存的设置时关闭或刷新页面，浏览器会先询问。退出登录会清空这些修改。
+- 可以清除代理已保存的密码：编辑设置过密码的代理时，密码框旁边有「清除密码」。保存表单时才真正清除，「撤销」或「取消」可以收回。此前密码只能替换，不能去掉。
+
+**变更**
+- 重命名文件夹时这一行不再变高 4px：编辑框和按钮与行内操作同一尺寸。
+
 ## [0.1.8] - 2026-12-02
 
 ### English
