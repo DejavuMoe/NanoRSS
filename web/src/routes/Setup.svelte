@@ -54,5 +54,5 @@
     {#if error}<Notice kind="danger" role="alert" body={error} />{/if}
     <button class="btn btn--primary btn--block btn--lg" class:is-busy={busy} aria-busy={busy || undefined}>{tr('创建账户')}</button>
   </form>
-  <Credit cls="auth__credit" />
+  <Credit />
 </main>

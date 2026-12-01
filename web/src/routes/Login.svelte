@@ -76,5 +76,5 @@
       aria-disabled={busy || until > 0 || undefined}>{tr('登录')}</button
     >
   </form>
-  <Credit cls="auth__credit" />
+  <Credit />
 </main>

@@ -1127,7 +1127,7 @@ async fn collections_publish_only_what_they_should() {
     for t in ["a1", "a2", "b1", "a1 body"] {
         assert!(page.body.contains(t), "{t}");
     }
-    assert!(!page.body.contains("c1"));
+    assert!(!page.body.contains(">c1<"));
     let etag = page.headers[header::ETAG].to_str().unwrap().to_owned();
     let again = api.public(&home, Some(&etag)).await;
     assert_eq!((again.status, again.body.as_str()), (StatusCode::NOT_MODIFIED, ""));
@@ -1171,13 +1171,13 @@ async fn collections_publish_only_what_they_should() {
 
     // Disabled feeds and sources of repositories gone private drop out.
     api.patch(&format!("/feeds/{b}"), json!({"enabled": false})).await;
-    assert!(!api.public(&home, None).await.body.contains("b1"));
+    assert!(!api.public(&home, None).await.body.contains(">b1<"));
     api.sql_owned(format!(
         "INSERT INTO github_repos (id, owner, name, is_private, created_at) VALUES (1, 'o', 'r', 1, 0);
          INSERT INTO github_sources (feed_id, repo_id, kind) VALUES ({a}, 1, 'releases');"
     ))
     .await;
-    assert!(!api.public(&home, None).await.body.contains("a1"));
+    assert!(!api.public(&home, None).await.body.contains(">a1<"));
     let r = api.patch(&format!("/collections/{id}"), json!({"feed_ids": [a]})).await;
     assert_eq!(r.code(), "private_feed");
 

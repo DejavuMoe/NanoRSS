@@ -91,7 +91,7 @@
         </ul>
       </div>
     {/each}
-    <Credit cls="settings__credit" />
+    <Credit />
   </nav>
   {#if phone && section}
     <header class="settings__bar">

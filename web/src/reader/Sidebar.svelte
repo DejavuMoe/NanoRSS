@@ -101,6 +101,6 @@
         onclick={() => applyTheme(NEXT_THEME[theme.current])}
       />
     </div>
-    <Credit cls="sidebar__credit" />
+    <Credit />
   </div>
 </nav>
