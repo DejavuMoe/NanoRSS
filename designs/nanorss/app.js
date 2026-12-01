@@ -133,6 +133,8 @@
     'reader-fulltext-error': { screen: 'reader', scope: { view: 'unread' }, entry: 1039, full: { 1039: 'error' } },
     'reader-more': { screen: 'reader', scope: { view: 'unread' }, moreState: 'loading' },
     'reader-more-error': { screen: 'reader', scope: { view: 'unread' }, moreState: 'error' },
+    'reader-entry-loading': { screen: 'reader', scope: { view: 'unread' }, entry: 1041, detailState: 'loading' },
+    'reader-entry-error': { screen: 'reader', scope: { view: 'unread' }, entry: 1041, detailState: 'error' },
     'add': { screen: 'reader', scope: { view: 'unread' }, entry: 1041, dialog: 'add', add: { step: 'input', value: '' } },
     'add-found': { screen: 'reader', scope: { view: 'unread' }, entry: 1041, dialog: 'add', add: { step: 'found', value: 'https://slow-web.example/', chosen: 'https://slow-web.example/feed.xml' } },
     'add-github': { screen: 'reader', scope: { view: 'unread' }, entry: 1041, dialog: 'add', add: { step: 'input', value: 'example-org/blobstore' } },
@@ -159,7 +161,11 @@
     'settings-folders-empty': { screen: 'settings', section: 'folders', data: 'no-folders' },
     'settings-folder-delete': { screen: 'settings', section: 'folders', armed: 'fold2' },
     'settings-github': { screen: 'settings', section: 'github' },
+    'settings-github-error': { screen: 'settings', section: 'github', load: 'error' },
     'settings-public': { screen: 'settings', section: 'public' },
+    'settings-public-loading': { screen: 'settings', section: 'public', load: 'loading' },
+    'settings-public-error': { screen: 'settings', section: 'public', load: 'error' },
+    'settings-public-dirty': { screen: 'settings', section: 'public', dirtyNow: true },
     'settings-public-off': { screen: 'settings', section: 'public', data: 'public-off' },
     'settings-proxies': { screen: 'settings', section: 'proxies' },
     'settings-opml': { screen: 'settings', section: 'opml' },
@@ -168,6 +174,7 @@
     'settings-opml-invalid': { screen: 'settings', section: 'opml', importError: '只能导入 .opml 或 .xml 文件' },
     'settings-general': { screen: 'settings', section: 'general' },
     'settings-general-menu': { screen: 'settings', section: 'general', ddOpen: 'g-proxy' },
+    'settings-general-status-error': { screen: 'settings', section: 'general', load: 'error' },
     'settings-account': { screen: 'settings', section: 'account' },
     'settings-account-invalid': { screen: 'settings', section: 'account', invalid: true, values: { 'a-new': 'nanorss' } },
     'login': { screen: 'login' },
@@ -193,7 +200,9 @@
     ui.busy = {};
     if (ui.confirm) ui.armed = 'markall';
     ui.flash = {};                  // short results shown where the action was taken
-    ui.dirty = false;
+    ui.dirty = !!ui.dirtyNow;
+    ui.load = ui.load || 'ready';   // what a settings page reads on arrival: 'loading' | 'error' | 'ready'
+    ui.detailState = ui.detailState || 'ready'; // the open article: 'loading' | 'error' | 'ready'
     ui.errors = ui.invalid ? { 'a-cur': tr('请填写{label}', { label: tr('当前密码') }), 'a-new': tr('至少需要 {n} 个字符', { n: 12 }) } : {};
     ui.values = ui.values || {};
     ui.touched = {};
@@ -320,7 +329,9 @@
   function iconBtn(a, ic, label, extra, cls) {
     var m = KEY_RE.exec(label);
     var name = m ? m[1] : label;
+    // busy is one state, said with aria-busy (the stylesheet draws from the attribute): 'is-busy' is only the flag
     var busy = cls && cls.indexOf('is-busy') >= 0 ? ' aria-busy="true" aria-disabled="true"' : '';
+    if (busy) cls = cls.replace('is-busy', '').trim();
     return '<button type="button" class="iconbtn' + (cls ? ' ' + cls : '') + '" data-act="' + a + '" aria-label="' + name + '"' + tipAttrs(name, m && m[2]) + busy + (extra || '') + '>' + icon(ic) + '</button>';
   }
   function keys(list) { return list.map(function (k) { return '<kbd>' + esc(k) + '</kbd>'; }).join(''); }
@@ -353,7 +364,7 @@
   var ARM = {}, ARM_GUARD = 400;
   function armGo(key, o, sm) {
     var busy = !!ui.busy['arm:' + key];
-    return '<button type="button" class="btn ' + (sm ? 'btn--sm ' : '') + (o.safe ? 'btn--primary' : 'btn--danger-solid') + ' arm__go' + (busy ? ' is-busy' : '') + '" data-act="' + o.act + '"' + (o.data || '') +
+    return '<button type="button" class="btn ' + (sm ? 'btn--sm ' : '') + (o.safe ? 'btn--primary' : 'btn--danger-solid') + ' arm__go' + '" data-act="' + o.act + '"' + (o.data || '') +
       (busy ? ' aria-busy="true" aria-disabled="true"' : '') + '>' + o.confirm + '</button>';
   }
   function armCancel(label, sm) {
@@ -620,7 +631,7 @@
       return '<p class="sr" role="status">' + tr('加载中…') + '</p><div class="skeletons" aria-hidden="true">' + sk + '</div>';
     }
     if (ui.data === 'error') {
-      return '<div class="listerror">' + notice('danger', tr('无法加载文章列表'), tr('网络连接失败，请检查网络后重试。'), 'alert') +
+      return '<div class="failure">' + notice('danger', tr('无法加载文章列表'), tr('网络连接失败，请检查网络后重试。'), 'alert') +
         '<button type="button" class="btn btn--sm" data-act="retry">' + icon('refresh') + lbl(tr('重试')) + '</button></div>';
     }
     if (ui.data === 'first-run') {
@@ -713,11 +724,20 @@
     // Full text: fetched from the article's own page on request (through the feed's network setting), kept by the
     // server next to what the feed sent. The button toggles between the two; a failure says why and offers a retry.
     var fs = ui.full[e.id] || 'off';
+    // The article itself is on its way, or could not be read. What the list already knows (source, title, time)
+    // is shown at once; the text is a skeleton while loading, and the list's summary under the reason when it failed.
+    var ds = ui.detailState;
+    if (ds !== 'ready') d = {};
     var content = fs === 'on' && F.fulltext[e.id] ? F.fulltext[e.id] : d.content_html ? d.content_html : e.summary_text ? '<p>' + esc(e.summary_text) + '</p>' : '<p class="muted">' + tr('（没有正文）') + '</p>';
+    var body = ds === 'loading'
+      ? '<p class="sr" role="status">' + tr('正在加载文章…') + '</p><div class="prose-skeleton" aria-hidden="true">' + new Array(9).join('<span class="skeleton"></span>') + '</div>'
+      : '<div class="prose" dir="auto"' + langAttr(f) + '>' + content + '</div>';
+    var detailError = ds !== 'error' ? '' : '<div class="failure">' + notice('danger', tr('无法加载这篇文章'), tr('网络连接失败，请检查网络后重试。下面显示的是列表里的摘要。'), 'alert') +
+      '<button type="button" class="btn btn--sm" data-act="retry-entry">' + icon('refresh') + lbl(tr('重试')) + '</button></div>';
     var fullTip = fs === 'on' ? tr('显示 Feed 原文') : tr('抓取全文');
     var fullBtn = !e.url ? '' : '<button type="button" class="act full-btn' + (fs === 'on' ? ' is-on' : '') + '" data-act="toggle-full" aria-pressed="' + (fs === 'on') + '"' + tipAttrs(fullTip, 'd') +
       (fs === 'loading' ? ' aria-busy="true" aria-disabled="true"' : '') + '>' + (fs === 'loading' ? '<span class="spinner" aria-hidden="true"></span>' : icon('file-text')) + '<span class="act__label">' + tr('全文') + '</span></button>';
-    var fullError = fs !== 'error' ? '' : '<div class="fullerror">' + notice('danger', tr('无法抓取全文'), tr('原网页返回 HTTP 403 Forbidden。下面显示的仍是 Feed 提供的内容。'), 'alert') +
+    var fullError = fs !== 'error' ? '' : '<div class="failure">' + notice('danger', tr('无法抓取全文'), tr('原网页返回 HTTP 403 Forbidden。下面显示的仍是 Feed 提供的内容。'), 'alert') +
       '<button type="button" class="btn btn--sm" data-act="toggle-full">' + icon('refresh') + lbl(tr('重试')) + '</button></div>';
     var readLabel = e.read ? tr('标为未读') : tr('标为已读');
     var starLabel = tr('星标');
@@ -739,17 +759,16 @@
       '<span class="artbar__sep" role="separator" aria-orientation="vertical"></span>' +
       iconBtn('toggle-zen', 'focus', tr('专注阅读 (f)'), ' aria-pressed="' + !!ui.zen + '"', 'zen-btn') +
       '</div></header>' +
-      '<div class="article">' +
+      '<div class="pane__scroll"><div class="article">' +
       '<header class="article__head">' +
       '<a class="article__feed" href="/feed/' + f.id + '" data-act="go-feed" data-id="' + f.id + '">' + feedIcon(f) + '<span dir="auto">' + esc(f.title) + '</span></a>' +
       '<h1 class="article__title" dir="auto"' + langAttr(f) + '>' + (e.url ? '<a href="' + esc(e.url) + '" target="_blank" rel="noopener noreferrer">' : '') + (e.title ? esc(e.title) : tr('（无标题）')) + (e.url ? '</a>' : '') + '</h1>' +
       '<p class="article__meta">' + (e.author ? '<span dir="auto">' + esc(e.author) + '</span>' : '') + '<time datetime="' + new Date((e.published_at || e.sort_at) * 1000).toISOString() + '">' + esc(dateTime(e.published_at || e.sort_at)) + '</time>' + (e.url ? '<span>' + esc(hostname(e.url)) + '</span>' : '') + (fs === 'on' ? '<span>' + tr('已抓取全文') + '</span>' : '') + '</p>' +
-      '</header>' + fullError +
-      '<div class="prose" dir="auto"' + langAttr(f) + '>' + content + '</div>' +
+      '</header>' + detailError + fullError + body +
       (e.enclosures && e.enclosures.length ? '<section class="enclosures"><h2>' + tr('附件') + '</h2>' + e.enclosures.map(function (x) {
         return '<a class="enclosure" href="' + esc(x.url) + '" target="_blank" rel="noopener noreferrer">' + icon('paperclip') + '<span class="enclosure__name">' + esc(x.type || tr('附件')) + '</span><span class="muted">' + esc(hostname(x.url)) + '</span>' + (x.length ? '<span class="muted">' + bytes(x.length) + '</span>' : '') + '</a>';
       }).join('') + '</section>' : '') +
-      '<nav class="pager" aria-label="' + tr('文章导航') + '">' + foot('prev', tr('上一篇'), prevE) + foot('next', tr('下一篇'), nextE) + '</nav></div>' +
+      '<nav class="pager" aria-label="' + tr('文章导航') + '">' + foot('prev', tr('上一篇'), prevE) + foot('next', tr('下一篇'), nextE) + '</nav></div></div>' +
       '<nav class="mobile-actions" aria-label="' + tr('文章操作') + '">' +
       '<button type="button" class="mact" data-act="prev"' + (prevE ? '' : ' disabled') + '>' + icon('arrow-left') + '<span>' + tr('上一篇') + '</span></button>' +
       '<button type="button" class="mact" data-act="toggle-read">' + icon(e.read ? 'unread' : 'check') + '<span>' + readLabel + '</span></button>' +
@@ -768,7 +787,7 @@
     return '<div class="reader' + (ui.entry && !ui.data ? ' has-entry' : '') + (ui.navOpen ? ' nav-open' : '') + (ui.zen && ui.entry ? ' is-zen' : '') + '">' +
       '<div class="pane pane--nav" id="nav-pane"' + (drawer ? ' role="dialog" aria-modal="true" aria-label="' + tr('导航') + '"' : '') + '>' + sidebar() + '</div>' +
       '<button type="button" class="scrim" data-act="close-nav" aria-label="' + tr('关闭导航') + '" tabindex="-1"></button>' +
-      '<section class="pane pane--list" aria-label="' + tr('文章列表') + '"' + inert + '>' + listHeader() + listBody() + '</section>' +
+      '<section class="pane pane--list" aria-label="' + tr('文章列表') + '"' + inert + '>' + listHeader() + '<div class="pane__scroll">' + listBody() + '</div></section>' +
       '<article class="pane pane--article" aria-label="' + tr('文章') + '"' + inert + '>' + articlePane() + '</article></div>' + dialog();
   }
 
@@ -787,7 +806,7 @@
   }
   // Busy buttons keep their label (a spinner is drawn over it), so the footer never changes width. Never disabled to block validation.
   function primary(label) {
-    return '<button class="btn btn--primary' + (ui.busy.add ? ' is-busy' : '') + '"' + (ui.busy.add ? ' aria-busy="true" aria-disabled="true"' : '') + '>' + label + '</button>';
+    return '<button class="btn btn--primary' + '"' + (ui.busy.add ? ' aria-busy="true" aria-disabled="true"' : '') + '>' + label + '</button>';
   }
 
   function addDialog() {
@@ -1010,7 +1029,7 @@
   function bulkBar() {
     var n = selectedFeeds().length;
     if (!n) return '';
-    var busy = ui.busy.bulk ? ' is-busy" aria-busy="true" aria-disabled="true' : '';
+    var busy = ui.busy.bulk ? '" aria-busy="true" aria-disabled="true' : '';
     var sel = selectedFeeds();
     var anyOn = sel.some(function (f) { return f.enabled; }), anyOff = sel.some(function (f) { return !f.enabled; });
     var off = function (on) { return on ? '' : ' aria-disabled="true"'; };
@@ -1065,7 +1084,7 @@
       (gate ? field('bulk-n', tr('输入 {n} 确认', { n: n }), textInput('bulk-n', ' inputmode="numeric" autocomplete="off" maxlength="6" data-equals="' + n + '"'), tr('一次退订 {min} 个或更多时需要', { min: BULK_GATE })) : '');
     var busy = ui.busy.bulkUnsub;
     var foot = '<button type="button" class="btn" data-act="close-dialog">' + tr('取消') + '</button>' +
-      '<button class="btn btn--danger-solid' + (busy ? ' is-busy' : '') + '"' + (busy ? ' aria-busy="true" aria-disabled="true"' : '') + '>' + tr('退订 {n} 个订阅', { n: n }) + '</button>';
+      '<button class="btn btn--danger-solid' + '"' + (busy ? ' aria-busy="true" aria-disabled="true"' : '') + '>' + tr('退订 {n} 个订阅', { n: n }) + '</button>';
     return sheet('bulk-title', tr('退订 {n} 个订阅？', { n: n }), body, foot, null, 'bulk-unsub');
   }
 
@@ -1141,7 +1160,7 @@
       var hint = errorHint(t.error || 'HTTP ' + t.status);
       if (hint) text += ' ' + tr('换一种网络或 User-Agent 再试。');
     }
-    return '<div class="formtest"><button type="button" class="btn' + (running ? ' is-busy' : '') + '" data-act="test-feed" data-id="' + f.id + '"' + (running ? ' aria-busy="true" aria-disabled="true"' : '') + '>' +
+    return '<div class="formtest"><button type="button" class="btn' + '" data-act="test-feed" data-id="' + f.id + '"' + (running ? ' aria-busy="true" aria-disabled="true"' : '') + '>' +
       icon('activity') + lbl(tr('测试抓取')) + '</button><p class="formtest__result status' + cls + '" role="status">' + dot + '<span class="formtest__text">' + text + '</span></p></div>';
   }
 
@@ -1159,6 +1178,16 @@
       }).join('') + '</ul><p class="page__note">' + tr('删除文件夹不会删除其中的订阅，它们会变为未分类。') + '</p>');
   }
 
+  // A settings page that reads something on arrival and could not: the reason and a way to try again, where the
+  // content would be. Nothing that depends on the missing answer is offered meanwhile.
+  function loadFailed(title) {
+    return '<div class="failure">' + notice('danger', title, tr('网络连接失败，请检查网络后重试。'), 'alert') +
+      '<button type="button" class="btn btn--sm" data-act="retry-load">' + icon('refresh') + lbl(tr('重试')) + '</button></div>';
+  }
+  function skeletonCard(rows) {
+    return '<div class="group__card" aria-hidden="true">' + new Array(rows + 1).join('<div class="srow"><span class="skeleton skeleton--label"></span><span class="skeleton skeleton--control"></span></div>') + '</div>';
+  }
+
   function pageGithub() {
     var t = db.githubToken;
     var repos = {};
@@ -1174,6 +1203,8 @@
     var replace = '<form method="post" novalidate class="srow srow--stack" data-act-submit="save-token">' + field('gh-token', t.configured ? tr('替换 Token') : tr('添加 Token'), '<div class="inlinerow">' +
       passInput('gh-token', ' name="token" autocomplete="off"' + IDENT + ' placeholder="github_pat_…" required') +
       '<button class="btn btn--primary">' + tr('校验并保存') + '</button>' + (t.configured ? armBtn('token', tr('删除'), { confirm: tr('确认删除'), note: tr('之后每个仓库只能取到最近约 10 条'), act: 'delete-token', big: true }) : '') + '</div>') + '</form>';
+    // whether a token is set is not known: say so, and do not offer "add" or "replace" on a guess
+    if (ui.load === 'error') { tokenRows = '<div class="srow">' + loadFailed(tr('无法读取 Token 状态')) + '</div>'; replace = ''; t = { configured: false }; }
     return pagehead('GitHub', tr('订阅仓库的 Releases、Commits 或 Tags。'), '<button type="button" class="btn btn--primary" data-act="open-add-github">' + icon('plus') + lbl(tr('订阅仓库')) + '</button>') +
       group('Token', tokenRows + replace, { badge: t.configured ? tag(tr('有效'), 'ok') : '', note: tr('建议使用 fine-grained personal access token：Repository access 选「Public repositories (read-only)」，不授予任何权限，有效期 90–180 天。Token 加密存储，只发送给 api.github.com。') }) +
       group(tr('已订阅仓库'), Object.keys(repos).map(function (k) {
@@ -1224,9 +1255,18 @@
     var slugCtl = '<div class="slug"><span class="affix"><span class="affix__text">/p/</span><input class="affix__input input--mono" id="slug" name="slug" value="' + esc(c.slug) + '" minlength="3" maxlength="64" pattern="[a-z0-9\\-]{3,64}" required' + IDENT + ' data-act-change="pub" data-field="slug"></span>' +
       armBtn('rotate', icon('refresh') + lbl(tr('随机地址')), { cls: 'btn', confirm: tr('更换地址'), note: tr('旧链接会立即失效'), act: 'rotate', big: true }) + '</div>';
     var base = 'https://rss.example.org/p/' + c.slug;
-    return pagehead(tr('公开页面'), tr('把选中的订阅和文件夹汇总到一个只读页面，同时提供 RSS、Atom 和 JSON Feed。访问不需要登录。'),
-      c.enabled ? '<a class="btn" href="' + esc(base) + '" target="_blank" rel="noopener noreferrer">' + icon('external') + lbl(tr('打开公开页')) + '</a>'
-        : '<button type="button" class="btn" disabled>' + icon('external') + lbl(tr('打开公开页')) + '</button>') +
+    var desc = tr('把选中的订阅和文件夹汇总到一个只读页面，同时提供 RSS、Atom 和 JSON Feed。访问不需要登录。');
+    var openOff = '<button type="button" class="btn" disabled>' + icon('external') + lbl(tr('打开公开页')) + '</button>';
+    // Until the page's settings have arrived there is no form: an editable form of defaults would look like
+    // "nothing is published" and would be overwritten when the answer comes.
+    if (ui.load === 'loading') {
+      return pagehead(tr('公开页面'), desc, openOff) + '<p class="sr" role="status">' + tr('加载中…') + '</p>' +
+        '<section class="group"><div class="group__head"><div class="group__title"><h2>' + tr('发布') + '</h2></div></div>' + skeletonCard(4) + '</section>' +
+        '<section class="group"><div class="group__head"><div class="group__title"><h2>' + tr('公开的订阅') + '</h2></div></div>' + skeletonCard(5) + '</section>';
+    }
+    if (ui.load === 'error') return pagehead(tr('公开页面'), desc, openOff) + loadFailed(tr('无法加载公开页面的设置'));
+    return pagehead(tr('公开页面'), desc,
+      c.enabled ? '<a class="btn" href="' + esc(base) + '" target="_blank" rel="noopener noreferrer">' + icon('external') + lbl(tr('打开公开页')) + '</a>' : openOff) +
       group(tr('发布'), switchRow(tr('公开这个页面'), tr('关闭后，公开地址和订阅源都返回 404'), c.enabled, ' data-act-change="pub" data-field="enabled"') +
         '<div class="srow srow--stack">' + field('slug', tr('地址'), slugCtl, tr('3–64 个小写字母、数字或连字符')) + '</div>' + publicLinks(c)) +
       group(tr('公开的订阅'), '<div class="members">' + members + '</div>', { desc: tr('选中文件夹会包含其中现有及以后加入的订阅。非公开的 GitHub 仓库不会出现在公开页面。'), badge: '<span class="group__count">' + tr('已选 {n} 个订阅', { n: nFeeds }) + '</span>' }) +
@@ -1281,6 +1321,9 @@
   }
 
   var REPO = 'https://github.com/DejavuMoe/NanoRSS';
+  function backupRow() {
+    return srow(null, tr('备份数据库'), ui.backupDone ? tr('已备份到 {path}（{size}）', { path: '<code>backups/nanorss-1796020800.db</code>', size: '48.3 MiB' }) : tr('写入数据目录下的 {path}', { path: '<code>backups/</code>' }), '<button type="button" class="btn' + '" data-act="backup"' + (ui.busy.backup ? ' aria-busy="true" aria-disabled="true"' : '') + '>' + icon('database') + lbl(tr('立即备份')) + '</button>');
+  }
   function pageGeneral() {
     var s = db.settings, st = db.status;
     var t = currentTheme();
@@ -1301,9 +1344,10 @@
       group(tr('数据保留'), srow('g-read', tr('已读文章'), null, numInput('g-read', s.retain_read_days, tr('天'), ' min="1" max="3650" data-act-change="gen" data-field="retain_read_days"')) +
         srow('g-unread', tr('未读文章'), null, numInput('g-unread', s.retain_unread_days, tr('天'), ' min="1" max="3650" data-act-change="gen" data-field="retain_unread_days"')), { note: tr('星标文章永不清理。') }) +
       savebar('discard-settings', 'save-settings') +
-      st.warnings.map(function (w) { return notice('warn', null, esc(warnings[w])); }).join('') +
-      group(tr('系统'), valueRow(tr('版本'), '<a class="link" href="' + REPO + '/releases/tag/v' + esc(st.version) + '" target="_blank" rel="noopener noreferrer">' + esc(st.version) + icon('external') + '</a>') + valueRow(tr('启动于'), esc(dateTime(st.started_at))) + valueRow(tr('数据库'), bytes(st.db_size_bytes)) + valueRow(tr('正在抓取'), tr('{n} 个订阅', { n: st.fetching })) +
-        srow(null, tr('备份数据库'), ui.backupDone ? tr('已备份到 {path}（{size}）', { path: '<code>backups/nanorss-1796020800.db</code>', size: '48.3 MiB' }) : tr('写入数据目录下的 {path}', { path: '<code>backups/</code>' }), '<button type="button" class="btn' + (ui.busy.backup ? ' is-busy' : '') + '" data-act="backup"' + (ui.busy.backup ? ' aria-busy="true" aria-disabled="true"' : '') + '>' + icon('database') + lbl(tr('立即备份')) + '</button>'));
+      (ui.load === 'error' ? '' : st.warnings.map(function (w) { return notice('warn', null, esc(warnings[w])); }).join('')) +
+      // the status could not be read: say so in its place. Backing up does not depend on it and stays.
+      group(tr('系统'), ui.load === 'error' ? '<div class="srow">' + loadFailed(tr('无法读取系统状态')) + '</div>' + backupRow() : valueRow(tr('版本'), '<a class="link" href="' + REPO + '/releases/tag/v' + esc(st.version) + '" target="_blank" rel="noopener noreferrer">' + esc(st.version) + icon('external') + '</a>') + valueRow(tr('启动于'), esc(dateTime(st.started_at))) + valueRow(tr('数据库'), bytes(st.db_size_bytes)) + valueRow(tr('正在抓取'), tr('{n} 个订阅', { n: st.fetching })) +
+        backupRow());
   }
 
   function pageAccount() {
@@ -1328,7 +1372,7 @@
       field('l-user', tr('用户名'), textInput('l-user', ' name="username" autocomplete="username"' + IDENT + ' value="' + (limited ? 'reader' : '') + '" required')) +
       field('l-pass', tr('密码'), passInput('l-pass', ' name="password" autocomplete="current-password" enterkeyhint="done" required' + (limited ? ' aria-describedby="login-err"' : ''))) +
       (limited ? '<div class="notice notice--danger" id="login-err">' + icon('alert', 'notice__icon') + '<div class="notice__text"><span>' + tr('尝试次数过多，请 {n} 秒后再试', { n: 60 }) + '</span></div></div>' : '') +
-      '<button class="btn btn--primary btn--block btn--lg' + (ui.busy.login ? ' is-busy' : '') + '"' + (ui.busy.login || limited ? ' aria-disabled="true"' : '') + (ui.busy.login ? ' aria-busy="true"' : '') + '>' + tr('登录') + '</button></form>' + credit('auth__credit') + '</main>';
+      '<button class="btn btn--primary btn--block btn--lg' + '"' + (ui.busy.login || limited ? ' aria-disabled="true"' : '') + (ui.busy.login ? ' aria-busy="true"' : '') + '>' + tr('登录') + '</button></form>' + credit('auth__credit') + '</main>';
   }
 
   function setup() {
@@ -1793,8 +1837,6 @@
   }
   /* the day labels stick under the list header, whatever height the header has */
   function syncListbar(sec) {
-    var pane = sec.querySelector('.pane--list'), bar = pane && pane.querySelector('.listbar');
-    if (bar) pane.style.setProperty('--listbar-h', bar.offsetHeight + 'px');
   }
 
   /*
@@ -1893,7 +1935,7 @@
     ui.noMore = false;
     ui.list = listIds();
     render();
-    var l = currentSection().querySelector('.pane--list');
+    var l = currentSection().querySelector('.pane--list .pane__scroll');
     if (l) l.scrollTop = 0;
   }
 
@@ -1904,7 +1946,7 @@
     render();
     var row = doc.getElementById('entry-' + id);
     if (row) row.scrollIntoView({ block: 'nearest' });
-    var art = doc.querySelector('[data-state-view]:not([hidden]) .pane--article');
+    var art = doc.querySelector('[data-state-view]:not([hidden]) .pane--article .pane__scroll');
     if (art) art.scrollTop = 0;
   }
 
@@ -1948,6 +1990,8 @@
       ui.armed = null; ui.entry = null; ui.list = listIds(); ui.focus = '.listbar .seg__item[aria-pressed="true"]'; render();
       announce(tr('已将 {n} 篇标为已读', { n: n }));
     },
+    'retry-entry': function () { ui.detailState = 'loading'; render(); win.setTimeout(function () { ui.detailState = 'ready'; render(); }, 900); },
+    'retry-load': function () { ui.load = 'loading'; render(); win.setTimeout(function () { ui.load = 'ready'; render(); }, 900); },
     'retry': function () { ui.data = null; ui.list = []; ui.data = 'loading'; render(); win.setTimeout(function () { ui.data = null; ui.list = listIds(); render(); }, 900); },
     'more': function () { ui.more.state = 'idle'; loadMore(); },
     'toggle-full': function () {
@@ -2339,7 +2383,17 @@
   doc.addEventListener('pfui:params', function (ev) {
     var id = ev.detail.state || 'reader';
     if (!SCENARIOS[id]) id = 'reader';
-    if (id !== lastState) { lastState = id; reset(id); fresh = true; win.scrollTo(0, 0); ui.focus = nextFocus; ui.focusQuiet = !!nextFocus; }
+    if (id !== lastState) {
+      lastState = id; reset(id); fresh = true; win.scrollTo(0, 0); ui.focus = nextFocus; ui.focusQuiet = !!nextFocus;
+      // A state view that is not shown holds nothing. Its markup carries the same ids as the view that replaces
+      // it (#ef-folder, #entry-1041, ...), and a lookup by id would land on the hidden copy: a menu placed from a
+      // button that is not laid out opens in the corner of the window. Emptying it also closes whatever it had
+      // in the top layer (a modal dialog, a menu).
+      Array.prototype.forEach.call(doc.querySelectorAll('[data-state-view]'), function (view) {
+        if (view.getAttribute('data-state-view') !== id) view.textContent = '';
+      });
+      openDialog = null; opener = null;
+    }
     nextFocus = null;
     render();
   });
