@@ -45,6 +45,8 @@
           "reader-fulltext-error",
           "reader-more",
           "reader-more-error",
+          "reader-entry-loading",
+          "reader-entry-error",
           "add",
           "add-found",
           "add-github",
@@ -67,7 +69,11 @@
           "settings-folders-empty",
           "settings-folder-delete",
           "settings-github",
+          "settings-github-error",
           "settings-public",
+          "settings-public-loading",
+          "settings-public-error",
+          "settings-public-dirty",
           "settings-public-off",
           "settings-proxies",
           "settings-opml",
@@ -76,6 +82,7 @@
           "settings-opml-invalid",
           "settings-general",
           "settings-general-menu",
+          "settings-general-status-error",
           "settings-account",
           "settings-account-invalid",
           "login",
@@ -137,7 +144,7 @@
           "src/web/api_tests.rs (feed address, bulk, site icons, full text, publish_feeds)"
         ]
       },
-      "status": "implemented"
+      "status": "approved"
     },
     {
       "id": "public-page",
