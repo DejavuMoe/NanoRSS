@@ -3,7 +3,7 @@
   // settings that differ from the defaults; the address and the schedule are in the editor. A group folds and its
   // checkbox picks everything in it. Picking any row brings up the bulk bar. Unsubscribing confirms in place and
   // leaves a receipt where the row was.
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { api, ApiError } from '../../lib/api/client';
   import type { Feed, FeedTest } from '../../lib/api/types';
   import { errorText } from '../../lib/errors';
@@ -13,6 +13,7 @@
   import { router } from '../../lib/router.svelte';
   import { data } from '../../lib/stores/data.svelte';
   import { shell } from '../../lib/stores/shell.svelte';
+  import { Task } from '../../lib/task.svelte';
   import { announce, arm, armed, flash, flashes, toast } from '../../lib/ui.svelte';
   import { Validator } from '../../lib/validate.svelte';
   import { errorHint, feedStatus, proxyLabel, refreshFeed } from '../../reader/status';
@@ -32,12 +33,10 @@
   const groupKey = (f: Feed): string => (f.folder_id == null ? 'none' : String(f.folder_id));
 
   let query = $state('');
-  let problemsOnly = $state(router.query.get('status') === 'problems');
-  // 'all', 'none' (uncategorised) or a folder id; ?folder= comes from the Folders page
-  let folder = $state(router.query.get('folder') ?? 'all');
+  let problemsOnly = $state(false);
+  // 'all', 'none' (uncategorised) or a folder id
+  let folder = $state('all');
   let editing = $state<number | null>(null);
-  // Declared before `edit`, which runs while this component is still being set up when the page is opened with
-  // ?edit=<id>: a `let` further down would not exist yet.
   let unsubFailed = $state<number | null>(null);
   let busy = $state<Record<number, boolean>>({});
   let search = $state<HTMLInputElement>();
@@ -60,7 +59,14 @@
       .map((g) => ({ ...g, feeds: list.filter((f) => groupKey(f) === g.key), receipts: receipts.filter((r) => r.where === g.key) }))
       .filter((g) => g.feeds.length || g.receipts.length),
   );
-  const picked = $derived(data.feeds.filter((f) => sel[f.id]));
+  // Only what the filters show can be picked: a bulk action never reaches a row the user cannot see.
+  const picked = $derived(list.filter((f) => sel[f.id]));
+  $effect(() => {
+    const shown = new Set(list.map((f) => f.id));
+    untrack(() => {
+      for (const id of Object.keys(sel)) if (!shown.has(Number(id))) delete sel[Number(id)];
+    });
+  });
   // pausing needs a feed that runs, resuming one that is paused
   const canPause = $derived(picked.some((f) => f.enabled));
   const canResume = $derived(picked.some((f) => !f.enabled));
@@ -70,9 +76,11 @@
   const v = new Validator();
   let form = $state<HTMLFormElement>();
   let ed = $state({ url: '', title: '', folder: '', net: 'inherit', interval: 0 as number | null, enabled: true, fulltext: false, ua: '' });
-  let saving = $state(false);
+  const saving = new Task();
   // the result of trying the form once without saving (see `testFetch`)
   let tested = $state<FeedTest | 'running' | null>(null);
+  /** Counts changes to what a test tries: a result is only about the form it was started with. */
+  let tried = 0;
   function edit(f: Feed | null): void {
     arm.clear();
     v.reset();
@@ -94,16 +102,18 @@
   /** Fetch once with the address, network and User-Agent as the form has them now; nothing is saved. */
   // A result describes what was tried: once the address, network or User-Agent changes it is no longer about the form.
   function untested(): void {
+    tried++;
     if (tested !== 'running') tested = null;
   }
   async function testFetch(f: Feed): Promise<void> {
     if (tested === 'running') return;
     if (!v.check(form)) return untested();
     tested = 'running';
+    const mine = tried;
     try {
       const body = { ...(f.github ? {} : { url: ed.url.trim() }), ...network(ed.net), user_agent: ed.ua.trim() || null };
       const result = await api<FeedTest>('POST', `/feeds/${f.id}/test`, body);
-      if (editing === f.id) tested = result;
+      tested = editing === f.id && mine === tried ? result : null;
     } catch (e) {
       tested = null;
       toast(errorText(e));
@@ -117,49 +127,57 @@
         : (t.error ?? tr('站点返回 HTTP {status}（{ms} ms）', { status: String(t.status), ms: t.elapsed_ms }));
     return errorHint(t.error ?? `HTTP ${t.status}`) ? `${said} ${tr('换一种网络或 User-Agent 再试。')}` : said;
   }
-  // ?edit=<id> (from the reader's feed header) opens that feed's editor
-  const initial = data.feedById.get(Number(router.query.get('edit')));
-  if (initial) edit(initial);
+  // ?status=problems, ?folder=<id> and ?edit=<id> are requests from elsewhere (the sidebar, the Folders page, a feed's
+  // header, the palette). They apply when they arrive, also while this page is already open.
   $effect(() => {
-    if (initial) document.querySelector('.table__row.is-open')?.scrollIntoView({ block: 'center' });
+    const q = new URLSearchParams(router.search);
+    untrack(() => {
+      problemsOnly = q.get('status') === 'problems';
+      folder = q.get('folder') ?? 'all';
+      const f = data.feedById.get(Number(q.get('edit')));
+      if (!f || editing === f.id) return;
+      edit(f);
+      void tick().then(() => document.querySelector('.table__row.is-open')?.scrollIntoView({ block: 'center' }));
+    });
   });
   const focusEdit = (id: number): Promise<void> => tick().then(() => document.querySelector<HTMLElement>(`[data-edit="${id}"]`)?.focus());
 
-  async function save(ev: SubmitEvent, f: Feed): Promise<void> {
+  function save(ev: SubmitEvent, f: Feed): void {
     ev.preventDefault();
-    if (saving || !v.check(form)) return;
-    saving = true;
-    const url = ed.url.trim();
-    const moved = !f.github && url !== f.url;
-    try {
-      const min = Number(ed.interval) || 0;
-      data.putFeed(
-        await api<Feed>('PATCH', `/feeds/${f.id}`, {
-          title: ed.title.trim() || null,
-          folder_id: folderId(ed.folder),
-          ...network(ed.net),
-          enabled: ed.enabled,
-          interval: min ? min * 60 : null,
-          fulltext: ed.fulltext,
-          user_agent: ed.ua.trim() || null,
-          ...(moved ? { url } : {}),
-        }),
-      );
-      editing = null;
-      tested = null;
-      // a new address, route or User-Agent, or a resumed feed, is fetched right away: follow it to its result
-      if (moved || (ed.enabled && !f.enabled) || ed.net !== networkValue(f.proxy_mode, f.proxy_id) || ed.ua.trim() !== (f.user_agent ?? ''))
-        data.watchFetches();
-      flash(`f${f.id}`, moved ? tr('已保存，正在从新地址抓取') : tr('已保存'));
-      void focusEdit(f.id);
-    } catch (e) {
-      if (e instanceof ApiError && (e.code === 'duplicate' || e.code === 'invalid_url')) {
-        v.fail('ef-url', e.code === 'duplicate' ? tr('已经订阅了这个地址') : errorText(e));
-        document.getElementById('ef-url')?.focus();
-      } else toast(errorText(e));
-    } finally {
-      saving = false;
-    }
+    if (!v.check(form)) return;
+    // the form as submitted: another feed's editor may be open by the time the server answers
+    const sent = { ...ed, url: ed.url.trim(), ua: ed.ua.trim() };
+    const moved = !f.github && sent.url !== f.url;
+    void saving.run(async () => {
+      try {
+        const min = Number(sent.interval) || 0;
+        data.putFeed(
+          await api<Feed>('PATCH', `/feeds/${f.id}`, {
+            title: sent.title.trim() || null,
+            folder_id: folderId(sent.folder),
+            ...network(sent.net),
+            enabled: sent.enabled,
+            interval: min ? min * 60 : null,
+            fulltext: sent.fulltext,
+            user_agent: sent.ua || null,
+            ...(moved ? { url: sent.url } : {}),
+          }),
+        );
+        if (editing === f.id) {
+          editing = null;
+          tested = null;
+          void focusEdit(f.id);
+        }
+        // a new address, route or User-Agent, or a resumed feed, is fetched right away: follow it to its result
+        if (moved || (sent.enabled && !f.enabled) || sent.net !== networkValue(f.proxy_mode, f.proxy_id) || sent.ua !== (f.user_agent ?? ''))
+          data.watchFetches();
+        flash(`f${f.id}`, moved ? tr('已保存，正在从新地址抓取') : tr('已保存'));
+      } catch (e) {
+        if (e instanceof ApiError && (e.code === 'duplicate' || e.code === 'invalid_url'))
+          v.fail('ef-url', e.code === 'duplicate' ? tr('已经订阅了这个地址') : errorText(e));
+        else toast(errorText(e));
+      }
+    });
   }
   async function refresh(f: Feed, resume = false): Promise<void> {
     if (busy[f.id]) return;
@@ -187,7 +205,7 @@
   }
   let receipts = $state<Receipt[]>([]);
   let seq = 0;
-  let unsubBusy = $state(false);
+  const unsubbing = new Task();
 
   function receipt(feeds: Feed[], where: string): void {
     const r = { id: ++seq, feeds, where };
@@ -203,27 +221,27 @@
     wait(8000);
     void tick().then(() => document.querySelector<HTMLElement>(`[data-receipt="${r.id}"] button`)?.focus());
   }
-  async function unsubscribe(f: Feed): Promise<void> {
-    if (unsubBusy || !arm.ready()) return;
-    unsubBusy = true;
-    try {
-      await api('DELETE', `/feeds/${f.id}`);
-      data.feeds = data.feeds.filter((x) => x.id !== f.id);
-      delete sel[f.id];
-      editing = null;
-      void data.loadCounters();
-      receipt([f], groupKey(f));
-      announce(tr('已退订「{name}」，文章已删除', { name: f.title }));
-    } catch (e) {
-      unsubFailed = f.id;
-      void tick().then(() => document.querySelector<HTMLElement>('.table__edit [data-unsub]')?.focus());
-      announce(tr('退订失败：{error}', { error: errorText(e) }));
-    } finally {
-      unsubBusy = false;
-      arm.clear();
-    }
+  function unsubscribe(f: Feed): void {
+    if (!arm.ready()) return;
+    void unsubbing.run(async () => {
+      try {
+        await api('DELETE', `/feeds/${f.id}`);
+        data.removeFeeds([f.id]);
+        editing = null;
+        void data.loadCounters();
+        receipt([f], groupKey(f));
+        announce(tr('已退订「{name}」，文章已删除', { name: f.title }));
+      } catch (e) {
+        unsubFailed = f.id;
+        void tick().then(() => document.querySelector<HTMLElement>('.table__edit [data-unsub]')?.focus());
+        announce(tr('退订失败：{error}', { error: errorText(e) }));
+      } finally {
+        arm.clear();
+      }
+    });
   }
-  // Subscribes again with the same address and settings. The deleted articles do not come back, hence not "undo".
+  // Subscribes again with the same address and every setting the feed had. The deleted articles do not come back,
+  // hence not "undo".
   async function resubscribe(r: Receipt): Promise<void> {
     receipts = receipts.filter((x) => x.id !== r.id);
     let first: number | null = null;
@@ -236,7 +254,8 @@
           proxy_id: f.proxy_id,
           title: f.user_title,
         });
-        if (f.interval_override) n = await api<Feed>('PATCH', `/feeds/${n.id}`, { interval: f.interval_override });
+        if (f.interval_override || f.fulltext || f.user_agent || !f.enabled)
+          n = await api<Feed>('PATCH', `/feeds/${n.id}`, { interval: f.interval_override, fulltext: f.fulltext, user_agent: f.user_agent, enabled: f.enabled });
         data.putFeed(n);
         first ??= n.id;
       } catch (e) {
@@ -276,52 +295,42 @@
   const setNetwork = (value: string): Promise<void> => bulk(network(value), (n) => tr('已更新 {n} 个订阅的网络设置', { n }));
   const setEnabled = (on: boolean): Promise<void> =>
     bulk({ enabled: on }, (n) => (on ? tr('已恢复 {n} 个订阅，正在抓取', { n }) : tr('已暂停 {n} 个订阅', { n })));
-  let refreshing = $state(false);
-  async function bulkRefresh(): Promise<void> {
-    if (refreshing) return;
-    refreshing = true;
-    try {
-      await api('POST', '/feeds/bulk/refresh', { ids: ids() });
-      data.watchFetches();
-      flash('bulk', tr('已将 {n} 个订阅加入抓取队列', { n: picked.length }), 3200);
-    } catch (e) {
-      toast(errorText(e));
-    } finally {
-      refreshing = false;
-    }
-  }
+  const refreshing = new Task();
+  const bulkRefresh = (): Promise<unknown> =>
+    refreshing.run(async () => {
+      try {
+        await api('POST', '/feeds/bulk/refresh', { ids: ids() });
+        data.watchFetches();
+        flash('bulk', tr('已将 {n} 个订阅加入抓取队列', { n: picked.length }), 3200);
+      } catch (e) {
+        toast(errorText(e));
+      }
+    });
 
   // Many at once is heavier than one: a dialog that lists what will go, focus on Cancel, and from BULK_GATE up the number typed.
   const bv = new Validator();
   let bulkForm = $state<HTMLFormElement>();
   let bulkOpen = $state(false);
-  let bulkBusy = $state(false);
+  const bulkGoing = new Task();
   let typed = $state('');
-  async function bulkUnsubscribe(ev: SubmitEvent): Promise<void> {
+  function bulkUnsubscribe(ev: SubmitEvent): void {
     ev.preventDefault();
     const gone = picked;
-    if (bulkBusy || !gone.length) return;
-    if (gone.length >= BULK_GATE && typed.trim() !== String(gone.length)) {
-      bv.fail('bulk-n', tr('请输入 {n}', { n: gone.length }));
-      document.getElementById('bulk-n')?.focus();
-      return;
-    }
-    bulkBusy = true;
-    try {
-      await api('POST', '/feeds/bulk/delete', { ids: gone.map((f) => f.id) });
-      const dead = new Set(gone.map((f) => f.id));
-      data.feeds = data.feeds.filter((f) => !dead.has(f.id));
-      sel = {};
-      editing = null;
-      bulkOpen = false;
-      void data.loadCounters();
-      receipt(gone, 'top');
-      announce(tr('已退订 {n} 个订阅，文章已删除', { n: gone.length }));
-    } catch (e) {
-      toast(errorText(e));
-    } finally {
-      bulkBusy = false;
-    }
+    if (!gone.length) return;
+    if (gone.length >= BULK_GATE && typed.trim() !== String(gone.length)) return bv.fail('bulk-n', tr('请输入 {n}', { n: gone.length }));
+    void bulkGoing.run(async () => {
+      try {
+        await api('POST', '/feeds/bulk/delete', { ids: gone.map((f) => f.id) });
+        data.removeFeeds(gone.map((f) => f.id));
+        editing = null;
+        bulkOpen = false;
+        void data.loadCounters();
+        receipt(gone, 'top');
+        announce(tr('已退订 {n} 个订阅，文章已删除', { n: gone.length }));
+      } catch (e) {
+        toast(errorText(e));
+      }
+    });
   }
 </script>
 
@@ -533,7 +542,6 @@
                   <button
                     type="button"
                     class="btn"
-                    class:is-busy={tested === 'running'}
                     aria-busy={tested === 'running' || undefined}
                     aria-disabled={tested === 'running' || undefined}
                     onclick={() => testFetch(f)}><Icon id="activity" /><span class="btn__label">{tr('测试抓取')}</span></button
@@ -562,8 +570,7 @@
                     <button
                       type="button"
                       class="btn btn--danger-solid arm__go"
-                      class:is-busy={unsubBusy}
-                      aria-busy={unsubBusy || undefined}
+                      aria-busy={unsubbing.busy || undefined}
                       onclick={() => unsubscribe(f)}>{tr('确认退订')}</button
                     >
                   </div>
@@ -572,7 +579,7 @@
                     <button type="button" class="btn btn--danger" data-unsub onclick={() => ((unsubFailed = null), arm.set(key))}>{tr('退订')}</button>
                     <span class="spacer"></span>
                     <button type="button" class="btn" onclick={() => edit(null)}>{tr('取消')}</button>
-                    <button class="btn btn--primary" class:is-busy={saving} aria-busy={saving || undefined}>{tr('保存')}</button>
+                    <button class="btn btn--primary" aria-busy={saving.busy || undefined}>{tr('保存')}</button>
                   </div>
                 {/if}
               </form>
@@ -606,7 +613,7 @@
         <button type="button" class="btn btn--sm btn--quiet" aria-disabled={!canResume || undefined} onclick={() => canResume && setEnabled(true)}
           >{tr('恢复抓取')}</button
         >
-        <button type="button" class="btn btn--sm btn--quiet" class:is-busy={refreshing} aria-busy={refreshing || undefined} onclick={bulkRefresh}
+        <button type="button" class="btn btn--sm btn--quiet" aria-busy={refreshing.busy || undefined} onclick={bulkRefresh}
           >{tr('立即刷新')}</button
         >
         <span class="bulkbar__sep" aria-hidden="true"></span>
@@ -637,7 +644,7 @@
 <Modal
   open={bulkOpen}
   labelledby="bulk-title"
-  dismissable={!bulkBusy}
+  dismissable={!bulkGoing.busy}
   onclose={() => (bulkOpen = false)}
   onopen={(d) => d.querySelector<HTMLElement>('[data-cancel]')?.focus()}
 >
@@ -664,7 +671,7 @@
     </div>
     <div class="dialog__foot">
       <button type="button" class="btn" data-cancel onclick={() => (bulkOpen = false)}>{tr('取消')}</button>
-      <button class="btn btn--danger-solid" class:is-busy={bulkBusy} aria-busy={bulkBusy || undefined}
+      <button class="btn btn--danger-solid" aria-busy={bulkGoing.busy || undefined}
         >{tr('退订 {n} 个订阅', { n: picked.length })}</button
       >
     </div>

@@ -11,6 +11,7 @@
   import { data } from '../lib/stores/data.svelte';
   import { entries, type Scope } from '../lib/stores/entries.svelte';
   import { shell } from '../lib/stores/shell.svelte';
+  import { Task } from '../lib/task.svelte';
   import { announce, arm, toast } from '../lib/ui.svelte';
   import Article from '../reader/Article.svelte';
   import ListPane from '../reader/ListPane.svelte';
@@ -20,7 +21,9 @@
   const drawer = new MediaQuery('(width < 64em)');
   let navOpen = $state(false);
   let zen = $state(false);
-  let reloading = $state(false);
+  /** Key of the scope whose refresh is running: another scope can start its own. */
+  let refreshing = $state<string | null>(null);
+  const marking = new Task();
   let root = $state<HTMLElement>();
   let menuBtn = $state<HTMLButtonElement>();
   let zenBtn = $state<HTMLButtonElement>();
@@ -54,11 +57,11 @@
           ? (data.folderUnread[scope.folderId] ?? 0)
           : data.unread,
   );
-  const entry = $derived(entryId == null ? null : (entries.find(entryId) ?? (entries.detail?.id === entryId ? entries.detail : null)));
+  const entry = $derived(entryId == null ? null : (entries.find(entryId) ?? entries.detailOf(entryId)));
   const idx = $derived(entry ? entries.items.findIndex((e) => e.id === entry.id) : -1);
   const zenOn = $derived(zen && !!entry);
   // the open entry shows its full text
-  const full = $derived(entries.detail?.id === entryId && !!entries.detail?.full_html && entries.showFull);
+  const full = $derived(!!entries.detailOf(entryId)?.full_html && entries.showFull);
 
   $effect(() => {
     document.title = `${title} · NanoRSS`;
@@ -171,30 +174,39 @@
   // In a feed, refreshing fetches the feed now (resuming a paused one when asked), then reloads the list.
   async function reload(resume = false): Promise<void> {
     const s = scope;
-    if (!s || reloading) return;
-    reloading = true;
-    const feed = s.feedId != null ? data.feedById.get(s.feedId) : undefined;
-    if (feed && (feed.enabled || resume)) await refreshFeed(feed, resume, 'feed');
-    await attempt(() => Promise.all([entries.load(s, true), data.loadCounters(), data.loadFeeds()]));
-    reloading = false;
+    const key = scopeKey;
+    if (!s || refreshing === key) return;
+    refreshing = key;
+    try {
+      const feed = s.feedId != null ? data.feedById.get(s.feedId) : undefined;
+      if (feed && (feed.enabled || resume)) await refreshFeed(feed, resume);
+      // The fetch can take a while. If the reader moved on meanwhile, that scope has loaded its own list:
+      // loading this one now would put the wrong entries under its title.
+      if (key === scopeKey) await attempt(() => Promise.all([entries.load(s, true), data.loadCounters(), data.loadFeeds()]));
+    } finally {
+      if (refreshing === key) refreshing = null;
+    }
   }
-  // The list itself shows the result (it empties, or every row turns read): no toast.
-  function doMarkAll(): Promise<void> {
+  // The list itself shows the result (it empties, or every row turns read): no toast. One run at a time, whether
+  // it comes from the button, the shortcut or the palette.
+  function doMarkAll(): Promise<unknown> {
     const s = scope;
     if (!s) return Promise.resolve();
-    return attempt(async () => {
-      const n = await entries.markAllRead();
-      if (entryId) router.navigate(href({ entry: null }), { replace: true });
-      if (s.view === 'unread') await entries.load(s, true);
-      announce(tr('已将 {n} 篇标为已读', { n }));
-    });
+    return marking.run(() =>
+      attempt(async () => {
+        const n = await entries.markAllRead();
+        if (entryId) router.navigate(href({ entry: null }), { replace: true });
+        if (s.view === 'unread') await entries.load(s, true);
+        announce(tr('已将 {n} 篇标为已读', { n }));
+      }),
+    );
   }
   // From the shortcut or the palette: the first call arms the button, a second one confirms.
   function markAll(): void {
     const s = scope;
     if (!s || s.view === 'starred' || !count) return;
     if (!arm.is('markall')) arm.set('markall');
-    else if (arm.ready()) void doMarkAll().finally(() => arm.clear());
+    else if (arm.ready() && !marking.busy) void doMarkAll().finally(() => arm.clear());
   }
 
   function act(a: Action): void {
@@ -218,7 +230,8 @@
       case 'zen':
         return toggleZen();
       case 'fulltext':
-        if (entry?.url) void entries.toggleFull().then(() => announce(entries.fullError ? tr('无法抓取全文') : full ? tr('已抓取全文') : tr('已显示 Feed 原文')));
+        if (entry?.url)
+          void entries.toggleFull().then(() => announce(entries.full.is === 'failed' ? tr('无法抓取全文') : full ? tr('已抓取全文') : tr('已显示 Feed 原文')));
         return;
       case 'mark-all-read':
         return markAll();
@@ -240,7 +253,7 @@
   $effect(() => shortcuts(() => data.settings?.keyboard_shortcuts ?? true, act));
   $effect(() => {
     shell.reader = {
-      canMarkAll: () => scope?.view !== 'starred',
+      canMarkAll: () => scope?.view !== 'starred' && count > 0,
       markAll,
       reload: () => void reload(),
       hasEntry: () => !!entry,
@@ -275,7 +288,8 @@
       {count}
       {entryId}
       {navOpen}
-      {reloading}
+      reloading={refreshing === scopeKey}
+      marking={marking.busy}
       bind:menuBtn
       onmenu={() => (navOpen = true)}
       onreload={(resume) => void reload(resume)}
@@ -286,7 +300,7 @@
   {/if}
   <Article
     {entry}
-    detail={entries.detail?.id === entryId ? entries.detail : null}
+    detail={entries.detailOf(entryId)}
     prev={idx > 0 ? entries.items[idx - 1] : undefined}
     next={idx >= 0 ? entries.items[idx + 1] : undefined}
     pos={idx + 1}
@@ -299,8 +313,8 @@
     onstar={toggleStar}
     onzen={toggleZen}
     {full}
-    fullBusy={entries.fullBusy}
-    fullError={entries.fullError}
+    fullBusy={entries.full.is === 'fetching'}
+    fullError={entries.full.is === 'failed' ? errorText(entries.full.error) : null}
     onfull={() => act('fulltext')}
   />
 </div>

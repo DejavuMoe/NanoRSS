@@ -1,0 +1,23 @@
+# State models
+
+Plain TypeScript: no runes, no DOM, no imports from `.svelte` or `.svelte.ts` files. Everything a model needs
+from outside (the API, counters, settings) is passed in, so `node --test` runs it as it is (`pnpm test`).
+
+| File | What it decides |
+|---|---|
+| `entries.ts` | The reader's list (`ListState`), the open entry (`DetailState`), its full text (`FullState`), optimistic read / star |
+| `boot.ts` | The one phase the app is in before the reader: starting, failed, setup, signed out, loading, ready |
+| `async.ts` | `latest()`: only the newest request writes its answer. `single()`: an action runs once at a time |
+
+Conventions:
+
+- A status is a discriminated union on `is` (`{ is: 'failed'; error }`), never a set of booleans. Views switch on
+  it; a state that cannot be drawn should not be representable.
+- Errors are stored as thrown. The view words them with `errorText()`, so they follow the interface language.
+- A store wraps a model in `$state` (`stores/entries.svelte.ts`). Components read the state and call the methods;
+  they do not keep a second copy of it.
+- An answer may only be written by the request that is still current: take `current = seq.begin()` before the
+  `await`, check `current()` after it.
+- A control that runs one action at a time uses `Task` (`../task.svelte.ts`) and shows `task.busy` as `aria-busy`.
+  The stylesheet draws the busy state from that attribute; there is no busy class.
+- Every transition that guards against a race has a test named after what the user would have seen.

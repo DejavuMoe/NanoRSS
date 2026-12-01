@@ -118,7 +118,8 @@
       <div class="artbar__nav">
         <IconButton icon="chevron-up" label={tr('上一篇')} key="k" disabled={!prev} onclick={() => onstep(-1)} />
         <IconButton icon="chevron-down" label={tr('下一篇')} key="j" disabled={!next} onclick={() => onstep(1)} />
-        <span class="artbar__pos">{pos} / {total}</span>
+        <!-- an entry that left the list (read, then the unread list reloaded) has no position in it -->
+        <span class="artbar__pos">{#if pos}{pos} / {total}{/if}</span>
       </div>
       <div class="artbar__acts">
         <button type="button" class="act" data-tip={readLabel} data-tip-key="m" aria-keyshortcuts="m" onclick={onread}

@@ -16,6 +16,7 @@
   import Icon from '../ui/Icon.svelte';
   import IconButton from '../ui/IconButton.svelte';
   import Modal from '../ui/Modal.svelte';
+  import Rich from '../ui/Rich.svelte';
 
   const GITHUB_RE = /^(?:https?:\/\/github\.com\/)?([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/;
   const KINDS = [
@@ -52,8 +53,8 @@
   const gh = $derived(step === 'input' ? GITHUB_RE.exec(value.trim()) : null);
   const open = $derived(shell.dialog === 'add');
 
-  function done(feed: Feed, name: string): void {
-    shell.close();
+  function done(feed: Feed, name: string, mine: boolean): void {
+    if (mine) shell.close();
     void Promise.all([data.loadFeeds(), data.loadCounters()]);
     toast(name, { label: tr('查看'), run: () => router.navigate(`/feed/${feed.id}`) });
   }
@@ -63,25 +64,33 @@
     if (busy || !v.check(form)) return;
     busy = true;
     const where = { folder_id: folderId(folder), ...network(net) };
+    // An answer belongs to the dialog that asked. Once that one was closed (and maybe opened again, empty), a
+    // subscription still counts, but nothing of the answer is put into the form.
+    const opened = shell.addSeq;
+    const mine = (): boolean => opened === shell.addSeq && shell.dialog === 'add';
     try {
       if (gh) {
         const repo = `${gh[1]}/${gh[2]}`;
         const feeds = await api<Feed[]>('POST', '/github/repos', { repo, sources: kinds.map((kind) => ({ kind })), ...where });
-        done(feeds[0]!, tr('已订阅 {repo} 的 {kinds}', { repo, kinds: KINDS.filter((k) => kinds.includes(k[0])).map((k) => k[1]).join(', ') }));
+        // repositories are only queued by the server: follow their first fetch
+        data.watchFetches();
+        done(feeds[0]!, tr('已订阅 {repo} 的 {kinds}', { repo, kinds: KINDS.filter((k) => kinds.includes(k[0])).map((k) => k[1]).join(', ') }), mine());
       } else if (step === 'input') {
         const r = await api<{ candidates: Candidate[] }>('POST', '/feeds/discover', { url: value.trim(), ...network(net) });
+        if (!mine()) return;
         candidates = r.candidates;
         chosen = r.candidates[0]?.url ?? '';
         step = 'found';
       } else {
         const feed = await api<Feed>('POST', '/feeds', { url: chosen, ...where });
-        done(feed, tr('已订阅 {name}', { name: feed.title }));
+        done(feed, tr('已订阅 {name}', { name: feed.title }), mine());
       }
     } catch (e) {
+      if (!mine()) return;
       step = 'input';
       v.fail('add-url', errorText(e));
     } finally {
-      busy = false;
+      if (opened === shell.addSeq) busy = false;
     }
   }
 </script>
@@ -93,7 +102,7 @@
   </div>
 {/snippet}
 {#snippet primary(label: string)}
-  <button class="btn btn--primary" class:is-busy={busy} aria-busy={busy || undefined} aria-disabled={busy || undefined}>{label}</button>
+  <button class="btn btn--primary" aria-busy={busy || undefined} aria-disabled={busy || undefined}>{label}</button>
 {/snippet}
 
 <Modal
@@ -110,7 +119,7 @@
     </div>
     <div class="dialog__body">
       <Field id="add-url" label={tr('网址或 GitHub 仓库')} error={v.errors['add-url']}>
-        {#snippet hint()}{#each tr('Feed 地址、网站首页，或 {example}').split('{example}') as part, i (i)}{#if i}<code>owner/repo</code>{/if}{part}{/each}{/snippet}
+        {#snippet hint()}<Rich text={tr('Feed 地址、网站首页，或 {example}')}><code>owner/repo</code></Rich>{/snippet}
         <input
           class="input"
           id="add-url"
@@ -129,9 +138,7 @@
       </Field>
       {#if gh}
         <p class="detected">
-          <Icon id="branch" /><span
-            >{#each tr('GitHub 仓库 {repo}').split('{repo}') as part, i (i)}{#if i}<strong>{gh[1]}/{gh[2]}</strong>{/if}{part}{/each}</span
-          >
+          <Icon id="branch" /><span><Rich text={tr('GitHub 仓库 {repo}')}><strong>{gh[1]}/{gh[2]}</strong></Rich></span>
         </p>
         <fieldset>
           <legend class="legend">{tr('子源')}</legend>
@@ -174,7 +181,7 @@
       {/if}
     </div>
     <div class="dialog__foot">
-      {#if step === 'found' && !gh}
+      {#if step === 'found'}
         <button type="button" class="btn" onclick={() => (step = 'input')}>{tr('返回')}</button>{@render primary(trc('verb', '订阅'))}
       {:else}
         <button type="button" class="btn" onclick={() => shell.close()}>{tr('取消')}</button>{@render primary(

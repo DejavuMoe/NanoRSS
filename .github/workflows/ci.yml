@@ -97,6 +97,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm audit --audit-level high
       - run: pnpm check
+      - run: pnpm test
       - run: pnpm build
       - name: Bundle budget (JS+CSS gzip <= 88 KiB)
         run: |

@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { api, ApiError } from '../../lib/api/client';
   import type { Proxy, ProxyScheme, ProxyTest } from '../../lib/api/types';
   import { errorText } from '../../lib/errors';
   import { tr } from '../../lib/i18n.svelte';
   import { data } from '../../lib/stores/data.svelte';
+  import { Task } from '../../lib/task.svelte';
   import { announce, toast } from '../../lib/ui.svelte';
   import { Validator } from '../../lib/validate.svelte';
   import Confirm from '../../ui/Confirm.svelte';
@@ -15,6 +16,7 @@
   import NumInput from '../../ui/NumInput.svelte';
   import PageHead from '../../ui/PageHead.svelte';
   import PassInput from '../../ui/PassInput.svelte';
+  import Rich from '../../ui/Rich.svelte';
   import Seg from '../../ui/Seg.svelte';
 
   const IDENT = { autocorrect: 'off', autocapitalize: 'none', spellcheck: false } as const;
@@ -38,9 +40,13 @@
   // null: closed; 0: adding; id: editing that proxy
   let editing = $state<number | null>(null);
   let f = $state(blank());
-  let busy = $state(false);
+  const saving = new Task();
   let tests = $state<Record<number, ProxyTest | 'running'>>({});
   let blocked = $state<number | null>(null);
+
+  // "N feeds use it" and "default" change on other pages: read them again on arrival
+  const reload = (): Promise<void> => data.loadProxies().catch(() => {});
+  onMount(reload);
 
   async function openForm(p: Proxy | null): Promise<void> {
     if (editing != null && editing === (p?.id ?? 0)) {
@@ -53,25 +59,26 @@
     await tick();
     document.getElementById('px-name')?.focus();
   }
-  async function save(ev: SubmitEvent): Promise<void> {
+  function save(ev: SubmitEvent): void {
     ev.preventDefault();
-    if (busy || !v.check(form)) return;
-    busy = true;
+    if (!v.check(form)) return;
     const body: Record<string, unknown> = { name: f.name.trim(), scheme: f.scheme, host: f.host.trim(), port: f.port, username: f.username.trim() || null };
     if (f.password) body.password = f.password;
-    try {
-      if (editing) await api<Proxy>('PATCH', `/proxies/${editing}`, body);
-      else await api<Proxy>('POST', '/proxies', body);
-      // an edited proxy makes the server retry the feeds that were failing
-      if (editing) data.watchFetches();
-      editing = null;
-      await data.loadProxies();
-      announce(tr('已保存'));
-    } catch (e) {
-      toast(errorText(e));
-    } finally {
-      busy = false;
-    }
+    void saving.run(async () => {
+      try {
+        if (editing) {
+          await api<Proxy>('PATCH', `/proxies/${editing}`, body);
+          // an edited proxy makes the server retry the feeds that were failing; an earlier test was of the old one
+          data.watchFetches();
+          delete tests[editing];
+        } else await api<Proxy>('POST', '/proxies', body);
+        editing = null;
+        await reload();
+        announce(tr('已保存'));
+      } catch (e) {
+        toast(errorText(e));
+      }
+    });
   }
   async function test(p: Proxy): Promise<void> {
     if (tests[p.id] === 'running') return;
@@ -83,20 +90,18 @@
     }
   }
   async function remove(p: Proxy): Promise<void> {
-    const back = (): Promise<void> => tick().then(() => document.querySelector<HTMLElement>(`[data-del="${p.id}"]`)?.focus());
-    if (p.feeds_using || p.is_default) {
-      blocked = p.id;
-      return back();
-    }
     try {
       await api('DELETE', `/proxies/${p.id}`);
-      await data.loadProxies();
+      await reload();
       document.querySelector<HTMLElement>('.pagehead__actions .btn')?.focus();
       announce(tr('已删除代理 {name}', { name: p.name }));
     } catch (e) {
-      if (e instanceof ApiError && e.code === 'in_use') blocked = p.id;
-      else toast(errorText(e));
-      void back();
+      // the server knows who uses it; show its current numbers with the refusal
+      if (e instanceof ApiError && e.code === 'in_use') {
+        await reload();
+        blocked = p.id;
+      } else toast(errorText(e));
+      void tick().then(() => document.querySelector<HTMLElement>(`[data-del="${p.id}"]`)?.focus());
     }
   }
 </script>
@@ -114,7 +119,7 @@
     <div class="group__card">
       <div class="group__body">
         <p class="form__legend">
-          {#each tr('带 {mark} 的为必填项。').split('{mark}') as part, i (i)}{#if i}<span aria-hidden="true">*</span>{/if}{part}{/each}
+          <Rich text={tr('带 {mark} 的为必填项。')}><span aria-hidden="true">*</span></Rich>
         </p>
         <div class="formgrid">
           <Field id="px-name" label={tr('名称')} req error={v.errors['px-name']}>
@@ -143,7 +148,7 @@
         <p class="group__footnote">{tr('保存后可以在列表中测试连接。')}</p>
         <div class="group__actions">
           <button type="button" class="btn" onclick={() => (editing = null)}>{tr('取消')}</button>
-          <button class="btn btn--primary" class:is-busy={busy} aria-busy={busy || undefined}>{editing ? tr('保存') : tr('添加代理')}</button>
+          <button class="btn btn--primary" aria-busy={saving.busy || undefined}>{editing ? tr('保存') : tr('添加代理')}</button>
         </div>
       </div>
     </div>

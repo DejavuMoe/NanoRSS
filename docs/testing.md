@@ -13,6 +13,7 @@
 | 规模测试 | `src/store/scale_tests.rs`（`#[ignore]`） | CI `scale` 作业 | 500 订阅 / 50 万条目下时间线 p95 < 50 ms |
 | 镜像与预算 | `.github/workflows/ci.yml` 的 `image` 作业 | CI | 镜像体积、空闲内存、冷启动、加固容器冒烟 |
 | 前端 | `web/` | `pnpm check`、CI `web` 作业 | 类型检查与包体预算 |
+| 前端状态模型 | `web/src/lib/model/*.test.ts` | `pnpm test`（`node --test`，无额外依赖）、CI `web` 作业 | 列表 / 文章 / 全文 / 启动阶段的状态迁移与竞态：过期响应不覆盖新状态、乐观更新失败回滚 |
 
 ## 性质测试
 
@@ -38,6 +39,15 @@
 
 其他已修复问题用示例测试覆盖：代理主机名不能作为抓取目标（`proxy_host_exemption_never_covers_targets`）、
 同主机排队不占全局名额（`a_busy_host_never_holds_global_permits`）。
+
+## 前端状态模型测试
+
+`web/src/lib/model/` 下是不依赖 Svelte 与 DOM 的纯 TypeScript 状态模型（约定见该目录的 `README.md`），外部依赖
+（API、计数器、设置）由调用方注入。测试用 Node 自带的 `node:test` 直接运行 `.ts`（Node 的类型擦除），不引入测试框架；
+`tsconfig.test.json` 单独为测试文件提供 Node 类型，应用代码看不到它们。
+
+- 用手动决定完成顺序的假 API（`testing.ts` 的 `deferred`）复现“后发先至”，测试名写用户会看到的现象。
+- 修复前端竞态或状态错误时，先把迁移写进模型，再补一条在修复前失败的用例。
 
 ## 回归规则
 
