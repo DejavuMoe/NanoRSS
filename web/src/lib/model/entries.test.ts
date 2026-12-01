@@ -1,0 +1,306 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { EntryDetail, EntryPage, EntrySummary } from '../api/types';
+import { createEntries, type EntriesIO } from './entries.ts';
+import { deferred } from './testing.ts';
+
+const entry = (id: number, over: Partial<EntryDetail> = {}): EntryDetail => ({
+  id,
+  feed_id: 1,
+  title: `entry ${id}`,
+  url: `https://feed.example/${id}`,
+  author: null,
+  summary_text: null,
+  published_at: null,
+  sort_at: 1000 - id,
+  read: false,
+  starred: false,
+  enclosures: null,
+  updated_at: null,
+  feed_title: 'Feed',
+  content_html: '<p>text</p>',
+  full_html: null,
+  ...over,
+});
+const page = (ids: number[], next: string | null = null): EntryPage => ({ items: ids.map((id) => entry(id) as EntrySummary), next_cursor: next, newest_cursor: 'newest' });
+
+/** An API whose answers are given by hand, in any order. */
+function harness(markReadOnOpen = false) {
+  const calls: { method: string; path: string; body?: unknown; resolve: (v: unknown) => void; reject: (e: unknown) => void }[] = [];
+  const counters = { unread: 10, starred: 0, recounts: 0 };
+  const io: EntriesIO = {
+    api: <T>(method: string, path: string, body?: unknown) => {
+      const d = deferred<unknown>();
+      calls.push({ method, path, body, resolve: d.resolve, reject: d.reject });
+      return d.promise as Promise<T>;
+    },
+    unread: (_feed, delta) => (counters.unread += delta),
+    starred: (delta) => (counters.starred += delta),
+    recount: async () => {
+      counters.recounts++;
+    },
+    markReadOnOpen: () => markReadOnOpen,
+  };
+  const entries = createEntries(io);
+  /** The pending call whose path contains `part`. */
+  const call = (part: string) => {
+    const c = calls.find((x) => `${x.method} ${x.path}`.includes(part));
+    assert.ok(c, `no call matching ${part}: ${calls.map((x) => `${x.method} ${x.path}`).join(', ')}`);
+    calls.splice(calls.indexOf(c), 1);
+    return c;
+  };
+  return { entries, call, calls, counters };
+}
+const settle = (): Promise<void> => new Promise((r) => setImmediate(r));
+
+test('load: the first page arrives and the list is ready', async () => {
+  const { entries, call } = harness();
+  const done = entries.load({ view: 'unread' });
+  assert.equal(entries.list.is, 'loading');
+  call('GET /entries?view=unread').resolve(page([1, 2], 'c2'));
+  await done;
+  assert.equal(entries.list.is, 'ready');
+  assert.deepEqual(entries.items.map((e) => e.id), [1, 2]);
+  assert.equal(entries.next, 'c2');
+  assert.equal(entries.newest, 'newest');
+});
+
+test('load: the answer for a scope the reader has left never replaces the current list', async () => {
+  const { entries, call } = harness();
+  const a = entries.load({ view: 'all', feedId: 1 });
+  const b = entries.load({ view: 'all', feedId: 2 });
+  call('feed_id=2').resolve(page([20, 21]));
+  await b;
+  call('feed_id=1').resolve(page([10, 11]));
+  await a;
+  assert.deepEqual(entries.scope, { view: 'all', feedId: 2 });
+  assert.deepEqual(entries.items.map((e) => e.id), [20, 21]);
+  assert.equal(entries.list.is, 'ready');
+});
+
+test('load: a failure is a state of its own and keeps the error as thrown', async () => {
+  const { entries, call } = harness();
+  const done = entries.load({ view: 'unread' });
+  const boom = new Error('boom');
+  call('GET /entries').reject(boom);
+  await done;
+  assert.deepEqual(entries.list, { is: 'failed', error: boom });
+});
+
+test('reload: the items stay on screen while the same scope loads again', async () => {
+  const { entries, call } = harness();
+  const first = entries.load({ view: 'unread' });
+  call('GET /entries').resolve(page([1, 2]));
+  await first;
+  const again = entries.load({ view: 'unread' }, true);
+  assert.equal(entries.list.is, 'reloading');
+  assert.equal(entries.items.length, 2);
+  call('GET /entries').resolve(page([3]));
+  await again;
+  assert.deepEqual(entries.items.map((e) => e.id), [3]);
+});
+
+test('more: the next page is appended once, without entries already listed', async () => {
+  const { entries, call, calls } = harness();
+  const first = entries.load({ view: 'all' });
+  call('GET /entries').resolve(page([1, 2], 'c2'));
+  await first;
+  const more = entries.more();
+  assert.equal(entries.list.is, 'more');
+  void entries.more(); // a second request while one is on its way is ignored
+  assert.equal(calls.length, 1);
+  call('cursor=c2').resolve(page([2, 3]));
+  await more;
+  assert.deepEqual(entries.items.map((e) => e.id), [1, 2, 3]);
+  assert.equal(entries.next, null);
+  assert.equal(entries.list.is, 'ready');
+});
+
+test('more: a failed page keeps the list and can be asked for again', async () => {
+  const { entries, call } = harness();
+  const first = entries.load({ view: 'all' });
+  call('GET /entries').resolve(page([1], 'c2'));
+  await first;
+  const more = entries.more();
+  call('cursor=c2').reject(new Error('offline'));
+  await more;
+  assert.equal(entries.list.is, 'more-failed');
+  assert.equal(entries.items.length, 1);
+  const retry = entries.more();
+  call('cursor=c2').resolve(page([2]));
+  await retry;
+  assert.deepEqual(entries.items.map((e) => e.id), [1, 2]);
+});
+
+test('more: a page that arrives after the scope changed is dropped', async () => {
+  const { entries, call } = harness();
+  const first = entries.load({ view: 'all' });
+  call('GET /entries').resolve(page([1], 'c2'));
+  await first;
+  const more = entries.more();
+  const other = entries.load({ view: 'starred' });
+  call('view=starred').resolve(page([9]));
+  await other;
+  call('cursor=c2').resolve(page([2]));
+  await more;
+  assert.deepEqual(entries.items.map((e) => e.id), [9]);
+});
+
+test('open: loading, then ready; moving the highlight meanwhile does not lose the article', async () => {
+  const { entries, call } = harness();
+  const done = entries.open(5);
+  assert.deepEqual(entries.detail, { is: 'loading', id: 5 });
+  entries.selectedId = 6; // n / p while the article is on its way
+  call('GET /entries/5').resolve(entry(5));
+  await done;
+  assert.equal(entries.detailOf(5)?.id, 5);
+});
+
+test('open: of two articles opened in a row, only the last one is shown', async () => {
+  const { entries, call } = harness();
+  const a = entries.open(5);
+  const b = entries.open(6);
+  call('GET /entries/6').resolve(entry(6));
+  await b;
+  call('GET /entries/5').resolve(entry(5));
+  await a;
+  assert.equal(entries.detailOf(6)?.id, 6);
+  assert.equal(entries.detailOf(5), null);
+});
+
+test('open: a failure names the entry that could not be loaded', async () => {
+  const { entries, call } = harness();
+  const done = entries.open(5);
+  const gone = new Error('gone');
+  call('GET /entries/5').reject(gone);
+  await done;
+  assert.deepEqual(entries.detail, { is: 'failed', id: 5, error: gone });
+});
+
+test('open: closing while the article loads drops the answer', async () => {
+  const { entries, call } = harness();
+  const done = entries.open(5);
+  entries.close();
+  call('GET /entries/5').resolve(entry(5));
+  await done;
+  assert.deepEqual(entries.detail, { is: 'none' });
+});
+
+test('open: marks the entry read when the setting says so, and a refusal leaves it open and unread', async () => {
+  const { entries, call, counters } = harness(true);
+  const first = entries.load({ view: 'unread' });
+  call('GET /entries?').resolve(page([5]));
+  await first;
+  const done = entries.open(5);
+  call('GET /entries/5').resolve(entry(5));
+  await settle();
+  assert.equal(entries.find(5)?.read, true);
+  assert.equal(counters.unread, 9);
+  call('PATCH /entries/5').reject(new Error('no'));
+  await done;
+  assert.equal(entries.detailOf(5)?.id, 5);
+  assert.equal(entries.find(5)?.read, false);
+  assert.equal(counters.unread, 10);
+});
+
+test('full text: fetched for the open entry, then shown', async () => {
+  const { entries, call } = harness();
+  const opened = entries.open(5);
+  call('GET /entries/5').resolve(entry(5));
+  await opened;
+  const done = entries.toggleFull();
+  assert.equal(entries.full.is, 'fetching');
+  call('POST /entries/5/fulltext').resolve(entry(5, { full_html: '<p>all of it</p>' }));
+  await done;
+  assert.equal(entries.full.is, 'idle');
+  assert.equal(entries.detailOf(5)?.full_html, '<p>all of it</p>');
+  assert.equal(entries.showFull, true);
+  await entries.toggleFull(); // now it only switches between the two texts
+  assert.equal(entries.showFull, false);
+});
+
+test('full text: the next entry is not busy with the previous entry\'s fetch, and that answer is dropped', async () => {
+  const { entries, call } = harness();
+  const a = entries.open(5);
+  call('GET /entries/5').resolve(entry(5));
+  await a;
+  const fetching = entries.toggleFull();
+  const b = entries.open(6);
+  assert.equal(entries.full.is, 'idle');
+  call('GET /entries/6').resolve(entry(6));
+  await b;
+  call('POST /entries/5/fulltext').resolve(entry(5, { full_html: '<p>five</p>' }));
+  await fetching;
+  assert.equal(entries.detailOf(6)?.full_html, null);
+  assert.equal(entries.full.is, 'idle');
+});
+
+test('full text: a failure is kept until the next attempt', async () => {
+  const { entries, call } = harness();
+  const opened = entries.open(5);
+  call('GET /entries/5').resolve(entry(5));
+  await opened;
+  const done = entries.toggleFull();
+  const err = new Error('HTTP 403');
+  call('POST /entries/5/fulltext').reject(err);
+  await done;
+  assert.deepEqual(entries.full, { is: 'failed', error: err });
+});
+
+test('read: changes at once, and is taken back with the counters read again when the server refuses', async () => {
+  const { entries, call, counters } = harness();
+  const first = entries.load({ view: 'unread' });
+  call('GET /entries').resolve(page([1]));
+  await first;
+  const done = entries.setRead(1, true);
+  assert.equal(entries.find(1)?.read, true);
+  assert.equal(counters.unread, 9);
+  call('PATCH /entries/1').reject(new Error('no'));
+  await assert.rejects(done);
+  assert.equal(entries.find(1)?.read, false);
+  assert.equal(counters.unread, 10);
+  assert.equal(counters.recounts, 1);
+});
+
+test('read: an older refusal does not undo a newer change', async () => {
+  const { entries, call, counters } = harness();
+  const first = entries.load({ view: 'unread' });
+  call('GET /entries').resolve(page([1]));
+  await first;
+  const on = entries.setRead(1, true);
+  const off = entries.setRead(1, false);
+  const [patchOn, patchOff] = [call('PATCH /entries/1'), call('PATCH /entries/1')];
+  assert.deepEqual(patchOn.body, { read: true });
+  patchOn.reject(new Error('no'));
+  await assert.rejects(on);
+  patchOff.resolve(undefined);
+  await off;
+  assert.equal(entries.find(1)?.read, false);
+  assert.equal(counters.unread, 10);
+});
+
+test('star: counted separately from unread', async () => {
+  const { entries, call, counters } = harness();
+  const first = entries.load({ view: 'all' });
+  call('GET /entries').resolve(page([1]));
+  await first;
+  const done = entries.setStarred(1, true);
+  call('PATCH /entries/1').resolve(undefined);
+  await done;
+  assert.equal(entries.find(1)?.starred, true);
+  assert.deepEqual([counters.starred, counters.unread], [1, 10]);
+});
+
+test('mark all read: sends the scope and the newest position seen, then every listed entry is read', async () => {
+  const { entries, call, counters } = harness();
+  const first = entries.load({ view: 'unread', folderId: 3 });
+  call('GET /entries').resolve(page([1, 2]));
+  await first;
+  const done = entries.markAllRead();
+  const post = call('POST /entries/mark-read');
+  assert.deepEqual(post.body, { scope: { view: 'unread', feed_id: null, folder_id: 3 }, before: 'newest' });
+  post.resolve({ marked: 2 });
+  assert.equal(await done, 2);
+  assert.ok(entries.items.every((e) => e.read));
+  assert.equal(counters.recounts, 1);
+});

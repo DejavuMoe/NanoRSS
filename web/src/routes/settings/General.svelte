@@ -7,6 +7,7 @@
   import { i18n, tr, type LangPref } from '../../lib/i18n.svelte';
   import type { Opt } from '../../lib/options';
   import { data } from '../../lib/stores/data.svelte';
+  import { Task } from '../../lib/task.svelte';
   import { applyTheme, theme, type Theme } from '../../lib/theme.svelte';
   import { announce, toast } from '../../lib/ui.svelte';
   import { Validator } from '../../lib/validate.svelte';
@@ -16,6 +17,7 @@
   import Notice from '../../ui/Notice.svelte';
   import NumInput from '../../ui/NumInput.svelte';
   import PageHead from '../../ui/PageHead.svelte';
+  import Rich from '../../ui/Rich.svelte';
   import Savebar from '../../ui/Savebar.svelte';
   import Seg from '../../ui/Seg.svelte';
   import Srow from '../../ui/Srow.svelte';
@@ -35,12 +37,10 @@
   let base = $state(pick(data.settings!));
   let s = $state(pick(data.settings!));
   let status = $state<SystemStatus | null>(null);
-  let busy = $state(false);
-  let backingUp = $state(false);
+  const saving = new Task();
+  const backingUp = new Task();
   let backedUp = $state<Backup | null>(null);
   const REPO = 'https://github.com/DejavuMoe/NanoRSS';
-  let lang = $state<string>(i18n.pref);
-  let th = $state<Theme>(theme.current);
   const dirty = $derived(JSON.stringify(s) !== JSON.stringify(base));
   const proxyOpts = $derived<Opt[]>([['', tr('直连')], ...data.proxies.map((p): Opt => [String(p.id), p.name])]);
   const WARN = {
@@ -55,42 +55,38 @@
     );
   });
 
-  async function save(): Promise<void> {
-    if (busy || !v.check(root)) return;
-    busy = true;
+  function save(): void {
+    if (!v.check(root)) return;
     // `default_user_agent` is the server's to say
     const { proxy, user_agent, default_user_agent: _, ...rest } = s;
-    try {
-      const rerouted = proxy !== base.proxy || user_agent.trim() !== base.user_agent;
-      data.settings = await api<Settings>('PATCH', '/settings', {
-        ...rest,
-        default_interval: Number(s.default_interval) * 60,
-        default_proxy_id: proxy ? Number(proxy) : null,
-        user_agent: user_agent.trim() || null,
-      });
-      // a new default network or User-Agent makes the server retry the feeds that were failing
-      if (rerouted) data.watchFetches();
-      base = pick(data.settings);
-      s = pick(data.settings);
-      saveText?.focus();
-    } catch (e) {
-      toast(errorText(e));
-    } finally {
-      busy = false;
-    }
+    void saving.run(async () => {
+      try {
+        const rerouted = proxy !== base.proxy || user_agent.trim() !== base.user_agent;
+        data.settings = await api<Settings>('PATCH', '/settings', {
+          ...rest,
+          default_interval: Number(s.default_interval) * 60,
+          default_proxy_id: proxy ? Number(proxy) : null,
+          user_agent: user_agent.trim() || null,
+        });
+        // a new default network or User-Agent makes the server retry the feeds that were failing
+        if (rerouted) data.watchFetches();
+        base = pick(data.settings);
+        s = pick(data.settings);
+        saveText?.focus();
+      } catch (e) {
+        toast(errorText(e));
+      }
+    });
   }
-  async function backup(): Promise<void> {
-    if (backingUp) return;
-    backingUp = true;
-    try {
-      backedUp = await api<Backup>('POST', '/system/backup');
-      announce(tr('已备份'));
-    } catch (e) {
-      toast(errorText(e));
-    } finally {
-      backingUp = false;
-    }
-  }
+  const backup = (): Promise<unknown> =>
+    backingUp.run(async () => {
+      try {
+        backedUp = await api<Backup>('POST', '/system/backup');
+        announce(tr('已备份'));
+      } catch (e) {
+        toast(errorText(e));
+      }
+    });
 </script>
 
 <PageHead title={tr('通用')} />
@@ -104,7 +100,7 @@
         ['dark', tr('深色')],
         ['system', tr('跟随系统')],
       ]}
-      bind:value={th}
+      bind:value={theme.current}
       onchange={(t) => applyTheme(t as Theme)}
     />
   </Srow>
@@ -117,7 +113,7 @@
         ['zh-CN', '简体中文', 'zh-CN'],
         ['en', 'English', 'en'],
       ]}
-      bind:value={lang}
+      value={i18n.pref}
       onchange={(l) => i18n.set(l as LangPref).then(() => announce(tr('界面语言已切换')))}
     />
   </Srow>
@@ -126,7 +122,7 @@
   <Group title={tr('阅读')}>
     <SwitchRow label={tr('打开文章时标为已读')} bind:checked={s.mark_read_on_open} />
     <SwitchRow label={tr('键盘快捷键')} bind:checked={s.keyboard_shortcuts}>
-      {#snippet hint()}{#each tr('按 {key} 查看全部快捷键').split('{key}') as part, i (i)}{#if i}<kbd>?</kbd>{/if}{part}{/each}{/snippet}
+      {#snippet hint()}<Rich text={tr('按 {key} 查看全部快捷键')}><kbd>?</kbd></Rich>{/snippet}
     </SwitchRow>
     <Srow id="g-page" label={tr('每页文章数')} error={v.errors['g-page']}>
       <NumInput id="g-page" unit={tr('篇')} min="10" max="100" required bind:value={s.page_size} />
@@ -171,7 +167,7 @@
 </div>
 <Savebar
   {dirty}
-  {busy}
+  busy={saving.busy}
   ondiscard={() => {
     s = pick(base);
     v.reset();
@@ -193,13 +189,12 @@
       {#snippet hint()}
         {#if backedUp}
           <!-- the result stays where the action is: which file, how large -->
-          {#each tr('已备份到 {path}（{size}）', { size: bytes(backedUp.size_bytes) }).split('{path}') as part, i (i)}{#if i}<code>{backedUp.file}</code
-              >{/if}{part}{/each}
+          <Rich text={tr('已备份到 {path}（{size}）', { size: bytes(backedUp.size_bytes) })}><code>{backedUp.file}</code></Rich>
         {:else}
-          {#each tr('写入数据目录下的 {path}').split('{path}') as part, i (i)}{#if i}<code>backups/</code>{/if}{part}{/each}
+          <Rich text={tr('写入数据目录下的 {path}')}><code>backups/</code></Rich>
         {/if}
       {/snippet}
-      <button type="button" class="btn" class:is-busy={backingUp} aria-busy={backingUp || undefined} onclick={backup}
+      <button type="button" class="btn" aria-busy={backingUp.busy || undefined} onclick={backup}
         ><Icon id="database" /><span class="btn__label">{tr('立即备份')}</span></button
       >
     </Srow>

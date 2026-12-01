@@ -3,6 +3,7 @@
   import { errorText } from '../../lib/errors';
   import { tr } from '../../lib/i18n.svelte';
   import { session } from '../../lib/stores/session.svelte';
+  import { Task } from '../../lib/task.svelte';
   import { toast } from '../../lib/ui.svelte';
   import { Validator } from '../../lib/validate.svelte';
   import Field from '../../ui/Field.svelte';
@@ -17,27 +18,26 @@
   let form = $state<HTMLFormElement>();
   let current = $state('');
   let next = $state('');
-  let busy = $state(false);
+  const saving = new Task();
   let changed = $state(false);
 
-  async function submit(ev: SubmitEvent): Promise<void> {
+  function submit(ev: SubmitEvent): void {
     ev.preventDefault();
-    if (busy || !v.check(form)) return;
-    busy = true;
-    changed = false;
-    try {
-      await session.changePassword(current, next);
-      current = next = '';
-      v.reset();
-      changed = true;
-    } catch (e) {
-      const t = errorText(e);
-      if (e instanceof ApiError && e.code === 'wrong_password') v.fail('a-cur', t);
-      else if (e instanceof ApiError && e.code === 'weak_password') v.fail('a-new', t);
-      else toast(t);
-    } finally {
-      busy = false;
-    }
+    if (!v.check(form)) return;
+    void saving.run(async () => {
+      changed = false;
+      try {
+        await session.changePassword(current, next);
+        current = next = '';
+        v.reset();
+        changed = true;
+      } catch (e) {
+        const t = errorText(e);
+        if (e instanceof ApiError && e.code === 'wrong_password') v.fail('a-cur', t);
+        else if (e instanceof ApiError && e.code === 'weak_password') v.fail('a-new', t);
+        else toast(t);
+      }
+    });
   }
 </script>
 
@@ -60,13 +60,13 @@
     <div class="group__foot">
       <p class="group__footnote">{tr('修改后，其他设备上的登录会退出。')}</p>
       <div class="group__actions">
-        <button class="btn btn--primary" class:is-busy={busy} aria-busy={busy || undefined}>{tr('修改密码')}</button>
+        <button class="btn btn--primary" aria-busy={saving.busy || undefined}>{tr('修改密码')}</button>
       </div>
     </div>
   </div>
 </form>
 <Group title={tr('会话')}>
   <Srow label={tr('当前登录')} hint={session.username ?? ''}>
-    <button type="button" class="btn" onclick={() => session.logout()}><Icon id="logout" /><span class="btn__label">{tr('退出登录')}</span></button>
+    <button type="button" class="btn" onclick={() => session.logout().catch((e: unknown) => toast(errorText(e)))}><Icon id="logout" /><span class="btn__label">{tr('退出登录')}</span></button>
   </Srow>
 </Group>

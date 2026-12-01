@@ -9,7 +9,7 @@
   import { tr } from '../lib/i18n.svelte';
   import { router } from '../lib/router.svelte';
   import { shell } from '../lib/stores/shell.svelte';
-  import { MOD } from '../lib/ui.svelte';
+  import { arm, MOD } from '../lib/ui.svelte';
   import Credit from '../ui/Credit.svelte';
   import Icon from '../ui/Icon.svelte';
   import IconButton from '../ui/IconButton.svelte';
@@ -49,6 +49,7 @@
   $effect.pre(() => {
     void router.path;
     window.scrollTo(0, 0);
+    arm.clear();
   });
   // Where focus lands after a move between levels: the new view's heading going in, the row we came from going back.
   $effect(() => {

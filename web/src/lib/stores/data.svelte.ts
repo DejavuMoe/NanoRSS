@@ -2,6 +2,7 @@
 
 import { api } from '../api/client';
 import type { Counters, Feed, Folder, Proxy, Settings, SystemStatus } from '../api/types';
+import { latest } from '../model/async.ts';
 
 /** How often queued fetches are looked at, and for how long at most. */
 const WATCH_EVERY = 2500;
@@ -71,12 +72,25 @@ class Data {
     else this.feeds.push(f);
   }
 
+  /** Unsubscribed feeds: gone from the list now, and from any list that was requested before they went. */
+  #gone = new Set<number>();
+  removeFeeds(ids: number[]): void {
+    for (const id of ids) this.#gone.add(id);
+    this.feeds = this.feeds.filter((f) => !this.#gone.has(f.id));
+  }
+
+  // Lists are reloaded from several places (a refresh, the fetch watcher, a dialog): the newest request wins.
+  #feedLoads = latest();
+  #counterLoads = latest();
+
   async loadFolders(): Promise<void> {
     this.folders = await api<Folder[]>('GET', '/folders');
   }
 
   async loadFeeds(): Promise<void> {
-    this.feeds = await api<Feed[]>('GET', '/feeds');
+    const current = this.#feedLoads.begin();
+    const feeds = await api<Feed[]>('GET', '/feeds');
+    if (current()) this.feeds = feeds.filter((f) => !this.#gone.has(f.id));
   }
 
   async loadSettings(): Promise<void> {
@@ -84,7 +98,9 @@ class Data {
   }
 
   async loadCounters(): Promise<void> {
+    const current = this.#counterLoads.begin();
     const c = await api<Counters>('GET', '/counters');
+    if (!current()) return;
     this.unread = c.unread;
     this.starred = c.starred;
     this.feedUnread = Object.fromEntries(c.feeds.map((f) => [f.id, f.unread]));

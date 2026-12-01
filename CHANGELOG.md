@@ -6,6 +6,58 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 ## [Unreleased]
 
+### English
+
+**Fixed**
+- Refreshing a feed and moving to another feed or folder before the refresh finished put the first feed's articles under the second one's title. "Mark all as read" then marked the wrong feed, with the other one's count on the button.
+- An article never appeared when the highlight was moved with `n` / `p` while it was still loading.
+- Fetching an article's full text and opening the next article left that article's "Full text" button busy until the first fetch finished.
+- Confirming "Mark all as read" again while it was running (`Shift+A` twice, quickly) sent the request twice.
+- Marking an article read or unread twice in a row could leave the unread count off by one when the first change failed.
+- A session that expired while the "Add subscription" dialog was open brought the dialog back after signing in again. An expired session during start-up showed an error page instead of the sign-in page.
+- "Retry" under a list that failed to load also fetched the feed; it now only loads the list.
+- On the Feeds page, a bulk action also changed picked feeds that the search, the folder filter or the "Problems" tab had hidden. Only feeds on screen stay picked.
+- Opening "Problem feeds" or a feed's editor from the command palette did nothing while the Feeds page was already open.
+- "Subscribe again" after unsubscribing lost the feed's full-text setting, User-Agent and paused state.
+- Saving one feed's editor closed the editor of another feed opened in the meantime.
+- A "Test fetch" result was shown for a form that had been changed while the test ran.
+- A proxy could not be deleted after its last feed was moved to another network until the page was reloaded: the proxy page kept the old "used by" count. A proxy's test result also survived editing the proxy.
+- A site search closed with Esc could put its candidates into the next "Add subscription" dialog. A newly added GitHub repository stayed at "waiting for the first fetch" until the page was reloaded.
+- The backup result did not show the file name.
+- The public page settings showed "unsaved changes" after a feed was unticked and ticked again.
+- The theme control on the General page did not follow a theme change made from the command palette; picking two languages quickly could leave the interface in the first one.
+- An OPML import could show a success and a failure notice at once.
+- Signing out while offline showed the sign-in page although the session was still alive.
+
+**Changed**
+- The frontend's state transitions are plain TypeScript models with unit tests (`pnpm test`, run in CI). The bundle is slightly smaller than before.
+
+### 中文
+
+**修复**
+- 在某个订阅里点刷新后、刷新完成前切到另一个订阅或文件夹，前一个订阅的文章会显示在后一个的标题下面；这时「全部标为已读」会标错订阅，按钮上的数字却是另一个订阅的。
+- 文章还在加载时用 `n` / `p` 移动高亮，这篇文章就再也加载不出来。
+- 抓取全文后立刻打开下一篇，下一篇的「全文」按钮会一直转圈，直到上一篇抓完。
+- 「全部标为已读」执行期间再次确认（快速按两次 `Shift+A`）会发出两次请求。
+- 连续两次切换同一篇文章的已读状态，第一次失败时未读计数可能差 1。
+- 「添加订阅」对话框打开时会话过期，重新登录后对话框会自己弹出来；启动过程中会话过期显示的是错误页而不是登录页。
+- 列表加载失败后的「重试」会顺带抓取一次订阅，现在只重新加载列表。
+- 订阅页的批量操作会改到已被搜索、文件夹筛选或「异常」标签隐藏的已选订阅。现在只有屏幕上的订阅保持选中。
+- 订阅页已经打开时，从命令面板进入「异常订阅」或某个订阅的编辑器没有反应。
+- 退订后的「重新订阅」会丢失该订阅的自动全文、User-Agent 和暂停状态。
+- 保存一个订阅的编辑器，会把这期间打开的另一个订阅的编辑器关掉。
+- 「测试抓取」进行中修改了表单，结果仍被当作当前表单的结果显示。
+- 把代理的最后一个订阅改用别的网络后，不刷新页面就无法删除这个代理：代理页还显示旧的「N 个订阅使用」。编辑代理后，旧的测试结果也不会清掉。
+- 用 Esc 关掉还在查找中的「添加订阅」对话框，查到的候选会出现在下一次打开的对话框里；新添加的 GitHub 仓库在刷新页面前一直显示「等待首次抓取」。
+- 备份完成后没有显示备份文件名。
+- 公开页面设置里把一个订阅取消勾选再勾回去，会显示「有未保存的修改」。
+- 「通用」页的主题选项不会跟随命令面板里切换的主题；连续快速切换两种语言，界面可能停在先选的那一种。
+- OPML 导入可能同时显示成功和失败两条提示。
+- 离线时退出登录会显示登录页，而会话其实还在。
+
+**变更**
+- 前端的状态迁移改为纯 TypeScript 模型并带单元测试（`pnpm test`，CI 中运行）。包体比之前略小。
+
 ## [0.1.7] - 2026-12-01
 
 ### English

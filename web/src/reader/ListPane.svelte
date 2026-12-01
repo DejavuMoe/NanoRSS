@@ -24,6 +24,7 @@
     entryId,
     navOpen,
     reloading,
+    marking,
     menuBtn = $bindable(),
     onmenu,
     onreload,
@@ -37,6 +38,8 @@
     entryId: number | null;
     navOpen: boolean;
     reloading: boolean;
+    /** "Mark all read" is running. */
+    marking: boolean;
     menuBtn?: HTMLButtonElement;
     onmenu: () => void;
     /** Reload the list; in a feed, fetch the feed first (`resume`: a paused feed is resumed). */
@@ -75,7 +78,7 @@
     };
   });
   $effect(() => {
-    if (!endSeen || !entries.next || entries.loading || entries.moreError) return;
+    if (!endSeen || !entries.next || entries.list.is !== 'ready') return;
     const t = setTimeout(() => void entries.more(), DWELL);
     return () => clearTimeout(t);
   });
@@ -123,6 +126,7 @@
         disabled={!count}
         confirm={tr('将 {n} 篇标为已读', { n: num(count) })}
         safe
+        running={marking}
         run={onmarkall}><Icon id="check-all" /></Confirm
       >
     {/if}
@@ -156,8 +160,8 @@
       <div class="listbar__row listbar__row--tools">
         <div class="listbar__status">
           {#if feed}
-            {#if flashes.feed}
-              <span class="status status--ok"><span class="status__dot" aria-hidden="true"></span>{flashes.feed}</span>
+            {#if flashes[`f${feed.id}`]}
+              <span class="status status--ok"><span class="status__dot" aria-hidden="true"></span>{flashes[`f${feed.id}`]}</span>
             {:else}<Status {feed} />{/if}
           {/if}
         </div>
@@ -166,12 +170,13 @@
     {/if}
   </header>
 
-  {#if entries.error}
+  {#if entries.list.is === 'failed'}
     <div class="listerror">
-      <Notice kind="danger" role="alert" title={tr('无法加载文章列表')} body={entries.error} />
-      <button type="button" class="btn btn--sm" onclick={() => onreload()}><Icon id="refresh" /><span class="btn__label">{tr('重试')}</span></button>
+      <Notice kind="danger" role="alert" title={tr('无法加载文章列表')} body={errorText(entries.list.error)} />
+      <!-- the list is what failed: load it again, without fetching the feed first -->
+      <button type="button" class="btn btn--sm" onclick={() => entries.load(scope)}><Icon id="refresh" /><span class="btn__label">{tr('重试')}</span></button>
     </div>
-  {:else if entries.loading && !entries.items.length}
+  {:else if entries.list.is === 'loading'}
     <p class="sr" role="status">{tr('加载中…')}</p>
     <div class="skeletons" aria-hidden="true">
       {#each SK as i (i)}
@@ -238,10 +243,10 @@
       {/each}
     </ol>
     <div class="listend" bind:this={end}>
-      {#if entries.moreError}
+      {#if entries.list.is === 'more-failed'}
         <p class="listend__error" role="alert"><Icon id="alert" /><span>{tr('无法加载更早的文章')}</span></p>
         <button type="button" class="act" onclick={() => entries.more()}>{tr('重试')}</button>
-      {:else if entries.loading}
+      {:else if entries.list.is === 'more'}
         <p role="status"><span class="spinner" aria-hidden="true"></span>{tr('正在加载更早的文章…')}</p>
       {:else if entries.next}
         <button type="button" class="act" onclick={() => entries.more()}>{tr('加载更多')}</button>

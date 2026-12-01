@@ -41,6 +41,11 @@ run = [
 description = "Run Rust tests"
 run = "cargo test --locked"
 
+[tasks.web-test]
+description = "Run the frontend state-model tests"
+depends = ["web-install"]
+run = "pnpm -C web test"
+
 [tasks.lint]
 description = "rustfmt, clippy and svelte-check"
 depends = ["web-install"]

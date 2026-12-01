@@ -8,6 +8,7 @@
   import { errorText } from '../../lib/errors';
   import { tr } from '../../lib/i18n.svelte';
   import { data } from '../../lib/stores/data.svelte';
+  import { Task } from '../../lib/task.svelte';
   import { announce, toast } from '../../lib/ui.svelte';
   import { Validator } from '../../lib/validate.svelte';
   import Confirm from '../../ui/Confirm.svelte';
@@ -74,9 +75,11 @@
   let base = $state<Form>(pick(NEW));
   let c = $state<Form>(pick(NEW));
   let loaded = $state(false);
-  let busy = $state(false);
+  const saving = new Task();
   let copied = $state<string | null>(null);
-  const dirty = $derived(loaded && JSON.stringify(c) !== JSON.stringify(base));
+  // which feeds are ticked matters, not the order they were ticked in
+  const same = (f: Form): string => JSON.stringify({ ...f, feed_ids: [...f.feed_ids].sort(), folder_ids: [...f.folder_ids].sort() });
+  const dirty = $derived(loaded && same(c) !== same(base));
 
   function use(x: Collection | null): void {
     col = x;
@@ -110,21 +113,20 @@
   function toggle(list: 'feed_ids' | 'folder_ids', id: number, on: boolean): void {
     c[list] = on ? [...c[list], id] : c[list].filter((x) => x !== id);
   }
-  async function save(): Promise<void> {
-    if (busy || !v.check(root)) return;
-    busy = true;
+  function save(): void {
+    if (!v.check(root)) return;
     const body = { ...c, description: c.description?.trim() || null, slug: c.slug || undefined };
     if (col && body.slug === col.slug) delete body.slug;
-    try {
-      use(col ? await api<Collection>('PATCH', `/collections/${col.id}`, body) : await api<Collection>('POST', '/collections', body));
-      saveText?.focus();
-    } catch (e) {
-      const t = errorText(e);
-      if (/slug/.test((e as Error).message)) v.fail('slug', t);
-      else toast(t);
-    } finally {
-      busy = false;
-    }
+    void saving.run(async () => {
+      try {
+        use(col ? await api<Collection>('PATCH', `/collections/${col.id}`, body) : await api<Collection>('POST', '/collections', body));
+        saveText?.focus();
+      } catch (e) {
+        const t = errorText(e);
+        if (/slug/.test((e as Error).message)) v.fail('slug', t);
+        else toast(t);
+      }
+    });
   }
   function discard(): void {
     c = pick(base);
@@ -309,4 +311,4 @@
   </Group>
 </div>
 <p class="page__note">{tr('不会公开阅读状态、星标、错误信息或代理配置。')}</p>
-<Savebar {dirty} {busy} ondiscard={discard} onsave={save} bind:text={saveText} />
+<Savebar {dirty} busy={saving.busy} ondiscard={discard} onsave={save} bind:text={saveText} />

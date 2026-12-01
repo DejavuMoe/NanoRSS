@@ -4,6 +4,8 @@
 // disambiguates one source string with two meanings (catalog key 'context|msgid').
 // A missing entry falls back to the msgid, so an untranslated string is visible, never blank.
 
+import { latest } from './model/async.ts';
+
 export type Lang = 'zh-CN' | 'en';
 export type LangPref = 'auto' | Lang;
 type Message = string | { one?: string; other: string };
@@ -37,8 +39,11 @@ class I18n {
   private plural = new Intl.PluralRules('en');
   nf = $derived(new Intl.NumberFormat(this.lang));
 
+  private choices = latest();
+
   /** Apply a preference: loads the English catalog first, so the switch happens in one paint. */
   async set(pref: LangPref): Promise<void> {
+    const current = this.choices.begin();
     const lang = resolve(pref);
     if (lang === 'en' && !Object.keys(this.catalog).length) {
       try {
@@ -47,6 +52,8 @@ class I18n {
       } catch {
         // offline: keep the msgids (Chinese) rather than show nothing
       }
+      // another language was chosen while the catalog was on its way
+      if (!current()) return;
     }
     this.pref = pref;
     this.lang = lang;
@@ -66,9 +73,10 @@ class I18n {
     else if (typeof m === 'string') s = m;
     else s = (m as Record<string, string>)[this.plural.select(typeof vars?.n === 'number' ? vars.n : 0)] ?? m.other;
     if (!vars) return s;
-    return s.replace(/\{(\w+)\}/g, (_, k: string) => {
+    // a placeholder that is not named in `vars` stays as it is (ui/Rich.svelte puts markup there)
+    return s.replace(/\{(\w+)\}/g, (m, k: string) => {
       const v = vars[k];
-      return v == null ? '' : typeof v === 'number' ? this.nf.format(v) : v;
+      return !(k in vars) ? m : v == null ? '' : typeof v === 'number' ? this.nf.format(v) : v;
     });
   }
 }

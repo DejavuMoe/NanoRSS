@@ -13,6 +13,8 @@ export default defineConfig({
     sourcemap: false,
     // Keep every script/style as an external file so CSP `script-src 'self'` holds.
     assetsInlineLimit: 0,
+    // One chunk and no dynamic import: there is never a modulepreload link for the polyfill to act on.
+    modulePreload: { polyfill: false },
   },
   server: {
     proxy: {

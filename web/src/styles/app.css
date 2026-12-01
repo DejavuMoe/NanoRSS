@@ -102,7 +102,7 @@ kbd + kbd { margin-left: 0.2rem; }
 .btn--danger-solid:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 88%, var(--ink)); }
 .btn--sm { min-height: 1.75rem; padding: 0 var(--s2); font-size: var(--fs-sm); border-radius: var(--r-sm); gap: var(--s1); }
 .btn--block { width: 100%; }
-.btn[aria-disabled="true"]:not(.is-busy), .btn[aria-disabled="true"]:not(.is-busy):hover {
+.btn[aria-disabled="true"]:not([aria-busy="true"]), .btn[aria-disabled="true"]:not([aria-busy="true"]):hover {
   color: var(--ink-3); background: var(--sunken); border-color: var(--line); cursor: not-allowed;
 }
 .btn--lg { min-height: 2.5rem; padding: 0 var(--s4); }
@@ -145,15 +145,15 @@ kbd + kbd { margin-left: 0.2rem; }
 /* delete stays quiet like its neighbours until it is aimed at or asking */
 .iconbtn--danger:hover:not(:disabled), .iconbtn--danger[aria-expanded="true"] { background: var(--danger-wash); color: var(--danger); }
 
-.is-busy { pointer-events: none; }
-.iconbtn.is-busy .icon { animation: spin 0.9s linear infinite; }
-.btn.is-busy, .btn.is-busy:disabled { position: relative; color: transparent; background: var(--surface); border-color: var(--line-control); }
-.btn--primary.is-busy, .btn--primary.is-busy:disabled { background: var(--primary); border-color: var(--primary); }
-.btn.is-busy::after {
+:is(.btn, .iconbtn)[aria-busy="true"] { pointer-events: none; }
+.iconbtn[aria-busy="true"] .icon { animation: spin 0.9s linear infinite; }
+.btn[aria-busy="true"], .btn[aria-busy="true"]:disabled { position: relative; color: transparent; background: var(--surface); border-color: var(--line-control); }
+.btn--primary[aria-busy="true"], .btn--primary[aria-busy="true"]:disabled { background: var(--primary); border-color: var(--primary); }
+.btn[aria-busy="true"]::after {
   content: ""; position: absolute; inset: 0; margin: auto; width: 0.875rem; height: 0.875rem;
   border: 1.5px solid var(--line-strong); border-top-color: var(--ink); border-radius: 50%; animation: spin 0.8s linear infinite;
 }
-.btn--primary.is-busy::after { border-color: color-mix(in srgb, var(--on-primary) 35%, transparent); border-top-color: var(--on-primary); }
+.btn--primary[aria-busy="true"]::after { border-color: color-mix(in srgb, var(--on-primary) 35%, transparent); border-top-color: var(--on-primary); }
 .spinner { display: inline-block; width: 0.875rem; height: 0.875rem; border: 1.5px solid var(--line-strong); border-top-color: var(--ink); border-radius: 50%; animation: spin 0.8s linear infinite; vertical-align: -2px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
@@ -1051,7 +1051,7 @@ a.table__name:hover { text-decoration: underline; text-underline-offset: 0.2em; 
     transition-duration: var(--t-fast); transition-timing-function: var(--ease);
   }
   .pill > span { transition: scale var(--t-fast) var(--ease); }
-  :is(.btn, .iconbtn, .act, .seg__item, .tabs__item, .chip, .mact, .pw__toggle):active:not(:disabled, [aria-disabled="true"], .is-busy),
+  :is(.btn, .iconbtn, .act, .seg__item, .tabs__item, .chip, .mact, .pw__toggle):active:not(:disabled, [aria-disabled="true"], [aria-busy="true"]),
   .pill:active > span { scale: 0.97; transition-duration: 60ms; }
 }
 
@@ -1154,7 +1154,7 @@ dialog[open]:where(:not([data-closing]))::backdrop { background-color: var(--scr
 @media (prefers-reduced-motion: reduce) {
   .switch::after, .twisty .icon, .disclose__toggle .icon, .dd__chev, .navlist--children { transition: none; }
   dialog.dialog, dialog.palette, .dd-menu, .tip, .toast { transition-duration: 100ms; }
-  .iconbtn.is-busy .icon, .spinner, .btn.is-busy::after { animation-duration: 2.4s; }
+  .iconbtn[aria-busy="true"] .icon, .spinner, .btn[aria-busy="true"]::after { animation-duration: 2.4s; }
   .skeleton { animation-duration: 2.8s; }
 }
 @media (prefers-reduced-motion: reduce) and (width < 64em) {
@@ -1270,7 +1270,7 @@ dialog[open]:where(:not([data-closing]))::backdrop { background-color: var(--scr
 .btn--quiet { border-color: transparent; background: transparent; }
 .btn--quiet:hover:not(:disabled) { border-color: transparent; background: var(--sunken); }
 .btn--quiet.btn--danger:hover:not(:disabled) { border-color: transparent; background: var(--danger-wash); }
-.btn--quiet[aria-disabled="true"]:not(.is-busy), .btn--quiet[aria-disabled="true"]:not(.is-busy):hover { color: var(--ink-3); background: transparent; border-color: transparent; cursor: default; }
+.btn--quiet[aria-disabled="true"]:not([aria-busy="true"]), .btn--quiet[aria-disabled="true"]:not([aria-busy="true"]):hover { color: var(--ink-3); background: transparent; border-color: transparent; cursor: default; }
 @container (width < 42rem) {
   .bulkbar { grid-template-columns: 1fr auto; grid-template-areas: "text close" "acts acts"; row-gap: var(--s1); padding-block: var(--s1) var(--s2); }
   .bulkbar__acts { margin-inline-start: calc(-1 * var(--s2)); }
