@@ -563,7 +563,7 @@ Cache-Control: no-store                        (/api/v1/*)
 | GET/POST | `/proxies` | `{ name, scheme, host, port, username?, password? }`；密码只写不读（响应仅含 `has_password`） |
 | PATCH/DELETE | `/proxies/{id}` | 删除被 feed 引用或为默认代理 → 409 `in_use` |
 | POST | `/proxies/{id}/test` | 经代理 GET `https://github.com/robots.txt`，返回 `{ ok, status, elapsed_ms, error }` |
-| GET/PATCH | `/settings` | 全局默认代理、默认间隔、保留天数、快捷键开关、每页条数、是否获取网站图标（`fetch_favicons`）、全局 User-Agent（`user_agent`，`null` 或空串 = 内置默认，不合格 → 422 `invalid_user_agent`） |
+| GET/PATCH | `/settings` | 全局默认代理、默认间隔、保留天数、快捷键开关、每页条数、是否获取网站图标（`fetch_favicons`）、全局 User-Agent（`user_agent`，`null` 或空串 = 内置默认，不合格 → 422 `invalid_user_agent`）。响应里另带只读的 `default_user_agent`（内置默认值，供界面显示），PATCH 不接受它 |
 | GET/POST | `/collections` | |
 | GET/PATCH/DELETE | `/collections/{id}` | 含成员 `feed_ids`、`folder_ids`（整体替换）与 `publish_feeds`；`slug` 自定义，`rotate_slug: true` 换成新的随机地址；非公开仓库的子源拒绝加入（`private_feed`） |
 | GET | `/opml/export` | `text/x-opml` 下载 |

@@ -735,7 +735,11 @@ async fn user_agent_built_in_global_and_per_feed() {
     // Nothing configured: the built-in one, on the feed and on discovery.
     assert_eq!(api.ua_of("/f"), built_in);
     assert!(api.get(&feed).await.body["user_agent"].is_null());
-    assert!(api.get("/settings").await.body["user_agent"].is_null());
+    let settings = api.get("/settings").await.body;
+    assert!(settings["user_agent"].is_null());
+    assert_eq!(settings["default_user_agent"], built_in);
+    // What is built in cannot be set.
+    assert!(api.patch("/settings", json!({"default_user_agent": "x"})).await.status.is_client_error());
 
     // The global setting applies to feeds that name none, and to requests made for no feed.
     let r = api.patch("/settings", json!({"user_agent": "  Global/1.0 (+https://me.test)  "})).await;

@@ -252,7 +252,11 @@ impl SafeHttp {
         let origin = req.url.origin();
         let mut url = req.url;
         let mut extra = req.headers;
+        // A `User-Agent` on the request replaces the client's default one.
         let user_agent = req.user_agent;
+        if let Some(ua) = &user_agent {
+            extra.insert(header::USER_AGENT, ua.clone());
+        }
         let mut hops = 0;
         let mut permanent = true;
         loop {
@@ -265,12 +269,7 @@ impl SafeHttp {
             {
                 return Err(Error::Denied(Denied::ProxyHost));
             }
-            let mut hop = client.get(url.clone()).headers(extra.clone());
-            if let Some(ua) = &user_agent {
-                // A header on the request replaces the client's default one.
-                hop = hop.header(header::USER_AGENT, ua.clone());
-            }
-            let resp = hop.send().await.map_err(classify)?;
+            let resp = client.get(url.clone()).headers(extra.clone()).send().await.map_err(classify)?;
             let status = resp.status();
             if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
                 if hops == MAX_REDIRECTS {
@@ -285,6 +284,10 @@ impl SafeHttp {
                 permanent &= matches!(status.as_u16(), 301 | 308);
                 if next.origin() != origin {
                     extra.clear();
+                    // Who is asking is no secret, and the same on every hop.
+                    if let Some(ua) = &user_agent {
+                        extra.insert(header::USER_AGENT, ua.clone());
+                    }
                 }
                 url = next;
                 hops += 1;
