@@ -53,12 +53,18 @@
           "settings-feeds",
           "settings-feeds-errors",
           "settings-feed-edit",
+          "settings-feed-edit-403",
+          "settings-feed-edit-proxy-dns",
+          "settings-feed-test-403",
+          "settings-feed-test-ok",
           "settings-feed-unsub",
           "settings-feed-unsub-failed",
           "settings-feeds-bulk",
+          "settings-feeds-bulk-all",
           "settings-feeds-bulk-unsub",
           "settings-feeds-folder",
           "settings-folders",
+          "settings-folders-empty",
           "settings-folder-delete",
           "settings-github",
           "settings-public",
@@ -131,7 +137,7 @@
           "src/web/api_tests.rs (feed address, bulk, site icons, full text, publish_feeds)"
         ]
       },
-      "status": "implemented"
+      "status": "approved"
     },
     {
       "id": "public-page",
