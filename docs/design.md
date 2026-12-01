@@ -389,6 +389,15 @@ safehttp.get(url, proxy, {If-None-Match, If-Modified-Since})
 - 移除：script/style/iframe/object/embed/form/svg/math、所有 `on*`、`style`、`class`、`id`、`data-*`。
 - 输入上限：单条正文 1 MiB，超出截断为纯文本摘要。
 
+### 5.6 网站图标
+- 目的：订阅名称前显示来源网站的图标，但浏览器不直接访问来源网站。图标由服务端获取、存入数据库（`feed_icons`，`migrations/0004_feed_icons.sql`），再从本站同源提供。
+- 时机：一次成功的抓取之后把该订阅放进图标队列，由单个后台任务逐个处理，不占用抓取路径，失败不算订阅的错误。找到的图标 30 天后重查，没找到的 7 天后重查；重查没找到时保留旧图标。设置项 `fetch_favicons`（默认开）关闭后不再查找，界面改回字母块。
+- 路由：与该订阅完全相同（直连 / 指定代理 / 默认代理），经 `safehttp`；代理不可用即失败，不回退直连。
+- 查找：GET 站点首页（`site_url`，没有则用订阅地址的源），取 `<link rel="icon">`，其次 `apple-touch-icon`，最后 `/favicon.ico`；最多试 4 个地址。
+- 接受：≤ 128 KiB，且按文件头识别为 PNG、GIF、JPEG、ICO 或 WebP。**不接受 SVG**（同源提供的 SVG 可以带脚本），也不信任响应的 `Content-Type`。
+- 提供：`GET /api/v1/feeds/{id}/icon`（需要登录），`Content-Type` 为识别出的类型，带 `X-Content-Type-Options: nosniff`；地址带版本号（`Feed.icon`），所以 `Cache-Control: private, max-age=31536000, immutable`。这是 `/api/` 下唯一可缓存的响应。
+- 修改订阅地址会丢弃旧图标。公开页面不显示图标。
+
 ---
 
 ## 6. GitHub 源
@@ -515,6 +524,7 @@ Cache-Control: no-store                        (/api/v1/*)
 | PATCH | `/feeds/{id}` | `{ title?, folder_id?, proxy_mode?, proxy_id?, enabled?, interval?, url? }`（`null` 清除）；恢复启用会清除自动暂停并立即抓取。`url` 只适用于普通订阅（GitHub 子源 → 422 `url_fixed`）：经 `safehttp` 校验（422 `invalid_url`），已被其他订阅使用 → 409 `duplicate`；改动后丢弃旧地址的 ETag / Last-Modified / body hash / 待确认重定向并立即抓取，已有文章保留 |
 | DELETE | `/feeds/{id}` | |
 | POST | `/feeds/{id}/refresh` | 立即抓取；距上次抓取 < 30 s → 429，正在抓取 → 409 |
+| GET | `/feeds/{id}/icon` | 网站图标（§5.6）；没有 → 404。Feed 对象的 `icon` 为图标版本号，没有图标时为 `null` |
 | POST | `/feeds/refresh` | 全部置为到期并唤醒调度器（每 60 s 一次） |
 | PATCH | `/feeds/bulk` | `{ ids: [], folder_id?, proxy_mode?, proxy_id?, enabled? }`（1–1000 个）；单个事务，任一 id 不存在则全部不改（422 `invalid_feed`）；返回更新后的 Feed 数组 |
 | POST | `/feeds/bulk/delete` | `{ ids: [] }` → `{ deleted }`；已不存在的 id 跳过 |
@@ -530,7 +540,7 @@ Cache-Control: no-store                        (/api/v1/*)
 | GET/POST | `/proxies` | `{ name, scheme, host, port, username?, password? }`；密码只写不读（响应仅含 `has_password`） |
 | PATCH/DELETE | `/proxies/{id}` | 删除被 feed 引用或为默认代理 → 409 `in_use` |
 | POST | `/proxies/{id}/test` | 经代理 GET `https://github.com/robots.txt`，返回 `{ ok, status, elapsed_ms, error }` |
-| GET/PATCH | `/settings` | 全局默认代理、默认间隔、保留天数、快捷键开关、每页条数 |
+| GET/PATCH | `/settings` | 全局默认代理、默认间隔、保留天数、快捷键开关、每页条数、是否获取网站图标（`fetch_favicons`） |
 | GET/POST | `/collections` | |
 | GET/PATCH/DELETE | `/collections/{id}` | 含成员 `feed_ids`、`folder_ids`（整体替换）与 `publish_feeds`；`slug` 自定义，`rotate_slug: true` 换成新的随机地址；非公开仓库的子源拒绝加入（`private_feed`） |
 | GET | `/opml/export` | `text/x-opml` 下载 |

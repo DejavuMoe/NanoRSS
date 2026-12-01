@@ -527,11 +527,6 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .listbar__count { flex: none; color: var(--ink-3); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
 .listbar__tools { display: flex; align-items: center; gap: 2px; flex: none; }
 .listbar__tools .seg { margin-right: var(--s1); }
-.feedstatus { display: grid; gap: var(--s2); padding: 0 var(--s4) var(--s3); }
-.feedstatus__line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s3); font-size: var(--fs-sm); min-width: 0; }
-.feedstatus__line .status { overflow-wrap: anywhere; }
-.feedstatus__next { color: var(--ink-3); }
-.feedstatus__actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
 
 .entries { padding: var(--s1) 0 var(--s2); }
 .daygroup {
@@ -894,11 +889,9 @@ a.table__name:hover { text-decoration: underline; text-underline-offset: 0.2em; 
 .members { display: grid; }
 .member { display: flex; align-items: center; gap: var(--s3); min-height: 2.5rem; padding: var(--s2) var(--s4); cursor: pointer; }
 .member + .member { border-top: 1px solid var(--line); }
-.member:hover:not(.is-disabled):not(.member--heading) { background: color-mix(in srgb, var(--sunken) 60%, transparent); }
+.member:hover:not(.is-disabled) { background: color-mix(in srgb, var(--sunken) 60%, transparent); }
 .member--child { padding-left: calc(var(--s4) + 1rem + var(--s3)); }
 .member--folder { background: var(--canvas); font-weight: 500; }
-.member--heading { cursor: default; }
-.member__lead { width: 1rem; flex: none; }
 .member__icon { color: var(--ink-3); }
 .member__name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .member__note { color: var(--ink-3); font-size: var(--fs-xs); font-weight: 400; white-space: nowrap; }

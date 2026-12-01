@@ -8,6 +8,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0001_init", include_str!("../../migrations/0001_init.sql")),
     ("0002_body_hash", include_str!("../../migrations/0002_body_hash.sql")),
     ("0003_publish_feeds", include_str!("../../migrations/0003_publish_feeds.sql")),
+    ("0004_feed_icons", include_str!("../../migrations/0004_feed_icons.sql")),
 ];
 
 pub fn latest_version() -> i64 {

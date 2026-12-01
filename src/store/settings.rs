@@ -17,6 +17,8 @@ pub struct Settings {
     pub keyboard_shortcuts: bool,
     pub mark_read_on_open: bool,
     pub page_size: i64,
+    /// Fetch and store the site icon of each feed.
+    pub fetch_favicons: bool,
 }
 
 impl Default for Settings {
@@ -30,6 +32,7 @@ impl Default for Settings {
             keyboard_shortcuts: true,
             mark_read_on_open: true,
             page_size: 50,
+            fetch_favicons: true,
         }
     }
 }
@@ -52,6 +55,7 @@ impl Settings {
             keyboard_shortcuts: get(conn, "keyboard_shortcuts")?.unwrap_or(d.keyboard_shortcuts),
             mark_read_on_open: get(conn, "mark_read_on_open")?.unwrap_or(d.mark_read_on_open),
             page_size: clamp(get(conn, "page_size")?.unwrap_or(d.page_size), PAGE_SIZE_RANGE),
+            fetch_favicons: get(conn, "fetch_favicons")?.unwrap_or(d.fetch_favicons),
         })
     }
 }
@@ -69,6 +73,7 @@ pub struct Patch {
     pub keyboard_shortcuts: Option<bool>,
     pub mark_read_on_open: Option<bool>,
     pub page_size: Option<i64>,
+    pub fetch_favicons: Option<bool>,
 }
 
 impl Patch {
@@ -102,7 +107,8 @@ impl Patch {
             tombstone_days,
             keyboard_shortcuts,
             mark_read_on_open,
-            page_size
+            page_size,
+            fetch_favicons
         );
         Ok(())
     }

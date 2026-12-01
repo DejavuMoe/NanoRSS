@@ -11,7 +11,7 @@
   import { feedStatus } from './status';
   import Icon from '../ui/Icon.svelte';
   import IconButton from '../ui/IconButton.svelte';
-  import Mono from '../ui/Mono.svelte';
+  import FeedIcon from '../ui/FeedIcon.svelte';
 
   let { scope }: { scope: Scope } = $props();
   let collapsed = $state<Record<number, boolean>>({});
@@ -28,7 +28,7 @@
   {@const st = feedStatus(f).kind}
   <li>
     <a class="navitem" href="/feed/{f.id}" aria-current={cur(scope.feedId === f.id)}
-      ><Mono title={f.title} /><span class="navitem__name" dir="auto">{f.title}</span
+      ><FeedIcon feed={f} /><span class="navitem__name" dir="auto">{f.title}</span
       >{#if st === 'error'}<Icon id="alert" cls="navitem__flag navitem__flag--error" /><span class="sr">{tr('（出错）')}</span
         >{:else if st === 'paused'}<Icon id="pause" cls="navitem__flag navitem__flag--paused" /><span class="sr">{tr('（已暂停）')}</span
         >{/if}<span class="navitem__count">{badge(data.feedUnread[f.id])}</span></a

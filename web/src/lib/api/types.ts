@@ -42,6 +42,8 @@ export interface Feed {
   redirect_to: string | null;
   created_at: number;
   github: GithubRef | null;
+  /** Version of the stored site icon (see ui/FeedIcon.svelte); null: none. */
+  icon: number | null;
 }
 
 export type GithubKind = 'releases' | 'commits' | 'tags';
@@ -138,6 +140,7 @@ export interface Settings {
   keyboard_shortcuts: boolean;
   mark_read_on_open: boolean;
   page_size: number;
+  fetch_favicons: boolean;
 }
 
 export interface Candidate {

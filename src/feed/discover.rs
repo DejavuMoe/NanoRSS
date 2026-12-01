@@ -58,6 +58,48 @@ pub fn links(html: &str, base: &Url) -> Vec<Candidate> {
     out
 }
 
+/// How many icon links of one page are worth trying.
+const MAX_ICONS: usize = 3;
+
+/// Icon links declared by an HTML page, resolved against `base`: `rel="icon"`
+/// first, then touch icons. SVG is left out (see `fetch::icon::sniff`).
+pub fn icons(html: &str, base: &Url) -> Vec<Url> {
+    let lower = html.to_ascii_lowercase();
+    let base = base_href(html, &lower).and_then(|h| base.join(&h).ok()).unwrap_or_else(|| base.clone());
+    let mut plain = Vec::new();
+    let mut touch = Vec::new();
+    for attrs in tags(html, &lower, "link") {
+        let get = |name: &str| attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
+        let rel =
+            |want: &str| get("rel").is_some_and(|r| r.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case(want)));
+        let list = if rel("icon") {
+            &mut plain
+        } else if rel("apple-touch-icon") || rel("apple-touch-icon-precomposed") {
+            &mut touch
+        } else {
+            continue;
+        };
+        if get("type").is_some_and(|t| t.trim().eq_ignore_ascii_case("image/svg+xml")) {
+            continue;
+        }
+        let Some(Ok(mut url)) = get("href").map(|h| base.join(h.trim())) else { continue };
+        if !matches!(url.scheme(), "http" | "https") || url.path().to_ascii_lowercase().ends_with(".svg") {
+            continue;
+        }
+        url.set_fragment(None);
+        if !list.contains(&url) {
+            list.push(url);
+        }
+    }
+    for url in touch {
+        if !plain.contains(&url) {
+            plain.push(url);
+        }
+    }
+    plain.truncate(MAX_ICONS);
+    plain
+}
+
 fn base_href(html: &str, lower: &str) -> Option<String> {
     let attrs = tags(html, lower, "base").next()?;
     attrs.into_iter().find(|(k, _)| k == "href").map(|(_, v)| v)
@@ -157,6 +199,27 @@ mod tests {
         );
         assert_eq!(got[0].title.as_deref(), Some("Main"));
         assert_eq!(got[1].title, None);
+    }
+
+    #[test]
+    fn finds_icon_links() {
+        let base = Url::parse("https://blog.test/posts/1").unwrap();
+        let html = r#"<head>
+            <link rel="apple-touch-icon" href="/touch.png">
+            <link rel="icon" type="image/svg+xml" href="/icon.svg">
+            <link rel="mask-icon" href="/mask.svg">
+            <link rel="SHORTCUT ICON" href="favicon.ico#x">
+            <link rel="icon" href="/logo.svg">
+            <link rel="icon" href="data:image/png;base64,AAAA">
+            <link rel="icon" sizes="32x32" href="https://cdn.test/32.png">
+            <link rel="stylesheet" href="/icon.css">
+            </head>"#;
+        let got: Vec<String> = icons(html, &base).into_iter().map(String::from).collect();
+        assert_eq!(
+            got,
+            ["https://blog.test/posts/favicon.ico", "https://cdn.test/32.png", "https://blog.test/touch.png"]
+        );
+        assert!(icons("<html>none", &base).is_empty());
     }
 
     #[test]
