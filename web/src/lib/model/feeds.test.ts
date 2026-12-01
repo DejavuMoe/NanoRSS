@@ -1,6 +1,24 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { groupKey, hasProblem, problemIds, shown } from './feeds.ts';
+import type { Feed } from '../api/types';
+import {
+  feedForm,
+  feedPatch,
+  folderId,
+  groupKey,
+  grouped,
+  hasProblem,
+  hidden,
+  moved,
+  network,
+  networkValue,
+  problemIds,
+  refetches,
+  resubscription,
+  shown,
+  testBody,
+  trimmed,
+} from './feeds.ts';
 
 const feed = (id: number, over: Partial<{ title: string; url: string; folder_id: number | null; enabled: boolean; error_count: number }> = {}) => ({
   id,
@@ -57,4 +75,133 @@ test('the folder filter and the search box narrow whichever tab is open', () => 
   // the query matches the title or the address, in any case, ignoring the spaces around it
   assert.deepEqual(ids(shown(feeds, { ...all, query: '  RUST ' })), [1, 3]);
   assert.deepEqual(ids(shown(feeds, { query: 'blog', folder: '7', kept: problemIds(feeds) })), [2]);
+});
+
+/* ---------- grouping and picking ---------- */
+
+test('groups follow the order of the folders, then the feeds without one', () => {
+  const feeds = [feed(1, { folder_id: 7 }), feed(2), feed(3, { folder_id: 5 }), feed(4, { folder_id: 7 })];
+  const g = grouped([{ id: 5, name: 'Design' }, { id: 7, name: 'Tech' }, { id: 9, name: 'Empty' }], feeds, 'No folder');
+  assert.deepEqual(g.map((x) => [x.key, x.name, ids(x.feeds)]), [
+    ['5', 'Design', [3]],
+    ['7', 'Tech', [1, 4]],
+    ['9', 'Empty', []],
+    ['none', 'No folder', [2]],
+  ]);
+});
+
+test('a picked feed that the filters hide is no longer picked', () => {
+  assert.deepEqual(hidden({ 1: true, 2: true, 3: true }, [feed(2), feed(4)]), [1, 3]);
+  assert.deepEqual(hidden({}, [feed(2)]), []);
+});
+
+/* ---------- the editor's form ---------- */
+
+const stored = (over: Partial<Feed> = {}): Feed => ({
+  id: 1,
+  kind: 'feed',
+  url: 'https://example.test/feed.xml',
+  site_url: null,
+  title: 'Example',
+  source_title: 'Example',
+  user_title: null,
+  description: null,
+  folder_id: null,
+  proxy_mode: 'inherit',
+  proxy_id: null,
+  enabled: true,
+  interval_override: null,
+  next_fetch_at: 0,
+  last_fetched_at: null,
+  last_success_at: null,
+  error_count: 0,
+  last_error: null,
+  paused_reason: null,
+  redirect_to: null,
+  created_at: 0,
+  github: null,
+  icon: null,
+  fulltext: false,
+  user_agent: null,
+  ...over,
+});
+const repo = { owner: 'example-org', name: 'fastq', kind: 'releases' as const, branch: null, private: false };
+
+test('a network choice converts both ways', () => {
+  assert.equal(networkValue('inherit', null), 'inherit');
+  assert.equal(networkValue('direct', null), 'direct');
+  assert.equal(networkValue('proxy', 4), 'p4');
+  assert.deepEqual(network('p4'), { proxy_mode: 'proxy', proxy_id: 4 });
+  assert.deepEqual(network('direct'), { proxy_mode: 'direct', proxy_id: null });
+  assert.equal(folderId(''), null);
+  assert.equal(folderId('7'), 7);
+});
+
+test('the editor shows what the feed has: its own title or none, minutes, the route as a choice', () => {
+  assert.deepEqual(feedForm(stored()), { url: 'https://example.test/feed.xml', title: '', folder: '', net: 'inherit', interval: 0, enabled: true, fulltext: false, ua: '' });
+  const f = stored({ user_title: 'Mine', folder_id: 7, proxy_mode: 'proxy', proxy_id: 4, interval_override: 5400, enabled: false, fulltext: true, user_agent: 'Reader/1.0' });
+  assert.deepEqual(feedForm(f), { url: f.url, title: 'Mine', folder: '7', net: 'p4', interval: 90, enabled: false, fulltext: true, ua: 'Reader/1.0' });
+});
+
+test('saving sends seconds and null for what is empty, and names the address only when it changed', () => {
+  const was = stored();
+  const same = feedPatch(trimmed(feedForm(was)), was);
+  assert.deepEqual(same, { title: null, folder_id: null, proxy_mode: 'inherit', proxy_id: null, enabled: true, interval: null, fulltext: false, user_agent: null });
+  const sent = trimmed({ ...feedForm(was), url: '  https://example.test/new.xml ', title: ' Mine ', folder: '7', net: 'p4', interval: 90, ua: ' Reader/1.0 ' });
+  assert.deepEqual(feedPatch(sent, was), {
+    title: 'Mine',
+    folder_id: 7,
+    proxy_mode: 'proxy',
+    proxy_id: 4,
+    enabled: true,
+    interval: 5400,
+    fulltext: false,
+    user_agent: 'Reader/1.0',
+    url: 'https://example.test/new.xml',
+  });
+});
+
+test('a GitHub feed never sends an address, in a save or in a test fetch', () => {
+  const was = stored({ kind: 'github', github: repo });
+  const sent = trimmed({ ...feedForm(was), url: 'https://elsewhere.test/feed' });
+  assert.equal(moved(sent, was), false);
+  assert.equal('url' in feedPatch(sent, was), false);
+  assert.equal('url' in testBody(sent, was), false);
+});
+
+test('a save the server answers with a fetch is followed: a new address, route or User-Agent, or a resumed feed', () => {
+  const was = stored({ enabled: false });
+  const form = feedForm(was);
+  assert.equal(refetches(form, was), false);
+  assert.equal(refetches({ ...form, title: 'Renamed', folder: '7', interval: 30, fulltext: true }, was), false);
+  assert.equal(refetches({ ...form, url: 'https://example.test/new.xml' }, was), true);
+  assert.equal(refetches({ ...form, net: 'direct' }, was), true);
+  assert.equal(refetches({ ...form, ua: 'Reader/1.0' }, was), true);
+  assert.equal(refetches({ ...form, enabled: true }, was), true);
+  // pausing fetches nothing
+  assert.equal(refetches({ ...feedForm(stored()), enabled: false }, stored()), false);
+});
+
+test('a test fetch tries the form as it is, not the stored feed', () => {
+  const was = stored({ user_agent: 'Old/1.0' });
+  assert.deepEqual(testBody({ ...feedForm(was), url: ' https://example.test/try.xml ', net: 'p4', ua: '' }, was), {
+    url: 'https://example.test/try.xml',
+    proxy_mode: 'proxy',
+    proxy_id: 4,
+    user_agent: null,
+  });
+});
+
+test('subscribe again: the same address, folder, route and title, then full text, User-Agent, interval and the paused state', () => {
+  const f = stored({ user_title: 'Mine', folder_id: 7, proxy_mode: 'proxy', proxy_id: 4, interval_override: 5400, fulltext: true, user_agent: 'Reader/1.0', enabled: false });
+  assert.deepEqual(resubscription(f, true), {
+    create: { url: f.url, folder_id: 7, proxy_mode: 'proxy', proxy_id: 4, title: 'Mine' },
+    then: { interval: 5400, fulltext: true, user_agent: 'Reader/1.0', enabled: false },
+  });
+  // the folder was deleted meanwhile: the feed comes back without one
+  assert.equal(resubscription(f, false).create.folder_id, null);
+  // a feed with nothing but defaults needs no second request
+  assert.equal(resubscription(stored(), true).then, null);
+  // each of the four settings alone is enough to need it
+  for (const over of [{ interval_override: 600 }, { fulltext: true }, { user_agent: 'x' }, { enabled: false }]) assert.notEqual(resubscription(stored(over), true).then, null);
 });

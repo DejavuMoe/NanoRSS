@@ -13,7 +13,7 @@
 | 规模测试 | `src/store/scale_tests.rs`（`#[ignore]`） | CI `scale` 作业 | 500 订阅 / 50 万条目下时间线 p95 < 50 ms |
 | 镜像与预算 | `.github/workflows/ci.yml` 的 `image` 作业 | CI | 镜像体积、空闲内存、冷启动、加固容器冒烟 |
 | 前端 | `web/` | `pnpm check`、CI `web` 作业 | 类型检查与包体预算 |
-| 前端状态模型 | `web/src/lib/model/*.test.ts` | `pnpm test`（`node --test`，无额外依赖）、CI `web` 作业 | 列表 / 文章 / 全文 / 启动阶段 / 页面数据读取的状态迁移与竞态：过期响应不覆盖新状态、乐观更新失败回滚；订阅页筛选；通用页表单与设置互转 |
+| 前端状态模型 | `web/src/lib/model/*.test.ts` | `pnpm test`（`node --test`，无额外依赖）、CI `web` 作业 | 列表 / 文章 / 全文 / 启动阶段 / 页面数据读取的状态迁移与竞态：过期响应不覆盖新状态、乐观更新失败回滚；订阅页的筛选、分组、选择修剪和编辑表单（保存、测试抓取、重新订阅各发送什么）；通用页表单与设置互转 |
 | 样式约束 | `web/src/styles/tokens.test.ts` | `pnpm test`、CI `web` 作业 | 两段暗色调色板完全相同；`app.css` 不出现原始颜色、字重和层级字面值，也不引用未定义的令牌 |
 
 ## 性质测试
