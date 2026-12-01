@@ -29,6 +29,9 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 - An OPML import could show a success and a failure notice at once.
 - Signing out while offline showed the sign-in page although the session was still alive.
 - On a phone, opening a settings section directly (a reload, a bookmark) drew a focus ring around the page title.
+- Moving a folder up or down was two requests, one position each; if the second failed, the list was left half moved, with two folders at the same position. The order is now saved in one request (`PUT /api/v1/folders/order`), all of it or none; the list moves at once and goes back if the order cannot be saved.
+- On the Feeds page, a feed in the "Problems" tab vanished from the list the moment it recovered (after a refresh, or when resumed), taking its row, its result and its tick with it. It now keeps its row, showing that it is fine, until the tab or a filter changes; the number on the tab is still live.
+- Saving an empty name while renaming a folder closed the editor as if it had been cancelled. The field now says a name is needed and keeps the focus.
 
 **Changed**
 - The frontend's state transitions are plain TypeScript models with unit tests (`pnpm test`, run in CI). The bundle is slightly smaller than before.
@@ -56,6 +59,9 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 - OPML 导入可能同时显示成功和失败两条提示。
 - 离线时退出登录会显示登录页，而会话其实还在。
 - 手机上直接打开某个设置分区（刷新页面、从书签进入）时，页面标题会被画上一圈焦点框。
+- 上移或下移文件夹原来是两次请求、各改一个位置；第二次失败时列表停在换了一半的状态，两个文件夹位置相同。现在整个顺序用一次请求保存（`PUT /api/v1/folders/order`），要么全部生效要么都不变；列表立即移动，保存不了就回到原来的顺序。
+- 订阅页的「异常」标签下，订阅一恢复正常（刷新成功或恢复抓取）整行立刻消失，这一行的结果和勾选也跟着没了。现在这一行留在原位并显示为正常，直到切换标签或改动筛选；标签上的数字仍然是实时的。
+- 重命名文件夹时保存空名称，编辑框会像取消一样关掉。现在输入框提示需要填写名称，焦点留在输入框里。
 
 **变更**
 - 前端的状态迁移改为纯 TypeScript 模型并带单元测试（`pnpm test`，CI 中运行）。包体比之前略小。

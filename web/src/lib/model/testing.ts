@@ -10,3 +10,6 @@ export function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void; r
   });
   return { promise, resolve, reject };
 }
+
+/** Let everything that is ready to run, run. */
+export const tick = (): Promise<void> => new Promise((r) => setImmediate(r));

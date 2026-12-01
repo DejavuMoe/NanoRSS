@@ -13,6 +13,39 @@ export function single<A extends unknown[], R>(fn: (...args: A) => Promise<R>): 
  * Only the latest request may write its answer. `begin()` starts a request and returns `isCurrent`, which turns
  * false as soon as another one begins or `cancel()` is called (a local change made the pending answer stale).
  */
+/**
+ * Save the newest value, one request at a time. A value handed over while a save is running waits its turn and
+ * is never sent if a newer one arrives first. `save` is told whether its value is still the last one handed
+ * over (only then may it write the server's answer over what is on screen). A failed save drops what was
+ * waiting and calls `failed`, which puts back what the server has. The promise settles when nothing is left.
+ */
+export function newest<T>(
+  save: (value: T, last: () => boolean) => Promise<unknown>,
+  failed: (error: unknown) => unknown,
+): (value: T) => Promise<void> {
+  let next: [T] | null = null;
+  let running: Promise<void> | null = null;
+  const drain = async (): Promise<void> => {
+    try {
+      for (let one = next; one; one = next) {
+        next = null;
+        try {
+          await save(one[0], () => !next);
+        } catch (e) {
+          next = null;
+          await failed(e);
+        }
+      }
+    } finally {
+      running = null;
+    }
+  };
+  return (value) => {
+    next = [value];
+    return (running ??= drain());
+  };
+}
+
 export function latest(): { begin: () => () => boolean; cancel: () => void } {
   let n = 0;
   return {
