@@ -34,6 +34,8 @@
     try {
       stats = await apiText<ImportStats>('/opml/import', await file.text(), 'text/x-opml');
       await data.loadAll();
+      // the import only queues the new feeds: follow their first fetch
+      if (stats.imported) data.watchFetches();
     } catch (e) {
       error = errorText(e);
     } finally {
