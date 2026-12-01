@@ -160,6 +160,8 @@
     'settings-folders': { screen: 'settings', section: 'folders' },
     'settings-folders-empty': { screen: 'settings', section: 'folders', data: 'no-folders' },
     'settings-folder-delete': { screen: 'settings', section: 'folders', armed: 'fold2' },
+    'settings-folder-rename': { screen: 'settings', section: 'folders', renaming: 2 },
+    'settings-folder-rename-empty': { screen: 'settings', section: 'folders', renaming: 2, renameBad: true, values: { 'rn-2': '' } },
     'settings-github': { screen: 'settings', section: 'github' },
     'settings-github-error': { screen: 'settings', section: 'github', load: 'error' },
     'settings-public': { screen: 'settings', section: 'public' },
@@ -168,6 +170,8 @@
     'settings-public-dirty': { screen: 'settings', section: 'public', dirtyNow: true },
     'settings-public-off': { screen: 'settings', section: 'public', data: 'public-off' },
     'settings-proxies': { screen: 'settings', section: 'proxies' },
+    'settings-proxy-edit': { screen: 'settings', section: 'proxies', proxyForm: 1 },
+    'settings-proxy-edit-clear': { screen: 'settings', section: 'proxies', proxyForm: 1, pwClear: true },
     'settings-opml': { screen: 'settings', section: 'opml' },
     'settings-opml-drag': { screen: 'settings', section: 'opml', drag: true },
     'settings-opml-done': { screen: 'settings', section: 'opml', importResult: true },
@@ -175,6 +179,9 @@
     'settings-general': { screen: 'settings', section: 'general' },
     'settings-general-menu': { screen: 'settings', section: 'general', ddOpen: 'g-proxy' },
     'settings-general-status-error': { screen: 'settings', section: 'general', load: 'error' },
+    'settings-general-unsaved': { screen: 'settings', section: 'general', unsaved: ['general'] },
+    'settings-unsaved-elsewhere': { screen: 'settings', section: 'feeds', filter: 'all', unsaved: ['general'] },
+    'settings-index-unsaved': { screen: 'settings', section: null, filter: 'all', unsaved: ['general', 'public'] },
     'settings-account': { screen: 'settings', section: 'account' },
     'settings-account-invalid': { screen: 'settings', section: 'account', invalid: true, values: { 'a-new': 'nanorss' } },
     'login': { screen: 'login' },
@@ -185,6 +192,25 @@
   var ui = null;   // current scenario state
   var db = null;   // mutable copy of fixtures
   var carry = null; // state handed to the next scenario by a navigation (e.g. the folder to filter by)
+
+  // Arriving at a section that was left with unsaved changes: they are on screen again, and still unsaved.
+  function takeDraft() {
+    var s = currentSettings(), d = s && ui.drafts[s];
+    if (!d) return;
+    if (s === 'general') { db.settings = d.value; ui.settingsBase = d.base; } else { db.publicPage = d.value; ui.publicBase = d.base; }
+    delete ui.drafts[s];
+    ui.dirty = true;
+  }
+  // Leaving: the section on screen hands its unsaved changes to the next state, with those of the others.
+  function keepDrafts() {
+    var d = clone(ui.drafts || {}), s = currentSettings();
+    if (s === 'general' && ui.dirty) d.general = { value: clone(db.settings), base: clone(ui.settingsBase) };
+    if (s === 'public' && ui.dirty) d['public'] = { value: clone(db.publicPage), base: clone(ui.publicBase) };
+    if (Object.keys(d).length) { carry = carry || {}; carry.drafts = d; }
+  }
+  function unsaved(section) {
+    return currentSettings() === section ? !!ui.dirty && (section === 'general' || section === 'public') : !!(ui.drafts && ui.drafts[section]);
+  }
 
   function reset(stateId) {
     db = clone(F);
@@ -212,6 +238,14 @@
     if (ui.data === 'public-off') { ui.data = null; db.publicPage.enabled = false; db.publicPage.feed_ids = []; db.publicPage.folder_ids = []; }
     ui.publicBase = clone(db.publicPage);
     ui.settingsBase = clone(db.settings);
+    // Unsaved changes of General and of the Public page live for as long as the app is open. `ui.drafts[section]`
+    // is what a section had on screen when it was left ({ value, base }); a scenario may start with some.
+    ui.drafts = {};
+    (ui.unsaved || []).forEach(function (s) {
+      var base = s === 'general' ? db.settings : db.publicPage, value = clone(base);
+      if (s === 'general') { value.page_size = 30; value.retain_read_days = 60; } else value.hide_source_urls = !value.hide_source_urls;
+      ui.drafts[s] = { value: value, base: clone(base) };
+    });
     ui.cmd = { q: '', active: 0 };
     ui.dd = { open: ui.ddOpen || null, active: -1, values: {} };
     ui.sel = ui.sel || {};          // feeds picked for a bulk action
@@ -225,6 +259,7 @@
     ui.armed = ui.armed || null;    // key of the delete button waiting for its second press
     ui.armedAt = 0;
     if (carry) { Object.assign(ui, carry); carry = null; }
+    takeDraft();
     ui.list = listIds();
     if (ui.entry) markOpened(ui.entry);
   }
@@ -440,10 +475,14 @@
     return '<input' + cls + ' id="' + id + '"' + name + v + attrs + '>';
   }
   // Password with a show/hide toggle inside the same box. The toggle keeps one name and reports its state with aria-pressed.
-  function passInput(id, attrs) {
-    var shown = !!ui.reveal[id];
+  function passInput(id, attrs, off) {
+    var shown = !!ui.reveal[id] && !off;
     return '<span class="pw">' + textInput(id, ' class="input pw__input" type="' + (shown ? 'text' : 'password') + '"' + attrs) +
-      '<button type="button" class="pw__toggle" data-act="reveal" data-for="' + id + '" aria-label="' + tr('显示密码') + '" aria-pressed="' + shown + '"' + tipAttrs(tr('显示密码')) + '>' + icon(shown ? 'eye-off' : 'eye') + '</button></span>';
+      '<button type="button" class="pw__toggle" data-act="reveal" data-for="' + id + '" aria-label="' + tr('显示密码') + '" aria-pressed="' + shown + '"' + tipAttrs(tr('显示密码')) + (off ? ' disabled' : '') + '>' + icon(shown ? 'eye-off' : 'eye') + '</button></span>';
+  }
+  // A button whose label changes keeps the width of the longer label: both lie in one grid cell, one of them unseen.
+  function swap(a, b, second) {
+    return '<span' + (second ? ' aria-hidden="true"' : '') + '>' + a + '</span><span' + (second ? '' : ' aria-hidden="true"') + '>' + b + '</span>';
   }
   // Point the control at its hint and (only while it is shown) its error, and mark it invalid.
   function wire(control, id, hint) {
@@ -938,7 +977,9 @@
       SECTIONS.map(function (g) {
         return '<div class="navgroup"><h2 class="navgroup__label">' + tr(g.group) + '</h2><ul class="navlist">' + g.items.map(function (it) {
           return '<li><a class="navitem" href="/settings/' + it[0] + '" data-act="goto" data-state="settings-' + it[0] + '"' + (section === it[0] && !phone ? ' aria-current="page"' : '') + '>' +
-            '<span class="navitem__slot">' + icon(it[2], 'navitem__icon') + '</span><span class="navitem__name">' + tr(it[1]) + '</span>' + (phone ? icon('chevron-right', 'navitem__chev') : '') + '</a></li>';
+            '<span class="navitem__slot">' + icon(it[2], 'navitem__icon') + '</span><span class="navitem__name">' + tr(it[1]) + '</span>' +
+            // unsaved changes wait in their section: its row says so, in words (a dot would need explaining, and has no tooltip on touch)
+            (unsaved(it[0]) ? ' <span class="navitem__mark">' + tr('未保存') + '</span>' : '') + (phone ? icon('chevron-right', 'navitem__chev') : '') + '</a></li>';
         }).join('') + '</ul></div>';
       }).join('') + credit('settings__credit') + '</nav>';
     var bar = phone && section ? '<header class="settings__bar"><a class="act settings__up" href="/settings" data-act="goto" data-state="settings">' + icon('chevron-left') + lbl(tr('设置')) + '</a></header>' : '';
@@ -1169,11 +1210,18 @@
       '<form method="post" novalidate class="inlineform" data-act-submit="create-folder">' + field('new-folder', tr('新建文件夹'), '<div class="inlinerow">' + textInput('new-folder', ' maxlength="100" required') + '<button class="btn btn--primary">' + icon('plus') + lbl(tr('创建')) + '</button></div>') + '</form>' +
       (!db.folders.length ? '<div class="empty empty--inline">' + icon('folder', 'empty__icon') + '<p class="empty__title">' + tr('还没有文件夹') + '</p><p class="empty__body">' + tr('新建文件夹后，可以在订阅页把订阅移进去。') + '</p></div>' :
       '<ul class="table">' + db.folders.map(function (f, i) {
-        return '<li class="table__row table__row--center" data-key="d' + f.id + '"><div class="table__main"><div class="table__title"><span class="table__lead">' + icon('folder') + '</span><a class="table__name" href="/folder/' + f.id + '">' + esc(f.name) + '</a><span class="table__meta">' + tr('{n} 个订阅', { n: feedsIn(f.id).length }) + '</span></div></div>' +
+        // Renaming: the name becomes an editor with its own Save and Cancel, at the row's control size, so the row
+        // is as tall as before. The row's actions stay where they are (on a phone they are its second line).
+        var main = ui.renaming === f.id
+          ? '<form method="post" novalidate class="inlinerow" data-act-submit="save-rename" data-id="' + f.id + '">' +
+            textInput('rn-' + f.id, ' class="input input--sm" maxlength="100" aria-label="' + tr('重命名 {name}', { name: esc(f.name) }) + '"' + (ui.renameBad ? ' aria-invalid="true"' : '') + (ui.values['rn-' + f.id] == null ? ' value="' + esc(f.name) + '"' : '')) +
+            '<button class="btn btn--sm btn--primary">' + tr('保存') + '</button><button type="button" class="btn btn--sm" data-act="cancel-rename" data-id="' + f.id + '">' + tr('取消') + '</button></form>'
+          : '<div class="table__title"><span class="table__lead">' + icon('folder') + '</span><a class="table__name" href="/folder/' + f.id + '">' + esc(f.name) + '</a><span class="table__meta">' + tr('{n} 个订阅', { n: feedsIn(f.id).length }) + '</span></div>';
+        return '<li class="table__row table__row--center" data-key="d' + f.id + '"><div class="table__main">' + main + '</div>' +
           '<div class="table__actions">' + iconBtn('move-folder', 'arrow-up', tr('上移 {name}', { name: esc(f.name) }), ' data-i="' + i + '" data-d="-1"' + (i === 0 ? ' disabled' : '')) +
           iconBtn('move-folder', 'arrow-down', tr('下移 {name}', { name: esc(f.name) }), ' data-i="' + i + '" data-d="1"' + (i === db.folders.length - 1 ? ' disabled' : '')) +
           iconBtn('manage-folder', 'rss', tr('管理 {name} 中的订阅', { name: esc(f.name) }), ' data-id="' + f.id + '"') +
-          iconBtn('noop', 'edit', tr('重命名 {name}', { name: esc(f.name) })) + armBtn('fold' + f.id, icon('trash'), { cls: 'iconbtn iconbtn--danger', name: tr('删除 {name}', { name: esc(f.name) }), confirm: tr('确认删除'), note: tr('其中的订阅会变为未分类'), act: 'delete-folder', data: ' data-id="' + f.id + '"' }) +
+          iconBtn('rename-folder', 'edit', tr('重命名 {name}', { name: esc(f.name) }), ' data-id="' + f.id + '"') + armBtn('fold' + f.id, icon('trash'), { cls: 'iconbtn iconbtn--danger', name: tr('删除 {name}', { name: esc(f.name) }), confirm: tr('确认删除'), note: tr('其中的订阅会变为未分类'), act: 'delete-folder', data: ' data-id="' + f.id + '"' }) +
           '</div></li>';
       }).join('') + '</ul><p class="page__note">' + tr('删除文件夹不会删除其中的订阅，它们会变为未分类。') + '</p>');
   }
@@ -1292,22 +1340,31 @@
         return '<li class="table__row" data-key="p' + p.id + '"><div class="table__main"><div class="table__title"><span class="table__lead">' + icon('globe') + '</span><span class="table__name">' + esc(p.name) + '</span>' + (p.is_default ? tag(tr('默认')) : '') + '</div>' +
           '<div class="table__url table__indent">' + esc(p.scheme + '://' + (p.username ? p.username + '@' : '') + p.host + ':' + p.port) + '</div>' +
           '<div class="table__sub table__indent">' + (p.has_password ? '<span>' + tr('已设置密码') + '</span>' : '') + '<span>' + tr('{n} 个订阅使用', { n: p.feeds_using }) + '</span>' + result + '</div></div>' +
-          '<div class="table__actions">' + iconBtn('test-proxy', 'activity', tr('测试连接 {name}', { name: esc(p.name) }), ' data-id="' + p.id + '"', t === 'running' ? 'is-busy' : '') + iconBtn('noop', 'edit', tr('编辑 {name}', { name: esc(p.name) })) +
+          '<div class="table__actions">' + iconBtn('test-proxy', 'activity', tr('测试连接 {name}', { name: esc(p.name) }), ' data-id="' + p.id + '"', t === 'running' ? 'is-busy' : '') + iconBtn('edit-proxy', 'edit', tr('编辑 {name}', { name: esc(p.name) }), ' data-id="' + p.id + '" aria-expanded="' + (ui.proxyForm === p.id) + '"') +
           armBtn('proxy' + p.id, icon('trash'), { cls: 'iconbtn iconbtn--danger', name: tr('删除 {name}', { name: esc(p.name) }), confirm: tr('确认删除'), act: 'delete-proxy', data: ' data-id="' + p.id + '"' }) + '</div>' +
           (ui.proxyError === p.id ? '<div class="table__full">' + notice('danger', tr('无法删除：代理正在使用'), p.is_default ? tr('{n} 个订阅使用它，且它是默认代理。请先在订阅或「通用」中改用其他网络设置。', { n: p.feeds_using }) : tr('{n} 个订阅使用它。请先在订阅或「通用」中改用其他网络设置。', { n: p.feeds_using }), 'alert') + '</div>' : '') +
           '</li>';
       }).join('') + '</ul><p class="page__note">' + tr('代理不可用时，使用它的订阅会抓取失败，不会改用直连。默认代理在「通用」中设置。') + '</p>';
   }
 
+  // `ui.proxyForm` is true while adding, or the id of the proxy being edited.
   function proxyForm() {
-    return formCard('save-proxy', tr('添加代理'), '<p class="form__legend">' + tr('带 {mark} 的为必填项。', { mark: '<span aria-hidden="true">*</span>' }) + '</p><div class="formgrid">' +
-      field('px-name', tr('名称'), textInput('px-name', ' maxlength="100" required'), null, { req: true }) +
-      fieldset('px-scheme', tr('协议'), seg([['socks5h', 'socks5h'], ['socks5', 'socks5'], ['http', 'http'], ['https', 'https']], 'socks5h', 'scheme'), tr('socks5h 由代理解析 DNS，推荐')) +
-      field('px-host', tr('主机'), textInput('px-host', ' required placeholder="warpsocks"' + IDENT), null, { req: true }) +
-      field('px-port', tr('端口'), numInput('px-port', 1080, '', ' min="1" max="65535" required'), null, { req: true }) +
-      field('px-user', tr('用户名'), textInput('px-user', ' autocomplete="off"' + IDENT)) +
-      field('px-pass', tr('密码'), passInput('px-pass', ' autocomplete="new-password"'), tr('加密存储')) +
-      '</div>', '<button type="button" class="btn" data-act="add-proxy">' + tr('取消') + '</button><button class="btn btn--primary">' + tr('添加代理') + '</button>', { note: tr('保存后可以在列表中测试连接。') });
+    var p = ui.proxyForm === true ? null : db.proxies.filter(function (x) { return x.id === ui.proxyForm; })[0];
+    function val(v) { return p && v != null ? ' value="' + esc(String(v)) + '"' : ''; }
+    // A stored password is never shown, so the field starts empty and "empty" means "keep it". Removing it is said
+    // with its own button: the field is then off, the hint says what saving will do, and the button takes it back.
+    // Nothing is sent before Save.
+    var clearing = !!(p && ui.pwClear);
+    var pass = passInput('px-pass', ' autocomplete="new-password"' + (clearing ? ' disabled' : ''), clearing);
+    if (p && p.has_password) pass = '<div class="inlinerow">' + pass + '<button type="button" class="btn swap" data-act="toggle-pw-clear">' + swap(tr('清除密码'), tr('撤销'), clearing) + '</button></div>';
+    return formCard('save-proxy', p ? tr('编辑代理') : tr('添加代理'), '<p class="form__legend">' + tr('带 {mark} 的为必填项。', { mark: '<span aria-hidden="true">*</span>' }) + '</p><div class="formgrid">' +
+      field('px-name', tr('名称'), textInput('px-name', ' maxlength="100" required' + val(p && p.name)), null, { req: true }) +
+      fieldset('px-scheme', tr('协议'), seg([['socks5h', 'socks5h'], ['socks5', 'socks5'], ['http', 'http'], ['https', 'https']], p ? p.scheme : 'socks5h', 'scheme'), tr('socks5h 由代理解析 DNS，推荐')) +
+      field('px-host', tr('主机'), textInput('px-host', ' required placeholder="warpsocks"' + IDENT + val(p && p.host)), null, { req: true }) +
+      field('px-port', tr('端口'), numInput('px-port', p ? p.port : 1080, '', ' min="1" max="65535" required'), null, { req: true }) +
+      field('px-user', tr('用户名'), textInput('px-user', ' autocomplete="off"' + IDENT + val(p && p.username))) +
+      field('px-pass', tr('密码'), pass, !p ? tr('加密存储') : clearing ? tr('保存后清除原密码') : tr('留空则保留原密码')) +
+      '</div>', '<button type="button" class="btn" data-act="close-proxy">' + tr('取消') + '</button><button class="btn btn--primary">' + (p ? tr('保存') : tr('添加代理')) + '</button>', { note: tr('保存后可以在列表中测试连接。') });
   }
 
   function pageOpml() {
@@ -1645,6 +1702,7 @@
   }, true);
   win.addEventListener('resize', function () { tipHide(); if (ui && ui.dd.open) ddClose(true); });
 
+  var rendering = false;
   function render() {
     var sec = currentSection();
     if (!sec) return;
@@ -1656,7 +1714,8 @@
     var tpl = doc.createElement('template');
     tpl.innerHTML = html;
     if (fresh) { sec.textContent = ''; fresh = false; }
-    patchChildren(sec, tpl.content);
+    rendering = true;
+    try { patchChildren(sec, tpl.content); } finally { rendering = false; }
     placeDd();
     tipHide();
     var target = ui.focus ? sec.querySelector(ui.focus) : null;
@@ -1881,7 +1940,7 @@
   }
   doc.addEventListener('focusout', function (ev) {
     var el = ev.target;
-    if (!ui || !el.id || !el.willValidate || !ui.touched[el.id]) return;
+    if (rendering || !ui || !el.id || !el.willValidate || !ui.touched[el.id]) return;
     validateOne(el, true);
   });
 
@@ -2015,6 +2074,7 @@
     'cycle-theme': function () { var t = win.pfuiParams.get().theme; var n = { system: 'light', light: 'dark', dark: 'system' }[t] || 'light'; win.pfuiParams.apply({ theme: n }, { updateUrl: true }); },
     'goto': function (el) {
       var to = el.dataset.state;
+      keepDrafts();
       nextFocus = focusAfter(lastState, to) || (el.closest('.settings__nav') ? '.settings__nav [data-state="' + to + '"]' : null);
       goto(to, { push: true });
     },
@@ -2130,7 +2190,23 @@
         announce(tr('已删除代理 {name}', { name: p.name }));
       });
     },
-    'add-proxy': function () { ui.proxyForm = !ui.proxyForm; render(); },
+    'add-proxy': function () { ui.proxyForm = ui.proxyForm === true ? false : true; ui.pwClear = false; ui.values = {}; ui.focus = ui.proxyForm ? '#px-name' : null; render(); },
+    'edit-proxy': function (el) {
+      var id = +el.dataset.id;
+      ui.proxyForm = ui.proxyForm === id ? false : id; ui.pwClear = false; ui.values = {};
+      ui.focus = ui.proxyForm ? '#px-name' : '[data-act="edit-proxy"][data-id="' + id + '"]';
+      render();
+    },
+    'close-proxy': function () { var id = ui.proxyForm; ui.proxyForm = false; ui.pwClear = false; ui.focus = id === true ? '[data-act="add-proxy"]' : '[data-act="edit-proxy"][data-id="' + id + '"]'; render(); },
+    'toggle-pw-clear': function () {
+      ui.pwClear = !ui.pwClear;
+      if (ui.pwClear) { ui.values['px-pass'] = ''; ui.reveal['px-pass'] = false; }
+      ui.focus = '[data-act="toggle-pw-clear"]';
+      render();
+      announce(ui.pwClear ? tr('保存后清除原密码') : tr('留空则保留原密码'));
+    },
+    'rename-folder': function (el) { var id = +el.dataset.id; ui.renaming = id; ui.renameBad = false; delete ui.values['rn-' + id]; ui.focus = '#rn-' + id; render(); },
+    'cancel-rename': function (el) { var id = ui.renaming; ui.renaming = null; ui.renameBad = false; ui.focus = '[data-act="rename-folder"][data-id="' + id + '"]'; render(); },
     'backup': function () { later('backup', 1300, function () { ui.backupDone = true; announce(tr('已备份')); }); },
     'noop': function (el, ev) { if (ev) ev.preventDefault(); },
     'dd-toggle': function (el) { var id = el.dataset.dd; if (ui.dd.open === id) { ddClose(true); return; } ui.dd.open = id; ui.dd.active = -1; ui.focus = '#' + id; render(); },
@@ -2178,7 +2254,19 @@
     },
     'create-folder': function (form) { var v = form.querySelector('input').value.trim(); if (!v) return; db.folders.push({ id: 99, name: v, position: 99 }); render(); },
     'save-token': function (form) { form.reset(); announce(tr('Token 有效，已保存')); },
-    'save-proxy': function () { ui.proxyForm = false; render(); announce(tr('已保存')); },
+    'save-proxy': function () {
+      var p = db.proxies.filter(function (x) { return x.id === ui.proxyForm; })[0];
+      if (p && ui.pwClear) p.has_password = false;
+      ui.focus = p ? '[data-act="edit-proxy"][data-id="' + p.id + '"]' : '[data-act="add-proxy"]';
+      ui.proxyForm = false; ui.pwClear = false; render(); announce(tr('已保存'));
+    },
+    // an empty name is not a way to cancel: the field says so and keeps the focus
+    'save-rename': function (form) {
+      var id = +form.dataset.id, name = form.querySelector('input').value.trim();
+      if (!name) { ui.renameBad = true; ui.values['rn-' + id] = ''; ui.focus = '#rn-' + id; render(); announce(tr('请填写{label}', { label: tr('名称') })); return; }
+      db.folders.forEach(function (f) { if (f.id === id) f.name = name; });
+      ui.renaming = null; ui.renameBad = false; ui.focus = '[data-act="rename-folder"][data-id="' + id + '"]'; render();
+    },
     'change-password': function (form) { form.reset(); ui.pwDone = true; render(); },
     'login': function () { if (!ui.limited) later('login', 700, function () { goto('reader'); }); },
     'setup': function () { goto('reader-first-run'); }
@@ -2211,6 +2299,7 @@
   });
   doc.addEventListener('input', function (ev) {
     var el = ev.target;
+    if (el.id && el.id.indexOf('rn-') === 0 && ui.renameBad) { ui.renameBad = false; el.removeAttribute('aria-invalid'); }
     if (el.id && el.willValidate) { ui.touched[el.id] = true; if (ui.errors[el.id]) validateOne(el, false); }
     if (el.dataset.actInput === 'add-url') {
       ui.add.value = el.value;
@@ -2331,6 +2420,7 @@
     var t = ev.target;
     if (ddKeys(ev, t) || toolbarKeys(ev, t)) return;
     if (ui.armed && ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); if (!ui.busy['arm:' + ui.armed]) disarm(true); return; }
+    if (ui.renaming && ev.key === 'Escape' && t.id === 'rn-' + ui.renaming) { ev.preventDefault(); ACT['cancel-rename'](); return; }
     // holding Enter or Space down never confirms an armed delete
     if (ev.repeat && t.classList && t.classList.contains('arm__go')) { ev.preventDefault(); return; }
     if (ui.dialog && ev.key === 'Escape') { ev.preventDefault(); ui.dialog = null; render(); return; }
