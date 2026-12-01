@@ -709,7 +709,7 @@ v0.1 单 crate；超过约 15k 行再拆 workspace。
 |---|---|
 | reqwest `socks5` 是否走自定义 resolver | ✅ M1 已验证：会走（见 §5.4），升级 reqwest 时由测试兜底 |
 | feed-rs 对 DOCTYPE/实体的处理 | **已处理（M2）**：解析前预扫描前 64 KiB，拒绝内部子集与 `<!ENTITY`（防实体膨胀/XXE）；纯 `PUBLIC` DOCTYPE 放行以兼容 RSS 0.91 |
-| musl 下默认分配器性能 | 采用 `mimalloc`（仅 musl 目标），M8 对比内存预算 |
+| musl 下默认分配器性能 | 采用 `mimalloc`（仅 musl 目标），M8 对比内存预算。mimalloc 只在线程再次分配时回收别的线程释放给它的块，而一次抓取跨 worker / blocking / db-writer 三类线程，所以长驻线程在转入等待前调用 `collect_thread_heap()`（tokio `on_thread_park`、写线程队列排空时），否则常驻内存停在各线程的峰值上 |
 | zig 0.17 与 cargo-zigbuild 0.24 兼容性 | M0 验证，不兼容则回退 zig 版本 |
 | 镜像 12 MB 预算 | M0 起每个里程碑测量 |
 | 前后端类型漂移 | **已决定（M5）**：不用 ts-rs，手写 `types.ts`；`src/web/api_tests.rs` 固定 JSON 形状 |
