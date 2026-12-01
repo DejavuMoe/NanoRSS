@@ -1,7 +1,7 @@
 # NanoRSS UI 原型评审说明
 
-状态：**approved**（第八版，2026-12-01 用户批准并要求实施；第七版 `6d0839b` 已于 2026-11-30 批准并实施，见 `design-review.json`）。
-原型：`designs/nanorss/index.html`（应用，46 个状态）、`designs/nanorss/public.html`（公开页面，4 个状态）。
+状态：**needs-review**（第十二版，2026-12-01，应用原型 `index.html` 待评审，见下文「第十二版」）。此前：**approved**（第八版，2026-12-01 用户批准并要求实施；第七版 `6d0839b` 已于 2026-11-30 批准并实施，见 `design-review.json`）。
+原型：`designs/nanorss/index.html`（应用，60 个状态）、`designs/nanorss/public.html`（公开页面，4 个状态）。
 现状审计：[capabilities.md](capabilities.md)。
 
 ## 预览
@@ -17,9 +17,9 @@ python .agents/skills/prototype-first-ui/scripts/pfui.py serve designs/nanorss -
 
 | 分组 | 状态 id |
 |---|---|
-| 阅读 | `reader` `reader-list` `reader-feed-error` `reader-feed-paused` `reader-mark-all` `reader-caught-up` `reader-first-run` `reader-loading` `reader-error` `reader-nav-open` `reader-focus` `reader-help` `reader-command` `reader-fulltext` `reader-fulltext-error` `reader-more` `reader-more-error` |
+| 阅读 | `reader` `reader-list` `reader-feed-error` `reader-feed-paused` `reader-mark-all` `reader-caught-up` `reader-first-run` `reader-loading` `reader-error` `reader-nav-open` `reader-focus` `reader-help` `reader-command` `reader-fulltext` `reader-fulltext-error` `reader-more` `reader-more-error` `reader-entry-loading` `reader-entry-error` |
 | 添加订阅 | `add` `add-found` `add-github` `add-failed` |
-| 设置 | `settings`（手机端设置索引） `settings-feeds` `settings-feeds-errors` `settings-feed-edit` `settings-feed-unsub` `settings-feed-unsub-failed` `settings-feeds-bulk` `settings-feeds-bulk-unsub` `settings-feeds-folder` `settings-folders` `settings-folder-delete` `settings-github` `settings-public` `settings-public-off` `settings-proxies` `settings-opml` `settings-opml-drag` `settings-opml-done` `settings-opml-invalid` `settings-general` `settings-general-menu` `settings-account` `settings-account-invalid` |
+| 设置 | `settings`（手机端设置索引） `settings-feeds` `settings-feeds-errors` `settings-feed-edit` `settings-feed-unsub` `settings-feed-unsub-failed` `settings-feeds-bulk` `settings-feeds-bulk-unsub` `settings-feeds-folder` `settings-folders` `settings-folder-delete` `settings-github` `settings-github-error` `settings-public` `settings-public-loading` `settings-public-error` `settings-public-dirty` `settings-public-off` `settings-proxies` `settings-opml` `settings-opml-drag` `settings-opml-done` `settings-opml-invalid` `settings-general` `settings-general-menu` `settings-general-status-error` `settings-account` `settings-account-invalid` |
 | 认证 | `login` `login-limited` `setup` |
 | 公开页 | `public.html?state=public` `public.html?state=public-en` `public.html?state=public-empty` `public.html?state=public-nolinks` |
 
@@ -326,6 +326,149 @@ python .agents/skills/prototype-first-ui/scripts/pfui.py serve designs/nanorss -
 - 暗色主题只凭截图判断，没有逐个状态核对对比度数值。
 - 暗色主题和 390 宽只截了上面列出的状态；`reader-more`、`settings-feeds-folder`、`public-nolinks` 没有截图复查。
 - 读屏软件的实际朗读；Firefox、Safari。
+
+## 第十二版：系统性收敛（待评审）
+
+来源：一次覆盖视觉系统、交互流程和状态机的整体审计（2026-12-01）。审计方法：读完 `web/src` 全部代码；用真实构建（WSL 调试版 + 合成订阅）在 1440×900 和 390×844、浅色和暗色下拍了 87 张图；两路只读审计分别盘点了样式表和隐式状态机。
+
+结论先说：现有界面是成体系的，「石墨单色、安静工具」的方向成立，没有需要推倒重来的地方。问题集中在「系统」这一层：同一个意思在样式表里有好几种写法，于是每次新增界面都要再抄一遍、再对一遍。这一版**不加功能、不换方向**，只把规则收成一套，并补上几个缺失的状态。
+
+不改变可见设计的部分（隐式状态机、竞态、测试）已经单独做完，见 PR #43，不在本版评审范围内。
+
+### 一、设计令牌：唯一写原始数值的地方
+
+`styles/tokens.css` 现在是唯一出现原始数值的文件；`app.css` 只引用令牌或令牌的 `calc()`。
+
+| 之前 | 现在 |
+|---|---|
+| 令牌散在三处（`tokens.css`、`app.css` 顶部两个 `:root`） | 只在 `tokens.css` |
+| 字重 400 / 500 / 600 / 650 / 700 直接写数字，650 在没有可变字体的系统上会被取整成 700，同一个标题里中文和拉丁字母粗细不一 | `--fw-regular / medium / semibold / bold` 四档，650 并入 600 |
+| 行高 1.3 / 1.4 / 1.45 / 1.5 / 1.6 混用 | `--lh-tight 1.3`（标题）、`--lh-snug 1.4`（截断的列表文字）、`--lh-ui 1.5`、`--lh-code 1.6`、`--lh-read 1.75` |
+| 6 / 10 / 14px 这些半步间距写了 60 多处字面值 | `--s05`（2px）、`--s15`（6px）、`--s25`（10px）补进 4px 网格 |
+| 图标 13 / 14 / 15 / 16 / 18px 五种 | `--icon-sm 14`、`--icon 16`、`--icon-lg 18` 三种 |
+| 悬停底色有 5 种配方（`--sunken`、`sunken 55%`、`sunken 60%`、`ink 5%`、`ink 8%`） | `--hover`（一层 6% 的墨色，在白底和灰底上都看得出来）和 `--pressed`；需要不透明底色的地方用同色调的 `--hover-solid` |
+| `z-index` 1 / 2 / 3 / 4 / 20 / 30 / 50 / 60 / 70 | `--z-raised`、`--z-bar`、`--z-scrim`、`--z-drawer`、`--z-fallback` |
+| 触屏放大靠一串选择器逐个列举，其中两条被后写的规则盖掉成了死规则，「下拉菜单按钮」「登录按钮」在触屏上比旁边的控件矮 | 触屏直接抬高高度令牌（`--control-h`、`--control-h-sm`、`--control-h-lg`、`--row-h`、`--target-min` 都变成 44px），所有控件自动跟随 |
+| 网站图标底色是样式表里唯一一个写死的颜色 | `--icon-plate` |
+
+暗色调色板仍然写两遍（跟随系统、手动选择各一份）。只有选择器能在不运行脚本的前提下区分这两种情况；用 `light-dark()` 可以只写一遍，但会把最低浏览器版本抬到 Safari 17.5，这一版没有这样做，文件里注明了两段必须保持一致。
+
+颜色值本身一个都没有改。
+
+### 二、几何规则
+
+- **同一行的控件同一个高度**。新增 `--control-h-sm`（28px，行内操作）和 `--control-h-lg`（40px，登录页的唯一按钮）。之前不一致的四处：
+  - 文章工具栏里文字按钮 28px、图标按钮 32px，现在都是 32px；
+  - 设置导航顶部「返回阅读」28px、搜索 32px，现在都是 32px；
+  - 批量栏的关闭按钮 32px、其他按钮 28px，现在都是 28px；
+  - 退订回执行里「重新订阅」28px、关闭 32px，现在都是 28px。
+  - 行内图标按钮原来有 26 / 28 / 32 三种，现在只有 28（行内）和 32（其余）。
+- **圆角同心**：外圆角 = 内圆角 + 间距。浮层是 10px，里面的控件是 6px，所以间距是 4px。之前不同心的五处已改：命令面板列表（间距 8 → 4，文字位置不变）、保存条、批量栏、提示条（圆角 6 → 10）、提示气泡里的按键标签（4 → 2）。
+- **首行对齐不再靠试出来的数字**。未读圆点、开关、单选框、错误图标、提示图标原来各自写着 5px / 3px / 2px 的上边距，其中开关偏低 1.5px。现在统一写成「(这一行的行高 − 自己的高度) ÷ 2」，字号或行高改了它们会跟着走。
+- **数字等宽**从根上设置（`body`），正文（`.prose`）除外。原来是 11 处逐个声明，日期分组、状态文字、对话框标题等十几处漏掉了。
+- **勾选框的可点范围**：表格行里的勾选框是 16px 的裸控件，现在可点范围是 24px（触屏 44px），画出来的大小不变。
+
+### 三、动效：状态即时切换，只有移动和出现才花时间
+
+规则：悬停、聚焦、选中、禁用的颜色变化**一律不做过渡**（样式表里的过渡声明从 36 处减到 18 处，去掉的全是颜色过渡；列表和导航上划过时不再有拖影）。时间只花在这几类上：
+
+| 类别 | 保留的动效 |
+|---|---|
+| 按下 | 控件按住时缩到 97%（回应操作） |
+| 控件内部的位移 | 分段控件的选中块滑动、开关滑块、箭头旋转、文件夹展开 |
+| 出现 | 菜单、提示气泡、确认按钮、对话框、提示条、批量栏、保存条：原地淡入淡出 |
+| 从边缘进来 | 手机底部弹出层、侧栏抽屉、手机设置两级之间的滑动 |
+
+**与第七版不同的地方，需要你确认**（第七版是按「按钮和点击缺少顺滑的交互动效」加的）：
+
+1. 开关滑块去掉了约 7% 的回弹和按住时的拉长，改为普通的 200ms 滑动。
+2. 桌面端对话框、命令面板、下拉菜单去掉了上浮 6px 和从 98.5% 放大，只保留淡入淡出。
+3. 提示条和批量栏去掉了上浮，只保留淡入。
+4. 所有悬停 / 聚焦的颜色过渡去掉。
+
+按下反馈、选中块滑动、文件夹展开、手机端的滑动都保留。如果你更喜欢第七版的手感，这四条可以单独退回，不影响其他改动。
+
+### 四、布局
+
+- **吸顶栏移到滚动容器外面**。列表和正文的顶栏原来是滚动容器里的吸顶元素，分隔线到滚动条槽就断了（右边缺 10px）。现在面板是「栏 + 滚动区」两部分，分隔线贯通；顶栏和手机底部操作栏不再需要半透明加模糊；日期分组不再需要脚本去量顶栏高度。
+- **页面操作固定在标题右上角**。原来描述文字一长，「打开公开页」就掉到描述下面，而订阅页的按钮在右上，同一类按钮位置不固定。手机上放不下时统一放在描述下面一行。
+- **保存条只在有未保存修改时悬浮**（`settings-public-dirty`）。原来没有修改时它也一直浮在窗口底部，挡住一行内容，手机上尤其明显。现在没有修改时它是页面末尾的一行普通文字加两个禁用按钮；做出第一处修改时浮到窗口底部，它在页面末尾的位置始终保留，所以其他内容不会移动（实测页面高度和上方行的位置都不变）。
+- **手机端订阅行的操作留在行尾**。原来刷新和编辑按钮掉到第三行，每行 100px；现在和桌面一样在行尾，行高 61px，名称过长时省略。
+- 设置页各部分之间的间距原来靠负外边距抵消网格间距，手机上网格间距变了，负值没有跟着变。现在每个部分自己声明离上一个部分多远。
+
+### 五、新增状态（之前没有设计，生产里要么不显示、要么显示成别的样子）
+
+| 状态 | 之前 | 现在 |
+|---|---|---|
+| `reader-entry-loading` | 文章加载中正文区是空的 | 标题区立即显示（列表里已经有来源、标题、时间），正文是骨架行 |
+| `reader-entry-error` | 加载失败没有任何提示，显示列表摘要，像是文章只有这么多 | 原因 +「重试」，下面仍显示列表里的摘要 |
+| `settings-public-loading` | 加载完成前显示一份可以编辑的默认表单，结果回来后被覆盖 | 骨架，不可编辑 |
+| `settings-public-error` | 只弹一条提示，页面看起来像「还没有公开页」，改了也存不了 | 原因 +「重试」 |
+| `settings-general-status-error` | 系统状态读取失败时整个「系统」分组消失，连「立即备份」都没有了 | 分组里写明原因 +「重试」，备份不依赖它，照常可用 |
+| `settings-github-error` | Token 状态读取失败时和「未配置」看起来一样 | 写明原因 +「重试」，不在不知道状态的情况下提供「添加 / 替换」 |
+
+三处失败用的是同一个块（`.failure`：提示 +「重试」），与列表加载失败、全文抓取失败是同一种样子，符合第八版定下的「失败写在出错的区域旁边，并留重试」。
+
+### 新增文案（草稿，需确认）
+
+- 「正在加载文章…」
+- 「无法加载这篇文章」「网络连接失败，请检查网络后重试。下面显示的是列表里的摘要。」
+- 「无法加载公开页面的设置」
+- 「无法读取系统状态」
+- 「无法读取 Token 状态」
+
+英文译文已加进 `i18n.js`。
+
+### 没有改的地方，以及理由
+
+- **当前项左侧的 2px 墨色竖条保留**。选中行的底色与面板的对比度只有约 1.1:1，竖条是让「当前位置」达到 3:1 的那个标记，它表达的是位置（`aria-current`），不是装饰。样式表里现在写明了这一点。
+- 颜色、字号、圆角三档、阴影、图标库、三栏结构、设置页的「分组 + 设置行」都没有动。
+- 登录页的卡片保留：页面上只有这一个容器。
+
+### 生产偏差（不属于设计改动，随 PR #43 修复）
+
+- 手机宽度下直接打开设置分区，页面标题会被画上一圈焦点框：生产实现在首次渲染时也把焦点移到了标题，原型只在两级之间导航时才移。
+
+### 第十二版实际运行的检查
+
+- `node --check`（`app.js`、`i18n.js`）：通过。
+- `pfui.py check designs/nanorss`：0 错误；lint 只剩 `.btn .icon` 触控目标这一条原有的误报（z-index 档位那条消失了），其余为 `dom-metadata` 软提示。
+- 样式表自查（脚本）：原始颜色 0 处、字重字面值 0 处、`z-index` 字面值 0 处；`transition` 声明从 36 处减到 18 处。
+- **全状态巡检**（ego-browser，59 个状态 × 1440 和 390 两个宽度）：没有横向溢出，没有超出视口的元素，没有脚本错误，没有空白视图。
+- **测量**（ego-browser，1440×900）：
+  - 同行控件高度：列表栏 32 / 32 / 32；文章工具栏 7 个控件全部 32；筛选栏 32 / 32 / 32；页面操作 32 / 32；批量栏 7 个控件全部 28；行内操作 28；设置导航顶部 32 / 32。
+  - 同心：批量栏、保存条、下拉菜单、命令面板均为外 10px、间距 4px、内 6px。
+  - 分隔线：列表栏宽度等于面板内宽（374 / 376，差值是两条 1px 边框），文章栏 816 / 816。
+  - 列表滚动时顶栏不动，日期分组吸在滚动区顶部，文档本身不滚动；按 `j` 后正文滚动区回到顶部、当前行在可见范围内。
+  - 列表末尾自动续载：11 → 19 条，屏幕上的行位移 0。
+  - 保存条：无修改时 `position: static`、无阴影；拨动一个开关后变为 `sticky`、距窗口底部 16px，上方的行位移 0，页面高度不变。
+  - 颜色过渡：导航项、文章行、搜索框的 `transition-duration` 为 0；图标按钮只剩 `scale 0.12s`。
+  - 数字：`body` 和侧栏计数为 `tabular-nums`，正文为 `normal`。
+  - 勾选框：画出来 16px，可点范围向外各扩 4px。
+- **测量**（390×844）：订阅行高 61px，操作按钮与行垂直居中；直接打开分区页时焦点没有被移到标题上。
+- **截图目视**（headless Chrome）：1440 浅色 13 个状态（阅读、文章加载中 / 失败、订阅出错、全部已读确认、添加订阅、订阅页批量、订阅编辑、公开页面有修改 / 加载中、通用、通用系统状态失败、GitHub 失败）；1440 暗色 3 个（阅读、订阅页、公开页面有修改）；390 浅色 6 个（阅读、列表、通用、订阅页、订阅页批量、公开页面有修改）。
+
+### 第十二版未验证
+
+- 内容清单（`content-inventory.json`）**尚未重新采集**：这一版改了面板结构和失败块的类名，清单里记录的 DOM 位置大多已经变了，新增的 6 条文案也还没进清单。批准前需要重新采集并分类。
+- 命令面板、下拉菜单的截图拍在淡入过程中，只做了尺寸测量，没有做到静止画面的目视复查。
+- 暗色只看了 5 个状态的截图，没有重新逐个计算对比度（颜色令牌没有改；新增的 `--hover` 是在原有表面上叠 6% 墨色）。
+- 触屏设备上的实际点击（44px 目标是按令牌推算的，没有在真机上点过）。
+- 读屏软件的实际朗读；Firefox、Safari。
+- 减少动态效果（`prefers-reduced-motion`）下的表现只读了样式，没有实际切换系统设置看过。
+
+### 批准后的实施范围
+
+| 原型 | 生产 |
+|---|---|
+| `styles/tokens.css` | `web/src/styles/tokens.css`，整文件替换 |
+| `app.css` 的改动 | `web/src/styles/app.css`：同一份改动脚本可以直接应用（两边的规则文本绝大部分相同） |
+| 面板结构（栏 + 滚动区） | `Reader.svelte`、`ListPane.svelte`、`Article.svelte`：去掉量顶栏高度的 `ResizeObserver`，滚动相关的选择器改到滚动区 |
+| 页面标题区、保存条 | `ui/PageHead.svelte`、`ui/Savebar.svelte` 不用改结构，只是样式 |
+| 文章加载中 / 失败 | `Article.svelte`：状态已经在 `entries.detail` 里（PR #43），只差渲染 |
+| 公开页面、通用、GitHub 的加载 / 失败 | 三个设置页改用同一个「加载中 / 失败 / 就绪」模型，失败块复用 `.failure` |
+
+包体预算：样式表会变小（去掉 18 处过渡声明和重复规则，原型样式表从 1353 行减到 1326 行），新增状态的标记预计不到 1 KiB；实施时按 `dist/assets` 的 gzip 体积实测。
 
 ## 主要交互
 
