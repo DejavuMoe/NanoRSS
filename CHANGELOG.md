@@ -6,6 +6,16 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 ## [Unreleased]
 
+### English
+
+**Changed**
+- New brand mark: a geometric lowercase **n** arching over a dot (n for Nano; the arch is a single feed wave, the dot is the source and the unread mark). It replaces the generic RSS icon in the favicon, the sidebar, the sign-in and setup pages and the empty reader, and the favicon switches to a light tile in a dark browser theme.
+
+### 中文
+
+**变更**
+- 新品牌标志：几何小写 **n** 的拱形罩住一个实心点（n 取自 Nano；拱形是一道订阅信号波，实心点是信号源，也是未读点）。favicon、侧栏、登录与初始化页、阅读器空状态都换成新标志，不再使用通用 RSS 图标；浏览器为暗色主题时 favicon 改用浅色方块。
+
 ## [0.1.2] - 2026-12-01
 
 ### English
