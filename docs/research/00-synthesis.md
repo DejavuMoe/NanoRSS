@@ -149,7 +149,8 @@ SSRF（IANA 非全局地址表、Unmap、NAT64/6to4/CGNAT/metadata、`Dialer.Con
 | **v0.1 MVP** | 登录、Feed/文件夹、safehttp+SSRF、调度器、解析/清洗/去重、三栏阅读 UI（快捷键、暗色、移动单栏）、OPML、命名代理（SOCKS5/HTTP，全局+每 Feed）、GitHub 仓库源 + 单个全局 Token、公开集合（5 种输出）、保留策略、Docker 加固镜像 |
 | v0.2 | Google Reader API 子集（覆盖 Reeder Classic / NetNewsWire / ReadYou / Fluent / FeedMe / Capy）、FTS5 搜索（trigram，中文可用）、媒体代理（不代理 SVG）、全文抓取（readability）、过滤规则（RE2）、PWA manifest |
 | v0.3 | Fever API、Passkey/TOTP、反代头认证、代理组故障转移、GitHub issues/PR/discussions、Collection 访问口令、SBOM + cosign |
-| 不做 | 多用户、AI 摘要、插件体系、内置 RSSHub 路由、WebSub、原生 App |
+| 规划中（未排期，暂不实施） | 设备令牌认证 + 跨平台客户端（桌面与移动），评估见 [06-native-client.md](06-native-client.md) |
+| 不做 | 多用户、AI 摘要、插件体系、内置 RSSHub 路由、WebSub |
 
 ## 11. 决策记录（2026-11-30）
 
