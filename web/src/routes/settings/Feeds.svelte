@@ -109,6 +109,8 @@
         }),
       );
       editing = null;
+      // a new address, a new route or a resumed feed is fetched right away: follow it to its result
+      if (moved || (ed.enabled && !f.enabled) || ed.net !== networkValue(f.proxy_mode, f.proxy_id)) data.watchFetches();
       flash(`f${f.id}`, moved ? tr('已保存，正在从新地址抓取') : tr('已保存'));
       void focusEdit(f.id);
     } catch (e) {
@@ -129,6 +131,7 @@
   async function refreshAll(): Promise<void> {
     try {
       await api('POST', '/feeds/refresh');
+      data.watchFetches();
       flash('feeds', tr('已将全部订阅加入抓取队列'));
     } catch (e) {
       toast(errorText(e));
@@ -222,6 +225,7 @@
     try {
       const feeds = await api<Feed[]>('PATCH', '/feeds/bulk', { ids: ids(), ...body });
       for (const f of feeds) data.putFeed(f);
+      if (body.enabled === true || 'proxy_mode' in body) data.watchFetches();
       flash('bulk', done(feeds.length), 3200);
     } catch (e) {
       toast(errorText(e));
@@ -240,6 +244,7 @@
     refreshing = true;
     try {
       await api('POST', '/feeds/bulk/refresh', { ids: ids() });
+      data.watchFetches();
       flash('bulk', tr('已将 {n} 个订阅加入抓取队列', { n: picked.length }), 3200);
     } catch (e) {
       toast(errorText(e));

@@ -55,11 +55,14 @@
     busy = true;
     const { proxy, ...rest } = s;
     try {
+      const rerouted = proxy !== base.proxy;
       data.settings = await api<Settings>('PATCH', '/settings', {
         ...rest,
         default_interval: Number(s.default_interval) * 60,
         default_proxy_id: proxy ? Number(proxy) : null,
       });
+      // a new default network makes the server retry the feeds that were failing
+      if (rerouted) data.watchFetches();
       base = pick(data.settings);
       s = pick(data.settings);
       saveText?.focus();

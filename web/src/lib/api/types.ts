@@ -172,6 +172,8 @@ export interface SystemStatus {
   db_size_bytes: number;
   https: boolean;
   fetching: number;
+  /** Enabled feeds that are due: waiting for a fetch slot or being fetched. */
+  queued: number;
   warnings: ('kek_in_data_dir' | 'no_https')[];
 }
 

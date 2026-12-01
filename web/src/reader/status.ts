@@ -1,6 +1,6 @@
 // Feed health as shown in the sidebar, the list header and the feeds table.
 
-import { api } from '../lib/api/client';
+import { api, ApiError } from '../lib/api/client';
 import type { Feed, RefreshResult } from '../lib/api/types';
 import { errorText } from '../lib/errors';
 import { relative } from '../lib/format';
@@ -37,22 +37,47 @@ export function proxyLabel(f: Feed): string {
   return tr('跟随默认设置');
 }
 
+/** Wait (at most half a minute) for a fetch the server runs on its own, then show its result; `null`: still running. */
+async function fetched(f: Feed): Promise<Feed | null> {
+  for (let i = 0; i < 20; i++) {
+    await new Promise((r) => setTimeout(r, 1500));
+    const now = await api<Feed>('GET', `/feeds/${f.id}`);
+    if (now.last_fetched_at !== f.last_fetched_at) {
+      data.putFeed(now);
+      return now;
+    }
+  }
+  return null;
+}
+
 /**
  * Fetch one feed now (resuming it first when asked); returns the number of new entries. The outcome is said in
  * place under `key` (see `flash`); a failed fetch needs no words, the feed's own status turns to the error.
  */
 export async function refreshFeed(f: Feed, resume = false, key = `f${f.id}`): Promise<number> {
   try {
-    if (resume) data.putFeed(await api<Feed>('PATCH', `/feeds/${f.id}`, { enabled: true }));
+    if (resume) {
+      // Resuming makes the server fetch at once. Asking for a fetch of our own would race that one and be
+      // refused as busy (or as too soon), leaving the status as it was: wait for the server's instead.
+      const on = await api<Feed>('PATCH', `/feeds/${f.id}`, { enabled: true });
+      data.putFeed(on);
+      if ((await fetched(on))?.error_count === 0) flash(key, tr('已恢复抓取'));
+      void data.loadCounters();
+      return 0;
+    }
     const r = await api<RefreshResult>('POST', `/feeds/${f.id}/refresh`);
     data.putFeed(r.feed);
     if (r.outcome !== 'failed') {
-      flash(key, r.inserted ? tr('已更新，新增 {n} 篇', { n: r.inserted }) : resume ? tr('已恢复抓取') : tr('没有新文章'));
+      flash(key, r.inserted ? tr('已更新，新增 {n} 篇', { n: r.inserted }) : tr('没有新文章'));
       if (r.inserted) void data.loadCounters();
     }
     return r.inserted;
   } catch (e) {
-    toast(errorText(e));
+    // The scheduler got there first: its fetch is the one asked for.
+    if (e instanceof ApiError && e.code === 'busy') {
+      await fetched(f).catch(() => {});
+      void data.loadCounters();
+    } else toast(errorText(e));
     return 0;
   }
 }
