@@ -30,8 +30,6 @@ export function errorText(e: unknown): string {
       return tr('这个地址没有找到订阅源');
     case 'invalid_url':
       return tr('网址无效');
-    case 'invalid_user_agent':
-      return tr('User-Agent 只能使用英文字母、数字和常见符号，最长 512 个字符');
     case 'invalid_repo':
       return tr('请输入 owner/repo 或 GitHub 仓库地址');
     case 'private_repo':
