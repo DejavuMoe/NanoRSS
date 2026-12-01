@@ -1,19 +1,21 @@
 <script lang="ts">
-  // The article list of the current scope: header (title, view switch, reload, mark all, feed health),
-  // then skeleton / error / empty states or the day-grouped entries.
-  import type { EntrySummary, Feed, View } from '../lib/api/types';
+  // The article list of the current scope. A fixed view (Unread, All, Starred) has a short name, so title and
+  // tools share one row. A feed or a folder has a name of any length: the name gets the first row to itself
+  // (one line, ellipsis, full name on hover) and the tools take a second row, next to the feed's status.
+  // Then skeleton / error / empty states or the day-grouped entries, and an end that loads the next page.
+  import type { EntrySummary, View } from '../lib/api/types';
   import { errorText } from '../lib/errors';
-  import { dayLabel, iso, listTime, num, relative } from '../lib/format';
+  import { dayLabel, iso, listTime, num } from '../lib/format';
   import { tr } from '../lib/i18n.svelte';
   import { data } from '../lib/stores/data.svelte';
   import { entries, type Scope } from '../lib/stores/entries.svelte';
   import { shell } from '../lib/stores/shell.svelte';
-  import { announce, confirmer, toast } from '../lib/ui.svelte';
+  import { announce, flashes, toast } from '../lib/ui.svelte';
+  import Confirm from '../ui/Confirm.svelte';
   import Icon from '../ui/Icon.svelte';
   import IconButton from '../ui/IconButton.svelte';
   import Notice from '../ui/Notice.svelte';
   import Status from '../ui/Status.svelte';
-  import { feedStatus, refreshFeed } from './status';
 
   let {
     scope,
@@ -22,7 +24,6 @@
     entryId,
     navOpen,
     reloading,
-    markBtn = $bindable(),
     menuBtn = $bindable(),
     onmenu,
     onreload,
@@ -36,19 +37,21 @@
     entryId: number | null;
     navOpen: boolean;
     reloading: boolean;
-    markBtn?: HTMLButtonElement;
     menuBtn?: HTMLButtonElement;
     onmenu: () => void;
-    onreload: () => void;
-    onmarkall: () => void;
+    /** Reload the list; in a feed, fetch the feed first (`resume`: a paused feed is resumed). */
+    onreload: (resume?: boolean) => void;
+    onmarkall: () => unknown;
     setView: (v: View) => void;
     entryHref: (id: number) => string;
   } = $props();
 
   let header = $state<HTMLElement>();
   let pane = $state<HTMLElement>();
-  let busyFeed = $state(false);
+  let end = $state<HTMLElement>();
+  let endSeen = $state(false);
   const feed = $derived(scope.feedId != null ? data.feedById.get(scope.feedId) : undefined);
+  const stack = $derived(scope.feedId != null || scope.folderId != null);
 
   // the day labels stick under the list header, whatever height the header has
   $effect(() => {
@@ -59,12 +62,23 @@
     return () => ro.disconnect();
   });
 
-  async function feedAction(f: Feed, resume: boolean): Promise<void> {
-    if (busyFeed) return;
-    busyFeed = true;
-    if (await refreshFeed(f, resume)) onreload();
-    busyFeed = false;
-  }
+  // The end of the list loads the next page by itself once it has stayed in view for a moment (scrolling past
+  // it does nothing). It is a box of fixed height that is never the scroll anchor, so rows on screen do not move.
+  const DWELL = 600;
+  $effect(() => {
+    if (!end) return;
+    const io = new IntersectionObserver(([e]) => (endSeen = !!e?.isIntersecting));
+    io.observe(end);
+    return () => {
+      io.disconnect();
+      endSeen = false;
+    };
+  });
+  $effect(() => {
+    if (!endSeen || !entries.next || entries.loading || entries.moreError) return;
+    const t = setTimeout(() => void entries.more(), DWELL);
+    return () => clearTimeout(t);
+  });
 
   async function quick(e: EntrySummary, star: boolean): Promise<void> {
     try {
@@ -83,8 +97,40 @@
   const SK = [0, 1, 2, 3, 4, 5, 6];
 </script>
 
+{#snippet tools()}
+  <div class="listbar__tools">
+    {#if scope.view !== 'starred'}
+      <div class="seg" role="group" aria-label={tr('显示')}>
+        {#each [['unread', '未读'], ['all', '全部']] as const as [v, label] (v)}
+          <button type="button" class="seg__item" aria-pressed={scope.view === v} onclick={() => setView(v)}>{tr(label)}</button>
+        {/each}
+      </div>
+    {/if}
+    {#if !feed}
+      <IconButton icon="refresh" label={tr('刷新列表')} key="r" busy={reloading} onclick={() => onreload()} />
+    {:else if feed.enabled}
+      <!-- one refresh in a feed: fetch it now, then reload the list -->
+      <IconButton icon="refresh" label={tr('立即抓取并刷新')} key="r" busy={reloading} onclick={() => onreload()} />
+    {:else}
+      <IconButton icon="play" label={tr('恢复抓取')} busy={reloading} onclick={() => onreload(true)} />
+    {/if}
+    {#if scope.view !== 'starred'}
+      <Confirm
+        key="markall"
+        cls="iconbtn"
+        name={tr('全部标为已读')}
+        tipKey="Shift+A"
+        disabled={!count}
+        confirm={tr('将 {n} 篇标为已读', { n: num(count) })}
+        safe
+        run={onmarkall}><Icon id="check-all" /></Confirm
+      >
+    {/if}
+  </div>
+{/snippet}
+
 <section class="pane pane--list" aria-label={tr('文章列表')} bind:this={pane}>
-  <header class="listbar" bind:this={header}>
+  <header class="listbar" class:listbar--stack={stack} bind:this={header}>
     <div class="listbar__row">
       <IconButton
         icon="menu"
@@ -101,57 +147,21 @@
           <span class="listbar__count"><span class="sr">{tr('，')}</span>{num(count)}<span class="sr">{tr(' 篇未读')}</span></span>
         {/if}
       </div>
-      <div class="listbar__tools">
-        {#if scope.view !== 'starred'}
-          <div class="seg" role="group" aria-label={tr('显示')}>
-            {#each [['unread', '未读'], ['all', '全部']] as const as [v, label] (v)}
-              <button type="button" class="seg__item" aria-pressed={scope.view === v} onclick={() => setView(v)}>{tr(label)}</button>
-            {/each}
-          </div>
-        {/if}
-        <IconButton icon="refresh" label={tr('刷新列表')} key="r" busy={reloading} onclick={onreload} />
-        {#if scope.view !== 'starred'}
-          <IconButton
-            icon="check-all"
-            label={tr('全部标为已读')}
-            key="Shift+A"
-            bind:el={markBtn}
-            aria-haspopup="dialog"
-            aria-expanded={confirmer.open('markall')}
-            aria-controls={confirmer.open('markall') ? 'pop' : undefined}
-            disabled={!count}
-            onclick={onmarkall}
-          />
-        {/if}
-      </div>
+      {#if feed}
+        <a class="iconbtn" href="/settings/feeds?edit={feed.id}" aria-label={tr('编辑订阅')} data-tip={tr('编辑订阅')}><Icon id="edit" /></a>
+      {/if}
+      {#if !stack}{@render tools()}{/if}
     </div>
-    {#if feed}
-      <div class="feedstatus feedstatus--{feedStatus(feed).kind}">
-        <div class="feedstatus__line">
-          <Status {feed} />
-          {#if feed.enabled}<span class="feedstatus__next">{tr('下次 {time}', { time: relative(feed.next_fetch_at) })}</span>{/if}
-        </div>
-        <div class="feedstatus__actions">
-          {#if feed.enabled}
-            <button
-              type="button"
-              class="btn btn--sm"
-              class:is-busy={busyFeed}
-              aria-busy={busyFeed || undefined}
-              aria-disabled={busyFeed || undefined}
-              onclick={() => feedAction(feed, false)}><Icon id="refresh" /><span class="btn__label">{tr('立即刷新')}</span></button
-            >
-          {:else}
-            <button
-              type="button"
-              class="btn btn--sm btn--primary"
-              class:is-busy={busyFeed}
-              aria-busy={busyFeed || undefined}
-              onclick={() => feedAction(feed, true)}>{tr('恢复抓取')}</button
-            >
+    {#if stack}
+      <div class="listbar__row listbar__row--tools">
+        <div class="listbar__status">
+          {#if feed}
+            {#if flashes.feed}
+              <span class="status status--ok"><span class="status__dot" aria-hidden="true"></span>{flashes.feed}</span>
+            {:else}<Status {feed} />{/if}
           {/if}
-          <a class="btn btn--sm" href="/settings/feeds?edit={feed.id}">{tr('编辑订阅')}</a>
         </div>
+        {@render tools()}
       </div>
     {/if}
   </header>
@@ -159,7 +169,7 @@
   {#if entries.error}
     <div class="listerror">
       <Notice kind="danger" role="alert" title={tr('无法加载文章列表')} body={entries.error} />
-      <button type="button" class="btn btn--sm" onclick={onreload}><Icon id="refresh" /><span class="btn__label">{tr('重试')}</span></button>
+      <button type="button" class="btn btn--sm" onclick={() => onreload()}><Icon id="refresh" /><span class="btn__label">{tr('重试')}</span></button>
     </div>
   {:else if entries.loading && !entries.items.length}
     <p class="sr" role="status">{tr('加载中…')}</p>
@@ -227,9 +237,14 @@
         </li>
       {/each}
     </ol>
-    <div class="listend">
-      {#if entries.next}
-        <button type="button" class="act" class:is-busy={entries.loading} onclick={() => entries.more()}>{tr('加载更多')}</button>
+    <div class="listend" bind:this={end}>
+      {#if entries.moreError}
+        <p class="listend__error" role="alert"><Icon id="alert" /><span>{tr('无法加载更早的文章')}</span></p>
+        <button type="button" class="act" onclick={() => entries.more()}>{tr('重试')}</button>
+      {:else if entries.loading}
+        <p role="status"><span class="spinner" aria-hidden="true"></span>{tr('正在加载更早的文章…')}</p>
+      {:else if entries.next}
+        <button type="button" class="act" onclick={() => entries.more()}>{tr('加载更多')}</button>
       {:else}
         <p>{tr('没有更早的文章')}</p>
       {/if}

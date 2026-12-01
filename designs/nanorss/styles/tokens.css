@@ -19,6 +19,7 @@
   --ink: #1f2328;
   --ink-2: #50555d;
   --ink-3: #62676f;
+  --read-ink: var(--ink); /* article body text */
   --line: #e4e4e8;          /* dividers */
   --line-strong: #7b8089;   /* input outlines, >= 3:1 on every surface */
   --line-control: #d3d5da;  /* button outlines (buttons are identified by their label) */
@@ -77,22 +78,28 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
     color-scheme: dark;
-    --canvas: #141518; --surface: #1a1b1f; --raised: #222328; --sunken: #24252a; --selected: #2c2e34;
-    --scrim: rgb(0 0 0 / 0.55);
-    --ink: #ececee; --ink-2: #b3b6bd; --ink-3: #959aa2; --line: #2c2e34; --line-strong: #787d86; --line-control: #3e4148;
-    --primary: #ececee; --primary-hover: #d4d5d9; --on-primary: #141518; --focus: #ececee;
-    --danger: #f08a80; --on-danger: #141518; --danger-wash: #3a1f1d; --warn: #e2b25e; --warn-wash: #352a17; --ok: #7cc592; --ok-wash: #1b2e22;
-    --shadow-pop: 0 0 0 1px rgb(255 255 255 / 0.07), 0 12px 32px -8px rgb(0 0 0 / 0.6);
-    --shadow-drawer: 0 0 0 1px rgb(255 255 255 / 0.07), 0 16px 48px rgb(0 0 0 / 0.6);
+    /* Dark: soft graphite, not black. Surfaces step up in lightness with elevation, text is off-white, and
+       reading text is one step dimmer than headings, so long articles do not glare. */
+    --canvas: #1e2024; --surface: #24262b; --raised: #2c2e35; --sunken: #2d2f36; --selected: #363942;
+    --scrim: rgb(0 0 0 / 0.5);
+    --ink: #e3e4e8; --ink-2: #b4b7bf; --ink-3: #9b9fa9; --line: #373a42; --line-strong: #858a94; --line-control: #4a4d56;
+    --primary: #dfe0e5; --primary-hover: #eeeff2; --on-primary: #1e2024; --focus: #e3e4e8;
+    --danger: #ef958b; --on-danger: #23110f; --danger-wash: #40282a; --warn: #dfb56c; --warn-wash: #3b3120; --ok: #84c798; --ok-wash: #24362d;
+    --read-ink: #cfd1d7;
+    --shadow-pop: 0 0 0 1px rgb(255 255 255 / 0.08), 0 12px 32px -8px rgb(0 0 0 / 0.5);
+    --shadow-drawer: 0 0 0 1px rgb(255 255 255 / 0.08), 0 16px 48px rgb(0 0 0 / 0.5);
   }
 }
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --canvas: #141518; --surface: #1a1b1f; --raised: #222328; --sunken: #24252a; --selected: #2c2e34;
-  --scrim: rgb(0 0 0 / 0.55);
-  --ink: #ececee; --ink-2: #b3b6bd; --ink-3: #959aa2; --line: #2c2e34; --line-strong: #787d86; --line-control: #3e4148;
-  --primary: #ececee; --primary-hover: #d4d5d9; --on-primary: #141518; --focus: #ececee;
-  --danger: #f08a80; --on-danger: #141518; --danger-wash: #3a1f1d; --warn: #e2b25e; --warn-wash: #352a17; --ok: #7cc592; --ok-wash: #1b2e22;
-  --shadow-pop: 0 0 0 1px rgb(255 255 255 / 0.07), 0 12px 32px -8px rgb(0 0 0 / 0.6);
-  --shadow-drawer: 0 0 0 1px rgb(255 255 255 / 0.07), 0 16px 48px rgb(0 0 0 / 0.6);
+  /* Dark: soft graphite, not black. Surfaces step up in lightness with elevation, text is off-white, and
+     reading text is one step dimmer than headings, so long articles do not glare. */
+  --canvas: #1e2024; --surface: #24262b; --raised: #2c2e35; --sunken: #2d2f36; --selected: #363942;
+  --scrim: rgb(0 0 0 / 0.5);
+  --ink: #e3e4e8; --ink-2: #b4b7bf; --ink-3: #9b9fa9; --line: #373a42; --line-strong: #858a94; --line-control: #4a4d56;
+  --primary: #dfe0e5; --primary-hover: #eeeff2; --on-primary: #1e2024; --focus: #e3e4e8;
+  --danger: #ef958b; --on-danger: #23110f; --danger-wash: #40282a; --warn: #dfb56c; --warn-wash: #3b3120; --ok: #84c798; --ok-wash: #24362d;
+  --read-ink: #cfd1d7;
+  --shadow-pop: 0 0 0 1px rgb(255 255 255 / 0.08), 0 12px 32px -8px rgb(0 0 0 / 0.5);
+  --shadow-drawer: 0 0 0 1px rgb(255 255 255 / 0.08), 0 16px 48px rgb(0 0 0 / 0.5);
 }

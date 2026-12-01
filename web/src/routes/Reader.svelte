@@ -11,17 +11,17 @@
   import { data } from '../lib/stores/data.svelte';
   import { entries, type Scope } from '../lib/stores/entries.svelte';
   import { shell } from '../lib/stores/shell.svelte';
-  import { announce, confirmer, toast } from '../lib/ui.svelte';
+  import { announce, arm, toast } from '../lib/ui.svelte';
   import Article from '../reader/Article.svelte';
   import ListPane from '../reader/ListPane.svelte';
   import Sidebar from '../reader/Sidebar.svelte';
+  import { refreshFeed } from '../reader/status';
 
   const drawer = new MediaQuery('(width < 64em)');
   let navOpen = $state(false);
   let zen = $state(false);
   let reloading = $state(false);
   let root = $state<HTMLElement>();
-  let markBtn = $state<HTMLButtonElement>();
   let menuBtn = $state<HTMLButtonElement>();
   let zenBtn = $state<HTMLButtonElement>();
 
@@ -69,7 +69,7 @@
     }
     const s = JSON.parse(scopeKey) as Scope;
     untrack(() => {
-      confirmer.close();
+      arm.clear();
       navOpen = false;
       void entries.load(s);
       root?.querySelector('.pane--list')?.scrollTo(0, 0);
@@ -166,30 +166,33 @@
     announce(zen ? tr('已进入专注阅读') : tr('已退出专注阅读'));
     void tick().then(() => zenBtn?.focus());
   }
-  async function reload(): Promise<void> {
+  // In a feed, refreshing fetches the feed now (resuming a paused one when asked), then reloads the list.
+  async function reload(resume = false): Promise<void> {
     const s = scope;
     if (!s || reloading) return;
     reloading = true;
+    const feed = s.feedId != null ? data.feedById.get(s.feedId) : undefined;
+    if (feed && (feed.enabled || resume)) await refreshFeed(feed, resume, 'feed');
     await attempt(() => Promise.all([entries.load(s, true), data.loadCounters(), data.loadFeeds()]));
     reloading = false;
   }
+  // The list itself shows the result (it empties, or every row turns read): no toast.
+  function doMarkAll(): Promise<void> {
+    const s = scope;
+    if (!s) return Promise.resolve();
+    return attempt(async () => {
+      const n = await entries.markAllRead();
+      if (entryId) router.navigate(href({ entry: null }), { replace: true });
+      if (s.view === 'unread') await entries.load(s, true);
+      announce(tr('已将 {n} 篇标为已读', { n }));
+    });
+  }
+  // From the shortcut or the palette: the first call arms the button, a second one confirms.
   function markAll(): void {
     const s = scope;
-    if (!s || s.view === 'starred' || !count || !markBtn) return;
-    confirmer.ask(markBtn, {
-      key: 'markall',
-      title: tr('全部标为已读？'),
-      body: tr('将「{scope}」中的 {n} 篇未读文章标为已读。', { scope: title, n: count }),
-      confirm: tr('全部标为已读'),
-      safe: true,
-      run: () =>
-        attempt(async () => {
-          const n = await entries.markAllRead();
-          if (entryId) router.navigate(href({ entry: null }), { replace: true });
-          if (s.view === 'unread') await entries.load(s, true);
-          toast(tr('已将 {n} 篇标为已读', { n }));
-        }),
-    });
+    if (!s || s.view === 'starred' || !count) return;
+    if (!arm.is('markall')) arm.set('markall');
+    else if (arm.ready()) void doMarkAll().finally(() => arm.clear());
   }
 
   function act(a: Action): void {
@@ -268,11 +271,10 @@
       {entryId}
       {navOpen}
       {reloading}
-      bind:markBtn
       bind:menuBtn
       onmenu={() => (navOpen = true)}
-      onreload={() => void reload()}
-      onmarkall={markAll}
+      onreload={(resume) => void reload(resume)}
+      onmarkall={doMarkAll}
       {setView}
       {entryHref}
     />

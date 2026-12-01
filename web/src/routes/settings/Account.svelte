@@ -8,6 +8,7 @@
   import Field from '../../ui/Field.svelte';
   import Group from '../../ui/Group.svelte';
   import Icon from '../../ui/Icon.svelte';
+  import Notice from '../../ui/Notice.svelte';
   import PageHead from '../../ui/PageHead.svelte';
   import PassInput from '../../ui/PassInput.svelte';
   import Srow from '../../ui/Srow.svelte';
@@ -17,16 +18,18 @@
   let current = $state('');
   let next = $state('');
   let busy = $state(false);
+  let changed = $state(false);
 
   async function submit(ev: SubmitEvent): Promise<void> {
     ev.preventDefault();
     if (busy || !v.check(form)) return;
     busy = true;
+    changed = false;
     try {
       await session.changePassword(current, next);
       current = next = '';
       v.reset();
-      toast(tr('密码已修改，其他会话已退出'));
+      changed = true;
     } catch (e) {
       const t = errorText(e);
       if (e instanceof ApiError && e.code === 'wrong_password') v.fail('a-cur', t);
@@ -43,6 +46,7 @@
   <div class="group__head"><div class="group__title"><h2>{tr('修改密码')}</h2></div></div>
   <div class="group__card">
     <div class="group__body">
+      {#if changed}<Notice kind="ok" role="status" body={tr('密码已修改，其他会话已退出')} />{/if}
       <div class="formstack formstack--narrow">
         <input type="text" id="a-user" name="username" autocomplete="username" value={session.username ?? ''} hidden readonly />
         <Field id="a-cur" label={tr('当前密码')} error={v.errors['a-cur']}>

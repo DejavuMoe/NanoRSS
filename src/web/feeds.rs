@@ -235,6 +235,138 @@ pub struct UpdateFeed {
     /// Fixed polling interval in seconds; `null` = adaptive.
     #[serde(default, deserialize_with = "store::double_option")]
     interval: Option<Option<i64>>,
+    /// A new address for a plain feed; it is fetched right away and the entries stay.
+    url: Option<String>,
+}
+
+/// How many subscriptions one bulk request may name.
+const MAX_BULK: usize = 1000;
+
+fn check_ids(ids: &[i64]) -> Result<(), ApiError> {
+    if ids.is_empty() || ids.len() > MAX_BULK {
+        return Err(ApiError::invalid("invalid_ids", format!("name between 1 and {MAX_BULK} subscriptions")));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ids {
+    ids: Vec<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateMany {
+    ids: Vec<i64>,
+    #[serde(default, deserialize_with = "store::double_option")]
+    folder_id: Option<Option<i64>>,
+    proxy_mode: Option<ProxyMode>,
+    proxy_id: Option<i64>,
+    enabled: Option<bool>,
+}
+
+/// Move, re-route, pause or resume several subscriptions in one transaction: all of them or none.
+pub async fn update_many(
+    State(state): State<AppState>,
+    ApiJson(body): ApiJson<UpdateMany>,
+) -> Result<Json<Vec<FeedInfo>>, ApiError> {
+    check_ids(&body.ids)?;
+    if body.proxy_mode.is_none() && body.proxy_id.is_some() {
+        return Err(ApiError::invalid("invalid_proxy", "set proxy_mode together with proxy_id"));
+    }
+    let changes = Changes {
+        folder_id: body.folder_id,
+        proxy: body.proxy_mode.map(|m| (m, body.proxy_id)),
+        enabled: body.enabled,
+        ..Default::default()
+    };
+    let wake = changes.enabled == Some(true) || changes.proxy.is_some();
+    let ids = body.ids;
+    let s = &state.inner;
+    let feeds = s
+        .store
+        .write(move |tx| {
+            if let Some((mode, proxy)) = changes.proxy
+                && let Err(e) = check_proxy(tx, mode, proxy)?
+            {
+                return Ok(Err(e));
+            }
+            if let Err(e) = check_folder(tx, changes.folder_id.flatten())? {
+                return Ok(Err(e));
+            }
+            let now = store::now();
+            let mut out = Vec::with_capacity(ids.len());
+            for id in ids {
+                if !store_feeds::update(tx, id, &changes, now)? {
+                    // Returning an error rolls the whole transaction back.
+                    anyhow::bail!(MissingFeed(id));
+                }
+                out.extend(store_feeds::get(tx, id)?);
+            }
+            Ok(Ok(out))
+        })
+        .await;
+    let feeds = match feeds {
+        Ok(v) => v?,
+        Err(e) => match e.downcast_ref::<MissingFeed>() {
+            Some(MissingFeed(id)) => return Err(ApiError::invalid("invalid_feed", format!("no such feed: {id}"))),
+            None => return Err(e.into()),
+        },
+    };
+    if wake {
+        s.fetcher.wake();
+    }
+    Ok(Json(feeds))
+}
+
+#[derive(Debug)]
+struct MissingFeed(i64);
+
+impl std::fmt::Display for MissingFeed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "no such feed: {}", self.0)
+    }
+}
+
+impl std::error::Error for MissingFeed {}
+
+#[derive(Serialize)]
+pub struct Deleted {
+    deleted: usize,
+}
+
+/// Unsubscribe from several feeds at once; ids that no longer exist are skipped.
+pub async fn delete_many(
+    State(state): State<AppState>,
+    ApiJson(body): ApiJson<Ids>,
+) -> Result<Json<Deleted>, ApiError> {
+    check_ids(&body.ids)?;
+    let deleted = state
+        .inner
+        .store
+        .write(move |tx| {
+            let mut n = 0;
+            for id in body.ids {
+                n += usize::from(store_feeds::delete(tx, id)?);
+            }
+            Ok(n)
+        })
+        .await?;
+    Ok(Json(Deleted { deleted }))
+}
+
+/// Make the named feeds due now.
+pub async fn refresh_many(
+    State(state): State<AppState>,
+    ApiJson(body): ApiJson<Ids>,
+) -> Result<(StatusCode, Json<Scheduled>), ApiError> {
+    check_ids(&body.ids)?;
+    let s = &state.inner;
+    let now = store::now();
+    let scheduled = s.store.write(move |tx| store_feeds::refresh_many(tx, &body.ids, now)).await?;
+    s.fetcher.wake();
+    Ok((StatusCode::ACCEPTED, Json(Scheduled { scheduled })))
 }
 
 pub async fn update_feed(
@@ -256,18 +388,37 @@ pub async fn update_feed(
     if body.proxy_mode.is_none() && body.proxy_id.is_some() {
         return Err(ApiError::invalid("invalid_proxy", "set proxy_mode together with proxy_id"));
     }
+    let s = &state.inner;
+    let url = match &body.url {
+        Some(raw) => {
+            Some(feed_url(raw, s.fetcher.http()).map_err(|m| ApiError::invalid("invalid_url", m))?.to_string())
+        }
+        None => None,
+    };
     let changes = Changes {
         user_title,
         folder_id: body.folder_id,
         proxy: body.proxy_mode.map(|m| (m, body.proxy_id)),
         enabled: body.enabled,
         interval_override: body.interval,
+        url,
     };
-    let wake = changes.enabled == Some(true) || changes.proxy.is_some();
-    let s = &state.inner;
+    let wake = changes.enabled == Some(true) || changes.proxy.is_some() || changes.url.is_some();
     let info = s
         .store
         .write(move |tx| {
+            if let Some(url) = &changes.url {
+                let Some(current) = store_feeds::get(tx, id)? else { return Ok(Err(ApiError::not_found())) };
+                if current.kind != "feed" && current.url != *url {
+                    return Ok(Err(ApiError::invalid(
+                        "url_fixed",
+                        "the address of this subscription cannot be changed",
+                    )));
+                }
+                if store_feeds::id_by_url(tx, url)?.is_some_and(|other| other != id) {
+                    return Ok(Err(ApiError::conflict("duplicate", "already subscribed to this URL")));
+                }
+            }
             if let Some((mode, proxy)) = changes.proxy
                 && let Err(e) = check_proxy(tx, mode, proxy)?
             {

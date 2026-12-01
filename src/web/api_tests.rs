@@ -242,6 +242,73 @@ async fn folders_and_feeds() {
 }
 
 #[tokio::test]
+async fn feed_address_can_change() {
+    let api = Api::new().await;
+    let id = api.subscribe("/old.xml", &["one"]).await;
+    let other = api.subscribe("/other.xml", &["x"]).await;
+    api.serve("/new.xml", rss("Moved", &["one", "two"]));
+
+    let r = api.patch(&format!("/feeds/{id}"), json!({"url": api.url("/other.xml")})).await;
+    assert_eq!((r.status, r.code()), (StatusCode::CONFLICT, "duplicate"));
+    assert_eq!(api.patch(&format!("/feeds/{id}"), json!({"url": "ftp://feeds.test/x"})).await.code(), "invalid_url");
+    // Saving the form without touching the address is not a change.
+    let r = api.patch(&format!("/feeds/{id}"), json!({"url": api.url("/old.xml"), "title": "Mine"})).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+
+    api.sql("UPDATE feeds SET etag = 'x', last_modified = 'then', last_fetched_at = 0, next_fetch_at = 9999999999")
+        .await;
+    let r = api.patch(&format!("/feeds/{id}"), json!({"url": api.url("/new.xml")})).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["url"], api.url("/new.xml"));
+    assert!(r.body["next_fetch_at"].as_i64().unwrap() < 9_999_999_999, "a new address is fetched right away");
+    // The untouched feed keeps its schedule, and the entries of the moved one stay.
+    assert_eq!(api.get(&format!("/feeds/{other}")).await.body["next_fetch_at"], 9_999_999_999_i64);
+    let r = api.post(&format!("/feeds/{id}/refresh"), json!({})).await;
+    assert_eq!((r.body["outcome"].as_str(), r.body["inserted"].as_i64()), (Some("updated"), Some(1)), "{:?}", r.body);
+    let list = api.get(&format!("/entries?view=all&feed_id={id}")).await;
+    assert_eq!(list.body["items"].as_array().unwrap().len(), 2);
+
+    // A GitHub subscription's address follows its repository.
+    api.sql_owned(format!("UPDATE feeds SET kind = 'github' WHERE id = {other}")).await;
+    let r = api.patch(&format!("/feeds/{other}"), json!({"url": api.url("/elsewhere.xml")})).await;
+    assert_eq!(r.code(), "url_fixed");
+}
+
+#[tokio::test]
+async fn bulk_changes_are_all_or_nothing() {
+    let api = Api::new().await;
+    let folder = api.post("/folders", json!({"name": "Tech"})).await.body["id"].as_i64().unwrap();
+    let a = api.subscribe("/a.xml", &["a1"]).await;
+    let b = api.subscribe("/b.xml", &["b1"]).await;
+    let c = api.subscribe("/c.xml", &["c1"]).await;
+
+    let r = api.patch("/feeds/bulk", json!({"ids": [a, b], "folder_id": folder, "enabled": false})).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let got = r.body.as_array().unwrap();
+    assert_eq!(got.len(), 2);
+    assert!(got.iter().all(|f| f["folder_id"] == folder && f["enabled"] == false));
+    assert!(api.get(&format!("/feeds/{c}")).await.body["folder_id"].is_null());
+
+    // One unknown id: nothing changes.
+    let r = api.patch("/feeds/bulk", json!({"ids": [a, 999], "folder_id": null})).await;
+    assert_eq!(r.code(), "invalid_feed");
+    assert_eq!(api.get(&format!("/feeds/{a}")).await.body["folder_id"], folder);
+    assert_eq!(api.patch("/feeds/bulk", json!({"ids": [], "enabled": true})).await.code(), "invalid_ids");
+    assert_eq!(api.patch("/feeds/bulk", json!({"ids": [a], "folder_id": 999})).await.code(), "invalid_folder");
+    assert_eq!(api.patch("/feeds/bulk", json!({"ids": [a], "proxy_mode": "proxy"})).await.code(), "invalid_proxy");
+
+    // Only enabled feeds are rescheduled.
+    api.sql("UPDATE feeds SET next_fetch_at = 9999999999").await;
+    let r = api.post("/feeds/bulk/refresh", json!({"ids": [a, b, c]})).await;
+    assert_eq!((r.status, r.body["scheduled"].as_i64()), (StatusCode::ACCEPTED, Some(1)), "{:?}", r.body);
+
+    let r = api.post("/feeds/bulk/delete", json!({"ids": [a, b, 999]})).await;
+    assert_eq!((r.status, r.body["deleted"].as_i64()), (StatusCode::OK, Some(2)), "{:?}", r.body);
+    let left = api.get("/feeds").await;
+    assert_eq!(left.body.as_array().unwrap().iter().map(|f| f["id"].as_i64().unwrap()).collect::<Vec<_>>(), [c]);
+}
+
+#[tokio::test]
 async fn entries_paging_flags_and_counters() {
     let api = Api::new().await;
     let feed = api.subscribe("/f", &["one", "two", "three"]).await;
@@ -761,6 +828,21 @@ async fn collections_publish_only_what_they_should() {
     assert_eq!(opml.status, StatusCode::OK);
     assert!(opml.body.contains("feed-a.xml") && opml.body.contains("feed-b.xml") && !opml.body.contains("feed-c.xml"));
     assert!(api.public(&home, None).await.body.contains("href=\"https://site.test/\""));
+
+    // With the feeds switched off the page stays up, says nothing about them, and their URLs are gone.
+    let r = api.patch(&format!("/collections/{id}"), json!({"publish_feeds": false})).await;
+    assert_eq!(r.body["publish_feeds"], false, "{:?}", r.body);
+    let page = api.public(&home, None).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(!page.body.contains("feed.xml") && !page.body.contains("rel=\"alternate\""));
+    assert!(page.body.contains("subscriptions.opml"), "OPML is a separate switch");
+    for file in ["feed.xml", "feed.atom", "feed.json"] {
+        assert_eq!(api.public(&format!("{home}/{file}"), None).await.status, StatusCode::NOT_FOUND, "{file}");
+    }
+    api.patch(&format!("/collections/{id}"), json!({"publish_opml": false})).await;
+    assert!(!api.public(&home, None).await.body.contains("pub__formats"));
+    api.patch(&format!("/collections/{id}"), json!({"publish_feeds": true, "publish_opml": true})).await;
+    assert!(api.public(&home, None).await.body.contains("feed.atom"));
 
     // Disabled feeds and sources of repositories gone private drop out.
     api.patch(&format!("/feeds/{b}"), json!({"enabled": false})).await;
