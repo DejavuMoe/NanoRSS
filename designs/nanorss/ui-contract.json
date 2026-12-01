@@ -137,7 +137,7 @@
           "src/web/api_tests.rs (feed address, bulk, site icons, full text, publish_feeds)"
         ]
       },
-      "status": "implemented"
+      "status": "approved"
     },
     {
       "id": "public-page",
@@ -155,14 +155,17 @@
           "public",
           "public-en",
           "public-empty",
-          "public-nolinks"
+          "public-nolinks",
+          "public-entry",
+          "public-entry-first",
+          "public-entry-en"
         ],
         "stableIds": [
           "public-page"
         ]
       },
       "production": {
-        "routeOrWindow": "/p/{slug}",
+        "routeOrWindow": "/p/{slug}, /p/{slug}/{sort_at}-{id}",
         "files": [
           "src/public/mod.rs",
           "src/public/style.css",
@@ -177,7 +180,7 @@
           "src/web/public.rs (html_varies_by_language)"
         ]
       },
-      "status": "implemented"
+      "status": "approved"
     }
   ]
 }
