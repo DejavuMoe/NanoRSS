@@ -68,6 +68,8 @@
           "settings-folders",
           "settings-folders-empty",
           "settings-folder-delete",
+          "settings-folder-rename",
+          "settings-folder-rename-empty",
           "settings-github",
           "settings-github-error",
           "settings-public",
@@ -76,6 +78,8 @@
           "settings-public-dirty",
           "settings-public-off",
           "settings-proxies",
+          "settings-proxy-edit",
+          "settings-proxy-edit-clear",
           "settings-opml",
           "settings-opml-drag",
           "settings-opml-done",
@@ -83,6 +87,9 @@
           "settings-general",
           "settings-general-menu",
           "settings-general-status-error",
+          "settings-general-unsaved",
+          "settings-unsaved-elsewhere",
+          "settings-index-unsaved",
           "settings-account",
           "settings-account-invalid",
           "login",
@@ -145,7 +152,7 @@
           "src/web/api_tests.rs (feed address, bulk, site icons, full text, publish_feeds, folder order)"
         ]
       },
-      "status": "implemented"
+      "status": "needs-review"
     },
     {
       "id": "public-page",

@@ -96,6 +96,10 @@ kbd + kbd { margin-left: var(--s1); }
 .btn:active:not(:disabled) { background: var(--selected); }
 .btn--primary:active:not(:disabled) { background: var(--primary-hover); }
 .btn:disabled { color: var(--ink-3); background: var(--sunken); border-color: var(--line); }
+/* a button whose label changes keeps the width of the longer label: both lie in one cell, one of them unseen */
+.btn.swap { display: inline-grid; justify-items: center; }
+.swap > * { grid-area: 1 / 1; }
+.swap > [aria-hidden="true"] { visibility: hidden; }
 .btn--primary { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
 .btn--primary:hover:not(:disabled) { background: var(--primary-hover); border-color: var(--primary-hover); }
 .btn--danger { color: var(--danger); }
@@ -242,6 +246,16 @@ fieldset.field > :not(legend):not(.field__hint) { clear: both; }
   border-color: var(--danger); box-shadow: var(--focus-halo-danger);
 }
 .input--mono { font-family: var(--mono); font-size: var(--fs-sm); }
+/* the editor of a table row is as tall as the row's own actions, so opening it does not change the row */
+.input--sm { min-height: var(--control-h-sm); padding: 0 var(--s2); border-radius: var(--r-sm); }
+.table__row .inlinerow { flex-wrap: nowrap; align-items: center; }
+.table__row .inlinerow > .input { flex: 1 1 8rem; }
+/* a password with a button beside it stays on one line in a form's column */
+.formgrid .inlinerow { flex-wrap: nowrap; }
+.formgrid .inlinerow > .pw { flex-basis: 8rem; }
+/* a field that is switched off: what it held is not sent */
+.input:disabled, .input:disabled:hover { background: var(--sunken); border-color: var(--line); color: var(--ink-3); }
+.pw__toggle:disabled { color: var(--ink-3); opacity: 0.5; }
 /* three lines to start with; the first line sits where an input's text sits */
 .textarea { min-height: calc(var(--control-h) + 2lh); max-block-size: 10lh; padding-block: calc((var(--control-h) - var(--s05) - 1lh) / 2); line-height: var(--lh-ui); resize: none; field-sizing: content; }
 /* without auto-sizing the box cannot grow, so the user must be able to resize it */
@@ -485,6 +499,8 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .navitem[aria-current="page"] .navitem__icon { color: var(--ink); }
 .navitem__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .navitem__count { min-width: 1.5rem; text-align: right; color: var(--ink-3); font-size: var(--fs-xs); font-weight: var(--fw-medium); }
+/* a settings section that holds unsaved changes says so at the end of its row, in words */
+.navitem__mark { flex: none; color: var(--ink-2); font-size: var(--fs-xs); font-weight: var(--fw-medium); }
 .navitem__flag { width: var(--icon-sm); height: var(--icon-sm); }
 .navitem__flag--error { color: var(--danger); }
 .navitem__flag--paused { color: var(--warn); }
