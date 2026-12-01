@@ -10,6 +10,7 @@
   import { duration, hostname, relative } from '../../lib/format';
   import { tr, trc } from '../../lib/i18n.svelte';
   import { folderId, folderOptions, network, networkOptions, networkValue, type Opt } from '../../lib/options';
+  import { groupKey, problemIds, shown } from '../../lib/model/feeds.ts';
   import { router } from '../../lib/router.svelte';
   import { data } from '../../lib/stores/data.svelte';
   import { shell } from '../../lib/stores/shell.svelte';
@@ -30,10 +31,11 @@
 
   /** Unsubscribing this many at once asks for the number to be typed. */
   const BULK_GATE = 10;
-  const groupKey = (f: Feed): string => (f.folder_id == null ? 'none' : String(f.folder_id));
 
   let query = $state('');
-  let problemsOnly = $state(false);
+  // null: every feed. A set: the problems tab, holding what had a problem when it was chosen (model/feeds.ts).
+  let kept = $state<Set<number> | null>(null);
+  const problemsOnly = $derived(kept != null);
   // 'all', 'none' (uncategorised) or a folder id
   let folder = $state('all');
   let editing = $state<number | null>(null);
@@ -48,11 +50,13 @@
     ...data.folders.map((f): Opt => [String(f.id), f.name]),
     ['none', tr('未分类')],
   ]);
-  const list = $derived.by(() => {
-    const q = query.trim().toLowerCase();
-    return (problemsOnly ? data.problems : data.feeds).filter(
-      (f) => (folder === 'all' || groupKey(f) === folder) && (!q || f.title.toLowerCase().includes(q) || f.url.toLowerCase().includes(q)),
-    );
+  const list = $derived(shown(data.feeds, { query, folder, kept }));
+  // a recovered feed keeps its row until the filters change; then the tab starts over from what is broken now
+  $effect(() => {
+    void [query, folder];
+    untrack(() => {
+      if (kept) kept = problemIds(data.feeds);
+    });
   });
   const groups = $derived(
     [...data.folders.map((fo) => ({ key: String(fo.id), name: fo.name })), { key: 'none', name: tr('未分类') }]
@@ -132,7 +136,7 @@
   $effect(() => {
     const q = new URLSearchParams(router.search);
     untrack(() => {
-      problemsOnly = q.get('status') === 'problems';
+      kept = q.get('status') === 'problems' ? problemIds(data.feeds) : null;
       folder = q.get('folder') ?? 'all';
       const f = data.feedById.get(Number(q.get('edit')));
       if (!f || editing === f.id) return;
@@ -384,8 +388,8 @@
   <Dropdown id="ff-folder" cls="dd--filter" options={folderFilter} bind:value={folder} onchange={() => edit(null)} />
   <!-- "All" needs no number (the page header has it); the problem count sits in a badge of fixed minimum width -->
   <div class="tabs" role="group" aria-label={tr('状态')}>
-    <button type="button" class="tabs__item" aria-pressed={!problemsOnly} onclick={() => (problemsOnly = false)}>{tr('全部')}</button>
-    <button type="button" class="tabs__item" aria-pressed={problemsOnly} onclick={() => (problemsOnly = true)}
+    <button type="button" class="tabs__item" aria-pressed={!problemsOnly} onclick={() => (kept = null)}>{tr('全部')}</button>
+    <button type="button" class="tabs__item" aria-pressed={problemsOnly} onclick={() => (kept = problemIds(data.feeds))}
       >{tr('异常')}{#if data.problems.length}<span class="tabs__badge">{data.problems.length}</span>{/if}</button
     >
   </div>

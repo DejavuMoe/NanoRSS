@@ -3,6 +3,7 @@
 import { api } from '../api/client';
 import type { Counters, Feed, Folder, Proxy, Settings, SystemStatus } from '../api/types';
 import { latest } from '../model/async.ts';
+import { hasProblem } from '../model/feeds.ts';
 
 /** How often queued fetches are looked at, and for how long at most. */
 const WATCH_EVERY = 2500;
@@ -21,7 +22,7 @@ class Data {
   feedById = $derived(new Map(this.feeds.map((f) => [f.id, f])));
   folderById = $derived(new Map(this.folders.map((f) => [f.id, f])));
   /** Feeds that failed their last fetch or were paused. */
-  problems = $derived(this.feeds.filter((f) => !f.enabled || f.error_count > 0));
+  problems = $derived(this.feeds.filter(hasProblem));
 
   async loadAll(): Promise<void> {
     await Promise.all([this.loadFolders(), this.loadFeeds(), this.loadCounters(), this.loadSettings(), this.loadProxies()]);

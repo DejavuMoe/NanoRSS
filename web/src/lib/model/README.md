@@ -7,7 +7,8 @@ from outside (the API, counters, settings) is passed in, so `node --test` runs i
 |---|---|
 | `entries.ts` | The reader's list (`ListState`), the open entry (`DetailState`), its full text (`FullState`), optimistic read / star |
 | `boot.ts` | The one phase the app is in before the reader: starting, failed, setup, signed out, loading, ready |
-| `async.ts` | `latest()`: only the newest request writes its answer. `single()`: an action runs once at a time |
+| `feeds.ts` | What the subscriptions page lists: the folder filter, the search box, and the problems tab, which keeps a feed that recovers in its row |
+| `async.ts` | `latest()`: only the newest request writes its answer. `single()`: an action runs once at a time. `newest()`: saves run one at a time and only the last value handed over is sent. `optimistic()`: a change is on screen at once, and what the server last confirmed comes back when its save fails |
 
 Conventions:
 

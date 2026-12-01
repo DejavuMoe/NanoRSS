@@ -4,6 +4,7 @@
   import type { Folder } from '../../lib/api/types';
   import { errorText } from '../../lib/errors';
   import { tr } from '../../lib/i18n.svelte';
+  import { optimistic } from '../../lib/model/async.ts';
   import { data } from '../../lib/stores/data.svelte';
   import { Task } from '../../lib/task.svelte';
   import { announce, toast } from '../../lib/ui.svelte';
@@ -18,10 +19,9 @@
   let form = $state<HTMLFormElement>();
   let name = $state('');
   const creating = new Task();
-  // positions are swapped from the list as it is on screen: the next move waits for this one's new list
-  const moving = new Task();
   let renaming = $state<number | null>(null);
   let newName = $state('');
+  let nameMissing = $state(false);
 
   async function run(fn: () => Promise<unknown>): Promise<boolean> {
     try {
@@ -51,30 +51,39 @@
   function startRename(f: Folder): void {
     renaming = f.id;
     newName = f.name;
+    nameMissing = false;
     void tick().then(() => document.getElementById(`rn-${f.id}`)?.focus());
   }
   async function stopRename(f: Folder, save: boolean): Promise<void> {
-    if (save && newName.trim() && newName.trim() !== f.name) {
-      if (!(await run(() => api<Folder>('PATCH', `/folders/${f.id}`, { name: newName.trim() })))) return;
+    const to = newName.trim();
+    // saving an empty name is not a way to cancel: the field says so and keeps the focus
+    if (save && !to) {
+      nameMissing = true;
+      document.getElementById(`rn-${f.id}`)?.focus();
+      announce(tr('请填写{label}', { label: tr('名称') }), 400);
+      return;
+    }
+    if (save && to !== f.name) {
+      if (!(await run(() => api<Folder>('PATCH', `/folders/${f.id}`, { name: to })))) return;
     }
     renaming = null;
     await tick();
     document.querySelector<HTMLElement>(`[data-rename="${f.id}"]`)?.focus();
   }
-  // swap positions with the neighbour
-  function move(i: number, d: -1 | 1, el: HTMLElement): void {
-    const a = data.folders[i];
-    const b = data.folders[i + d];
-    if (!a || !b) return;
-    const [pa, pb] = a.position === b.position ? [b.position + d, a.position] : [b.position, a.position];
-    void moving
-      .run(() =>
-        run(async () => {
-          await api('PATCH', `/folders/${a.id}`, { position: pa });
-          await api('PATCH', `/folders/${b.id}`, { position: pb });
-        }),
-      )
-      .then(() => (el.isConnected && !(el as HTMLButtonElement).disabled ? el.focus() : undefined));
+  // The list moves at once. The whole order is saved in one request (all of it or none), the newest order only;
+  // if it cannot be saved the list goes back to the order the server last confirmed.
+  const reorder = optimistic<Folder[]>({
+    read: () => data.folders,
+    write: (list) => (data.folders = list),
+    save: (list) => api('PUT', '/folders/order', { ids: list.map((f) => f.id) }),
+    failed: (e) => toast(errorText(e)),
+  });
+  function move(i: number, d: -1 | 1, el: HTMLButtonElement): void {
+    const list = [...data.folders];
+    list.splice(i + d, 0, ...list.splice(i, 1));
+    void reorder(list);
+    // the row moved with its button; at either end that button is now disabled, its neighbour is not
+    void tick().then(() => ((el.disabled ? (d < 0 ? el.nextElementSibling : el.previousElementSibling) : el) as HTMLElement | null)?.focus());
   }
   // The row going away is the result; nothing else is said on screen.
   async function remove(f: Folder, i: number): Promise<void> {
@@ -116,7 +125,9 @@
               id="rn-{f.id}"
               maxlength="100"
               aria-label={tr('重命名 {name}', { name: f.name })}
+              aria-invalid={nameMissing || undefined}
               bind:value={newName}
+              oninput={() => (nameMissing = false)}
               onkeydown={(ev) => {
                 if (ev.key === 'Escape') {
                   ev.preventDefault();
