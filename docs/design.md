@@ -23,7 +23,7 @@
 - Docker：distroless static-debian13 nonroot、只读根文件系统。
 
 ### 1.2 非目标（v0.1 不做）
-多用户、第三方客户端 API（v0.2 GReader）、全文搜索（v0.2）、媒体代理（v0.2）、全文抓取（v0.2）、过滤规则（v0.2）、WebSub、AI、插件、多级文件夹、PWA 离线。
+多用户、第三方客户端 API（v0.2 GReader）、全文搜索（v0.2）、媒体代理（v0.2）、全文抓取（v0.2）、过滤规则（v0.2）、WebSub、AI、插件、多级文件夹、PWA 离线、跨平台客户端与设备令牌认证（规划中，未排期，评估见 `docs/research/06-native-client.md`）。
 
 ### 1.3 预算（CI 校验）
 | 指标 | 上限 |
