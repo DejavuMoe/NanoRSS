@@ -36,6 +36,9 @@
   // 'all', 'none' (uncategorised) or a folder id; ?folder= comes from the Folders page
   let folder = $state(router.query.get('folder') ?? 'all');
   let editing = $state<number | null>(null);
+  // Declared before `edit`, which runs while this component is still being set up when the page is opened with
+  // ?edit=<id>: a `let` further down would not exist yet.
+  let unsubFailed = $state<number | null>(null);
   let busy = $state<Record<number, boolean>>({});
   let search = $state<HTMLInputElement>();
   let folded = $state<Record<string, boolean>>({});
@@ -146,7 +149,6 @@
   let receipts = $state<Receipt[]>([]);
   let seq = 0;
   let unsubBusy = $state(false);
-  let unsubFailed = $state<number | null>(null);
 
   function receipt(feeds: Feed[], where: string): void {
     const r = { id: ++seq, feeds, where };
