@@ -13,6 +13,7 @@ fn collection(show: ShowContent, hide_source_urls: bool) -> Collection {
             hide_source_urls,
             noindex: true,
             publish_opml: true,
+            publish_feeds: true,
             max_items: 50,
         },
         feed_ids: vec![1],
