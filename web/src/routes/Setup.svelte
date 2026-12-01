@@ -2,12 +2,14 @@
   import { errorText } from '../lib/errors';
   import { tr } from '../lib/i18n.svelte';
   import { session } from '../lib/stores/session.svelte';
+  import { Task } from '../lib/task.svelte';
   import { Validator } from '../lib/validate.svelte';
   import Credit from '../ui/Credit.svelte';
   import Field from '../ui/Field.svelte';
   import Icon from '../ui/Icon.svelte';
   import Notice from '../ui/Notice.svelte';
   import PassInput from '../ui/PassInput.svelte';
+  import Rich from '../ui/Rich.svelte';
 
   const IDENT = { autocorrect: 'off', autocapitalize: 'none', spellcheck: false } as const;
   const v = new Validator();
@@ -15,21 +17,20 @@
   let token = $state('');
   let username = $state('');
   let password = $state('');
-  let busy = $state(false);
+  const creating = new Task();
   let error = $state<string | null>(null);
 
-  async function submit(e: SubmitEvent): Promise<void> {
+  function submit(e: SubmitEvent): void {
     e.preventDefault();
-    if (busy || !v.check(form)) return;
-    busy = true;
-    error = null;
-    try {
-      await session.setup(token.trim(), username.trim(), password);
-    } catch (err) {
-      error = errorText(err);
-    } finally {
-      busy = false;
-    }
+    if (!v.check(form)) return;
+    void creating.run(async () => {
+      error = null;
+      try {
+        await session.setup(token.trim(), username.trim(), password);
+      } catch (err) {
+        error = errorText(err);
+      }
+    });
   }
 </script>
 
@@ -39,7 +40,7 @@
       <a class="auth__mark" href="/" aria-label="NanoRSS"><Icon id="logo" /></a>
       <h1>{tr('初始化 NanoRSS')}</h1>
       <p>
-        {#each tr('一次性设置令牌已打印在服务启动日志中（{name}）。').split('{name}') as part, i (i)}{#if i}<code>setup_token</code>{/if}{part}{/each}
+        <Rich text={tr('一次性设置令牌已打印在服务启动日志中（{name}）。')}><code>setup_token</code></Rich>
       </p>
     </div>
     <Field id="s-token" label={tr('设置令牌')} error={v.errors['s-token']}>
@@ -52,7 +53,7 @@
       <PassInput id="s-pass" name="password" autocomplete="new-password" minlength={12} required data-differs="s-user" bind:value={password} />
     </Field>
     {#if error}<Notice kind="danger" role="alert" body={error} />{/if}
-    <button class="btn btn--primary btn--block btn--lg" class:is-busy={busy} aria-busy={busy || undefined}>{tr('创建账户')}</button>
+    <button class="btn btn--primary btn--block btn--lg" aria-busy={creating.busy || undefined}>{tr('创建账户')}</button>
   </form>
   <Credit />
 </main>

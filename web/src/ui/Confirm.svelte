@@ -15,6 +15,7 @@
     note,
     safe = false,
     big = false,
+    running = false,
     run,
     el = $bindable(),
     children,
@@ -34,6 +35,8 @@
     safe?: boolean;
     /** Full control height (next to inputs); rows use the small size. */
     big?: boolean;
+    /** The action is running, started from somewhere else (a shortcut). */
+    running?: boolean;
     run: () => unknown;
     el?: HTMLButtonElement;
     children: Snippet;
@@ -75,15 +78,14 @@
     {...rest}>{@render children()}</button
   >
   {#if on}
-    <span class="arm__live" role="group" aria-label={confirm} use:armed={{ root: () => root, refocus: back }}>
+    <span class="arm__live" role="group" aria-label={confirm} use:armed={{ root: () => root, refocus: back, running: () => busy || running }}>
       {#if note}<span class="arm__note">{note}</span>{/if}
       <button type="button" class="btn arm__cancel" class:btn--sm={!big} onclick={back}>{tr('取消')}</button>
       <button
         type="button"
         class="btn arm__go {safe ? 'btn--primary' : 'btn--danger-solid'}"
         class:btn--sm={!big}
-        class:is-busy={busy}
-        aria-busy={busy || undefined}
+        aria-busy={busy || running || undefined}
         onclick={go}>{confirm}</button
       >
     </span>

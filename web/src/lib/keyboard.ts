@@ -88,7 +88,7 @@ export function shortcuts(enabled: () => boolean, run: (a: Action) => void): () 
     // While an IME is composing, Enter and the arrows belong to the IME.
     if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
     if (e.ctrlKey || e.metaKey || e.altKey || typing(e.target)) return;
-    if (document.querySelector('dialog[open]:not([data-leaving])')) return;
+    if (document.querySelector('dialog[open]')) return;
     if (e.key === 'Escape') {
       run('close');
       return;

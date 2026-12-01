@@ -15,30 +15,25 @@
   let form: HTMLFormElement;
   let username = $state('');
   let password = $state('');
-  let busy = $state(false);
-  let error = $state<string | null>(null);
-  /** Rate limited until (ms epoch). */
-  let until = $state(0);
+  /** limited: the server refuses further attempts for a while; the form waits, then is ready again. */
+  let at = $state<{ is: 'ready' } | { is: 'busy' } | { is: 'failed'; error: string } | { is: 'limited'; error: string }>({ is: 'ready' });
 
   async function submit(e: SubmitEvent): Promise<void> {
     e.preventDefault();
-    if (busy) return;
-    if (until > Date.now()) return announce(error ?? '');
-    error = null;
+    if (at.is === 'busy') return;
+    if (at.is === 'limited') return announce(at.error);
     if (!v.check(form)) return;
-    busy = true;
+    at = { is: 'busy' };
     try {
       await session.login(username.trim(), password);
       password = '';
     } catch (err) {
-      error = errorText(err);
+      const error = errorText(err);
       if (err instanceof ApiError && err.code === 'too_many_attempts') {
-        until = Date.now() + (err.retryAfter ?? 60) * 1000;
-        setTimeout(() => (until = 0), until - Date.now());
-      }
+        at = { is: 'limited', error };
+        setTimeout(() => (at = { is: 'ready' }), (err.retryAfter ?? 60) * 1000);
+      } else at = { is: 'failed', error };
       announce(error);
-    } finally {
-      busy = false;
     }
   }
 </script>
@@ -60,20 +55,17 @@
         enterkeyhint="done"
         required
         bind:value={password}
-        aria-describedby={error ? 'login-err' : undefined}
+        aria-describedby={at.is === 'failed' || at.is === 'limited' ? 'login-err' : undefined}
       />
     </Field>
-    {#if error}
+    {#if at.is === 'failed' || at.is === 'limited'}
       <div class="notice notice--danger" id="login-err">
         <Icon id="alert" cls="notice__icon" />
-        <div class="notice__text"><span>{error}</span></div>
+        <div class="notice__text"><span>{at.error}</span></div>
       </div>
     {/if}
-    <button
-      class="btn btn--primary btn--block btn--lg"
-      class:is-busy={busy}
-      aria-busy={busy || undefined}
-      aria-disabled={busy || until > 0 || undefined}>{tr('登录')}</button
+    <button class="btn btn--primary btn--block btn--lg" aria-busy={at.is === 'busy' || undefined} aria-disabled={at.is === 'busy' || at.is === 'limited' || undefined}
+      >{tr('登录')}</button
     >
   </form>
   <Credit />

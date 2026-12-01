@@ -17,7 +17,6 @@
   <button
     type="button"
     class="btn btn--primary"
-    class:is-busy={busy}
     aria-busy={busy || undefined}
     disabled={!dirty}
     onclick={() => !busy && onsave()}>{tr('保存')}</button

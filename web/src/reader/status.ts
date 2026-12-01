@@ -59,9 +59,11 @@ async function fetched(f: Feed): Promise<Feed | null> {
 
 /**
  * Fetch one feed now (resuming it first when asked); returns the number of new entries. The outcome is said in
- * place under `key` (see `flash`); a failed fetch needs no words, the feed's own status turns to the error.
+ * place wherever this feed's status is shown (`flashes['f' + id]`); a failed fetch needs no words, the feed's own
+ * status turns to the error.
  */
-export async function refreshFeed(f: Feed, resume = false, key = `f${f.id}`): Promise<number> {
+export async function refreshFeed(f: Feed, resume = false): Promise<number> {
+  const key = `f${f.id}`;
   try {
     if (resume) {
       // Resuming makes the server fetch at once. Asking for a fetch of our own would race that one and be

@@ -7,6 +7,7 @@
   import { tr } from '../../lib/i18n.svelte';
   import { data } from '../../lib/stores/data.svelte';
   import { shell } from '../../lib/stores/shell.svelte';
+  import { Task } from '../../lib/task.svelte';
   import { announce, toast } from '../../lib/ui.svelte';
   import { Validator } from '../../lib/validate.svelte';
   import Confirm from '../../ui/Confirm.svelte';
@@ -22,7 +23,7 @@
   let form = $state<HTMLFormElement>();
   let token = $state<GithubToken | null>(null);
   let value = $state('');
-  let busy = $state(false);
+  const saving = new Task();
 
   onMount(() => {
     api<GithubToken>('GET', '/github/token').then(
@@ -44,25 +45,25 @@
     return [...m.values()];
   });
 
-  async function save(ev: SubmitEvent): Promise<void> {
+  function save(ev: SubmitEvent): void {
     ev.preventDefault();
-    if (busy || !v.check(form)) return;
-    busy = true;
-    try {
-      token = await api<GithubToken>('PUT', '/github/token', { token: value.trim() });
-      value = '';
-      v.reset();
-      announce(tr('Token 有效，已保存'));
-    } catch (e) {
-      v.fail('gh-token', errorText(e));
-    } finally {
-      busy = false;
-    }
+    if (!v.check(form)) return;
+    void saving.run(async () => {
+      try {
+        token = await api<GithubToken>('PUT', '/github/token', { token: value.trim() });
+        value = '';
+        v.reset();
+        announce(tr('Token 有效，已保存'));
+      } catch (e) {
+        v.fail('gh-token', errorText(e));
+      }
+    });
   }
   async function remove(): Promise<void> {
     try {
       await api('DELETE', '/github/token');
-      token = await api<GithubToken>('GET', '/github/token');
+      // what "no token" looks like is known: no second request that could fail after the deletion succeeded
+      token = { configured: false, last4: null, login: null, state: null, validated_at: null, rate: null, cooldown_until: null };
       document.getElementById('gh-token')?.focus();
       announce(tr('已删除 Token'));
     } catch (e) {
@@ -115,7 +116,7 @@
           required
           bind:value
         />
-        <button class="btn btn--primary" class:is-busy={busy} aria-busy={busy || undefined}>{tr('校验并保存')}</button>
+        <button class="btn btn--primary" aria-busy={saving.busy || undefined}>{tr('校验并保存')}</button>
         {#if token?.configured}
           <Confirm key="token" confirm={tr('确认删除')} note={tr('之后每个仓库只能取到最近约 10 条')} big run={remove}>{tr('删除')}</Confirm>
         {/if}

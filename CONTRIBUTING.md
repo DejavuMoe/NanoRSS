@@ -42,8 +42,9 @@ flowchart LR
 Toolchains are pinned in `mise.toml`. The same gates as CI:
 
 ```sh
-mise run lint    # cargo fmt --check, clippy -D warnings, pnpm check
-mise run test    # cargo test (unit, integration, property tests)
+mise run lint      # cargo fmt --check, clippy -D warnings, pnpm check
+mise run test      # cargo test (unit, integration, property tests)
+mise run web-test  # node --test over web/src/lib/model (frontend state models)
 ```
 
 The scale budget (`cargo test --profile ci -- --ignored scale_`) and the image budgets run in CI.

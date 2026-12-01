@@ -1,24 +1,21 @@
-import { api, setCsrfToken, setUnauthorizedHandler } from '../api/client';
+import { api, ApiError, setCsrfToken, setUnauthorizedHandler } from '../api/client';
 import type { AuthState } from '../api/types';
+import { single } from '../model/async.ts';
+import type { SessionIs } from '../model/boot.ts';
 
 class Session {
-  loaded = $state(false);
-  needsSetup = $state(false);
-  authenticated = $state(false);
+  is = $state<SessionIs>('unknown');
   username = $state<string | null>(null);
-  https = $state(true);
 
   constructor() {
-    setUnauthorizedHandler(() => this.apply({ needs_setup: false, authenticated: false, https: this.https }));
+    // a 401 on any request: the session expired or was revoked
+    setUnauthorizedHandler(() => this.apply({ authenticated: false }));
   }
 
-  private apply(s: AuthState): void {
-    this.needsSetup = s.needs_setup;
-    this.authenticated = s.authenticated;
+  private apply(s: Partial<AuthState>): void {
+    this.is = s.needs_setup ? 'setup' : s.authenticated ? 'in' : 'out';
     this.username = s.username ?? null;
-    this.https = s.https;
     setCsrfToken(s.csrf_token ?? null);
-    this.loaded = true;
   }
 
   async load(): Promise<void> {
@@ -37,13 +34,15 @@ class Session {
     await api<void>('POST', '/auth/password', { current, new: next });
   }
 
-  async logout(): Promise<void> {
+  /** Signed out here only once the server has ended the session (or says there is none); a failure is thrown. */
+  logout = single(async (): Promise<void> => {
     try {
       await api<void>('POST', '/auth/logout');
-    } finally {
-      this.apply({ needs_setup: false, authenticated: false, https: this.https });
+    } catch (e) {
+      if (!(e instanceof ApiError && e.status === 401)) throw e;
     }
-  }
+    this.apply({ authenticated: false });
+  });
 }
 
 export const session = new Session();

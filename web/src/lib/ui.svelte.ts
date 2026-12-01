@@ -84,11 +84,12 @@ export const arm = new Arm();
 /** On the armed controls: focus Cancel; Esc (back to `refocus`) or a press outside `root` disarms. */
 export function armed(
   node: HTMLElement,
-  opts: { root?: () => HTMLElement | null | undefined; refocus?: () => void } = {},
+  opts: { root?: () => HTMLElement | null | undefined; refocus?: () => void; running?: () => boolean } = {},
 ): { destroy: () => void } {
   node.querySelector<HTMLElement>('.arm__cancel')?.focus();
   const down = (ev: Event): void => {
-    if (!(opts.root?.() ?? node).contains(ev.target as Node)) arm.clear();
+    // while the confirmed action runs, the control stays as it is: its busy state has to remain visible
+    if (!opts.running?.() && !(opts.root?.() ?? node).contains(ev.target as Node)) arm.clear();
   };
   const key = (ev: KeyboardEvent): void => {
     if (ev.key === 'Escape') {
@@ -123,7 +124,7 @@ export function flash(key: string, text: string, ms = 4000): void {
 /* ---------- placement ---------- */
 
 /** Place a fixed popover under (or, without room, above) its anchor; right-aligned unless `left`. */
-export function place(pop: HTMLElement, anchor: Element, opts: { left?: boolean; gap?: number; minWidth?: boolean } = {}): boolean {
+export function place(pop: HTMLElement, anchor: Element, opts: { left?: boolean; gap?: number; minWidth?: boolean } = {}): void {
   const r = anchor.getBoundingClientRect();
   const vw = document.documentElement.clientWidth;
   const vh = document.documentElement.clientHeight;
@@ -140,7 +141,6 @@ export function place(pop: HTMLElement, anchor: Element, opts: { left?: boolean;
   const x = opts.left ? r.left : r.right - w;
   pop.style.left = `${Math.max(edge, Math.min(x, vw - w - edge))}px`;
   pop.classList.toggle('is-up', up);
-  return up;
 }
 
 /* ---------- tooltips: replace native title; show the name and the shortcut ---------- */
@@ -289,23 +289,6 @@ export function installUi(): void {
   window.addEventListener('resize', tipHide);
   const box = document.getElementById('announcer');
   box?.setAttribute('aria-label', tr('通知'));
-}
-
-/** Does this browser transition display/overlay out of the top layer? Probed once. */
-let exitOK: boolean | null = null;
-export function topLayerExit(): boolean {
-  if (exitOK !== null) return exitOK;
-  exitOK = false;
-  if (!(CSS.supports('overlay', 'auto') && CSS.supports('transition-behavior', 'allow-discrete'))) return exitOK;
-  const p = document.createElement('div');
-  p.style.setProperty('transition', 'display 1s allow-discrete', 'important');
-  p.style.display = 'block';
-  document.body.appendChild(p);
-  void getComputedStyle(p).display;
-  p.style.display = 'none';
-  exitOK = getComputedStyle(p).display === 'block';
-  p.remove();
-  return exitOK;
 }
 
 /** Run done() once the element's transitions (backdrop included) finish, or after a cap. */

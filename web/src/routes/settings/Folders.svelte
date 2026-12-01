@@ -5,6 +5,7 @@
   import { errorText } from '../../lib/errors';
   import { tr } from '../../lib/i18n.svelte';
   import { data } from '../../lib/stores/data.svelte';
+  import { Task } from '../../lib/task.svelte';
   import { announce, toast } from '../../lib/ui.svelte';
   import { Validator } from '../../lib/validate.svelte';
   import Field from '../../ui/Field.svelte';
@@ -16,7 +17,9 @@
   const v = new Validator();
   let form = $state<HTMLFormElement>();
   let name = $state('');
-  let busy = $state(false);
+  const creating = new Task();
+  // positions are swapped from the list as it is on screen: the next move waits for this one's new list
+  const moving = new Task();
   let renaming = $state<number | null>(null);
   let newName = $state('');
 
@@ -31,20 +34,19 @@
       await data.loadFolders();
     }
   }
-  async function create(ev: SubmitEvent): Promise<void> {
+  function create(ev: SubmitEvent): void {
     ev.preventDefault();
-    if (busy || !v.check(form)) return;
-    busy = true;
-    try {
-      await api<Folder>('POST', '/folders', { name: name.trim() });
-      name = '';
-      v.reset();
-      await data.loadFolders();
-    } catch (e) {
-      v.fail('new-folder', errorText(e));
-    } finally {
-      busy = false;
-    }
+    if (!v.check(form)) return;
+    void creating.run(async () => {
+      try {
+        await api<Folder>('POST', '/folders', { name: name.trim() });
+        name = '';
+        v.reset();
+        await data.loadFolders();
+      } catch (e) {
+        v.fail('new-folder', errorText(e));
+      }
+    });
   }
   function startRename(f: Folder): void {
     renaming = f.id;
@@ -65,10 +67,14 @@
     const b = data.folders[i + d];
     if (!a || !b) return;
     const [pa, pb] = a.position === b.position ? [b.position + d, a.position] : [b.position, a.position];
-    void run(async () => {
-      await api('PATCH', `/folders/${a.id}`, { position: pa });
-      await api('PATCH', `/folders/${b.id}`, { position: pb });
-    }).then(() => (el.isConnected && !(el as HTMLButtonElement).disabled ? el.focus() : undefined));
+    void moving
+      .run(() =>
+        run(async () => {
+          await api('PATCH', `/folders/${a.id}`, { position: pa });
+          await api('PATCH', `/folders/${b.id}`, { position: pb });
+        }),
+      )
+      .then(() => (el.isConnected && !(el as HTMLButtonElement).disabled ? el.focus() : undefined));
   }
   // The row going away is the result; nothing else is said on screen.
   async function remove(f: Folder, i: number): Promise<void> {
@@ -86,7 +92,7 @@
   <Field id="new-folder" label={tr('新建文件夹')} error={v.errors['new-folder']}>
     <div class="inlinerow">
       <input class="input" id="new-folder" name="name" maxlength="100" required bind:value={name} />
-      <button class="btn btn--primary" class:is-busy={busy} aria-busy={busy || undefined}
+      <button class="btn btn--primary" aria-busy={creating.busy || undefined}
         ><Icon id="plus" /><span class="btn__label">{tr('创建')}</span></button
       >
     </div>

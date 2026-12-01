@@ -7,13 +7,11 @@
     title,
     body,
     role,
-    id,
     children,
-  }: { kind: 'danger' | 'warn' | 'ok'; title?: string | null; body?: string | null; role?: 'alert' | 'status'; id?: string; children?: Snippet } =
-    $props();
+  }: { kind: 'danger' | 'warn' | 'ok'; title?: string | null; body?: string | null; role?: 'alert' | 'status'; children?: Snippet } = $props();
 </script>
 
-<div class="notice notice--{kind}" {role} {id}>
+<div class="notice notice--{kind}" {role}>
   <Icon id={kind === 'ok' ? 'check-circle' : 'alert'} cls="notice__icon" />
   <div class="notice__text">
     {#if title}<span class="notice__title">{title}</span>{/if}

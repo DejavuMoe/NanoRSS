@@ -10,9 +10,9 @@
   import PageHead from '../../ui/PageHead.svelte';
   import Srow from '../../ui/Srow.svelte';
 
-  let busy = $state(false);
-  let stats = $state<ImportStats | null>(null);
-  let error = $state<string | null>(null);
+  /** The import, from the last file given. */
+  let job = $state<{ is: 'idle' } | { is: 'importing' } | { is: 'done'; stats: ImportStats } | { is: 'failed'; error: string }>({ is: 'idle' });
+  const busy = $derived(job.is === 'importing');
 
   let over = $state(false);
 
@@ -20,26 +20,24 @@
   async function importFile(file: File | undefined): Promise<void> {
     over = false;
     if (!file || busy) return;
-    error = null;
-    stats = null;
     if (!/\.(opml|xml)$/i.test(file.name)) {
-      error = tr('只能导入 .opml 或 .xml 文件');
+      job = { is: 'failed', error: tr('只能导入 .opml 或 .xml 文件') };
       return;
     }
     if (file.size > 2 * 1024 * 1024) {
-      error = tr('文件超过 2 MiB');
+      job = { is: 'failed', error: tr('文件超过 2 MiB') };
       return;
     }
-    busy = true;
+    job = { is: 'importing' };
     try {
-      stats = await apiText<ImportStats>('/opml/import', await file.text(), 'text/x-opml');
-      await data.loadAll();
-      // the import only queues the new feeds: follow their first fetch
+      const stats = await apiText<ImportStats>('/opml/import', await file.text(), 'text/x-opml');
+      job = { is: 'done', stats };
+      // The import succeeded whatever happens next. It only queues the new feeds: show them and follow their
+      // first fetch.
+      await data.loadAll().catch(() => {});
       if (stats.imported) data.watchFetches();
     } catch (e) {
-      error = errorText(e);
-    } finally {
-      busy = false;
+      job = { is: 'failed', error: errorText(e) };
     }
   }
   const hasFiles = (ev: DragEvent): boolean => !!ev.dataTransfer?.types.includes('Files');
@@ -76,8 +74,10 @@
       }}
     /></label
   >
-  {#if error}<Notice kind="danger" role="alert" body={error} />{/if}
-  {#if stats}
+  {#if job.is === 'failed'}
+    <Notice kind="danger" role="alert" body={job.error} />
+  {:else if job.is === 'done'}
+    {@const stats = job.stats}
     <Notice
       kind="ok"
       role="status"

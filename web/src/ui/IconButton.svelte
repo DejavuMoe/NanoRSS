@@ -1,5 +1,6 @@
 <script lang="ts">
-  // Icon-only button: the label is its accessible name and its tooltip; `key` adds the shortcut.
+  // Icon-only button: the label is its accessible name and its tooltip; `key` adds the shortcut. Busy is said
+  // with aria-busy, which is also what the stylesheet draws the spinning icon from.
   import type { HTMLButtonAttributes } from 'svelte/elements';
   import Icon from './Icon.svelte';
 
@@ -20,7 +21,6 @@
   bind:this={el}
   type="button"
   class="iconbtn {cls}"
-  class:is-busy={busy}
   aria-label={label}
   data-tip={label}
   data-tip-key={key}

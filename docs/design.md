@@ -36,6 +36,8 @@
 
 前端预算原为 60 KiB，后改为 85 KiB，现为 88 KiB：第八版界面（原地确认、批量管理、网站图标、全文）实现并清理掉不再使用的样式后，全部 JS+CSS 实测 87,759 B gzip，超出 85 KiB 约 0.7 KiB，再压只能删功能。
 
+0.1.7 之后包体一度到 90,111 B，距上限只剩 1 B。状态模型重构（`web/src/lib/model/`）没有调高预算，而是先腾出空间：关闭 Vite 的 modulepreload polyfill（只有一个 chunk、没有动态 import，永远没有可处理的预加载链接）和 Svelte 的版本披露，忙碌状态只保留 `aria-busy` 一种写法，把 7 处“句子里嵌一段标记”的手写循环收成 `ui/Rich.svelte`。重构并修复竞态之后实测 89,943 B，比改动前小 168 B。新增前端代码时先量 `dist/assets` 的 gzip 体积。
+
 以下是从 60 KiB 改为 85 KiB 时的记录。前端预算原为 60 KiB。按批准的界面原型实现后（双语界面、命令面板、设置分区堆栈、公开页面设置、完整的空/错/加载状态），全部 JS+CSS 实测约 79 KiB gzip，其中 Svelte 运行时约 22 KiB。懒加载设置页后首屏仍约 65 KiB，删功能才能压回 60 KiB，因此改为 85 KiB 并保持“全部产物”口径（CI 统计 `dist/assets` 下全部 JS 与 CSS），为后续小改动留约 6 KiB 余量。
 
 ---
@@ -599,7 +601,10 @@ web/
       api/client.ts          fetch 封装：CSRF 头、401 → 登录页、错误类型
       api/types.ts           手写 API 类型
       i18n.svelte.ts         tr()/trc()，跟随浏览器或手动选择（只存本机）
-      stores/*.svelte.ts     session、data、entries、shell（对话框与阅读器动作）
+      model/*.ts             纯状态模型（不依赖 Svelte 与 DOM，可直接 node --test）：entries（列表 / 文章 / 全文的判别联合状态）、
+                             boot（启动阶段）、async（latest 序号、single 互斥）；约定见 model/README.md
+      stores/*.svelte.ts     session、data、entries、shell（对话框与阅读器动作）；entries 是 model 的 $state 包装
+      task.svelte.ts         Task：一次只运行一个的操作及其 busy 状态
       ui.svelte.ts           原地确认（arm）、就地结果（flash）、toast、读屏播报
       validate.svelte.ts     表单校验（原生约束 + 自定义错误文案）
       theme.svelte.ts  keyboard.ts  format.ts  options.ts  errors.ts
@@ -631,6 +636,8 @@ web/
 - 确认：所有需要再确认的操作都在原地确认（触发控件原位出现“取消 / 确认”，焦点在取消，出现后 400 ms 内的点击不生效），没有确认浮层；唯一的对话框是批量退订，列出名单，10 个及以上需输入数量。
 - 反馈：结果就在眼前的不再提示；需要说一句的写在操作发生的位置（行内状态、标题下、设置项说明），数秒后恢复；toast 只用于结果不在当前画面里的情况（添加订阅成功）和没有落点的失败。
 - 打开文章即标记已读（可在设置关闭）；乐观更新 + 失败回滚。
+- 状态：加载 / 失败 / 就绪等状态用判别联合表示（`{ is: 'failed', error }`），不用多个布尔值拼凑；异步响应只有在请求仍是“最新一次”时才写回，
+  所以切换范围、切换文章、关闭对话框之后到达的旧响应一律丢弃。忙碌状态只用 `aria-busy` 表达，样式由该属性驱动。
 - 快捷键：`j/k` 下/上一篇，`n/p` 同 j/k 但不打开，`o`/`Enter` 打开，`v` 打开原文，`d` 抓取全文 / 切回 Feed 原文，`m` 切换已读，`s` 切换星标，`Shift+A` 当前范围全部已读（原地确认，再按一次执行），`r` 刷新，`g u`/`g a`/`g s` 跳转未读/全部/星标，`?` 帮助，`Esc` 关闭。输入框聚焦时禁用；设置可整体关闭（WCAG 2.1.4）。
 - 主题：跟随系统 + 手动切换（`localStorage`）。
 - 语言：简体中文 / English，默认跟随浏览器，可在“通用”中切换（只存本机）。

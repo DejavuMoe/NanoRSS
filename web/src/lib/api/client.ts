@@ -68,8 +68,3 @@ export function api<T>(method: Method, path: string, body?: unknown): Promise<T>
 export function apiText<T>(path: string, text: string, contentType: string): Promise<T> {
   return request<T>('POST', path, text, contentType);
 }
-
-export function errorMessage(e: unknown): string {
-  if (e instanceof ApiError) return e.message;
-  return e instanceof Error ? e.message : String(e);
-}
