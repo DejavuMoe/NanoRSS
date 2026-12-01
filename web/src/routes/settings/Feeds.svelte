@@ -92,8 +92,13 @@
       };
   }
   /** Fetch once with the address, network and User-Agent as the form has them now; nothing is saved. */
+  // A result describes what was tried: once the address, network or User-Agent changes it is no longer about the form.
+  function untested(): void {
+    if (tested !== 'running') tested = null;
+  }
   async function testFetch(f: Feed): Promise<void> {
-    if (tested === 'running' || !v.check(form)) return;
+    if (tested === 'running') return;
+    if (!v.check(form)) return untested();
     tested = 'running';
     try {
       const body = { ...(f.github ? {} : { url: ed.url.trim() }), ...network(ed.net), user_agent: ed.ua.trim() || null };
@@ -478,6 +483,7 @@
                         autocapitalize="none"
                         spellcheck="false"
                         bind:value={ed.url}
+                        oninput={untested}
                       />
                     </Field>
                   </div>
@@ -485,7 +491,7 @@
                     <input class="input" id="ef-title" name="title" maxlength="300" placeholder={f.source_title} bind:value={ed.title} />
                   </Field>
                   <Field id="ef-folder" label={trc('field', '文件夹')}><Dropdown id="ef-folder" options={folderOptions()} bind:value={ed.folder} /></Field>
-                  <Field id="ef-net" label={tr('网络')}><Dropdown id="ef-net" options={networkOptions()} bind:value={ed.net} /></Field>
+                  <Field id="ef-net" label={tr('网络')}><Dropdown id="ef-net" options={networkOptions()} bind:value={ed.net} onchange={untested} /></Field>
                   <Field id="ef-interval" label={tr('抓取间隔')} hint={tr('0 表示按更新频率自适应')} error={v.errors['ef-interval']}>
                     <NumInput id="ef-interval" unit={tr('分钟')} min="0" max="1440" bind:value={ed.interval} />
                   </Field>
@@ -503,6 +509,7 @@
                         autocapitalize="none"
                         spellcheck="false"
                         bind:value={ed.ua}
+                        oninput={untested}
                       />
                     </Field>
                   </div>

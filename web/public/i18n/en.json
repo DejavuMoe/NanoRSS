@@ -528,5 +528,6 @@
  "代理没能解析这个域名：域名可能已经失效，或代理的 DNS 暂时不可用。": "The proxy could not resolve this host name: the domain may be gone, or the proxy’s DNS is down.",
  "留空则跟随全局设置": "Leave empty to follow the global setting",
  "抓取时向站点表明身份。留空使用默认值，订阅可以单独设置": "How NanoRSS names itself to sites. Empty uses the default; a subscription can set its own",
- "只能使用英文字母、数字和常见符号": "Letters, digits and common symbols only"
+ "只能使用英文字母、数字和常见符号": "Letters, digits and common symbols only",
+ "User-Agent 只能使用英文字母、数字和常见符号，最长 512 个字符": "A User-Agent takes letters, digits and common symbols only, 512 characters at most"
 }
