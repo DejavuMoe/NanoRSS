@@ -5,6 +5,8 @@
   import { errorText } from '../../lib/errors';
   import { bytes, dateTime } from '../../lib/format';
   import { i18n, tr, type LangPref } from '../../lib/i18n.svelte';
+  import { createLoad } from '../../lib/model/load.ts';
+  import { settingsForm, settingsPatch } from '../../lib/model/settings.ts';
   import type { Opt } from '../../lib/options';
   import { data } from '../../lib/stores/data.svelte';
   import { Task } from '../../lib/task.svelte';
@@ -12,6 +14,7 @@
   import { announce, toast } from '../../lib/ui.svelte';
   import { Validator } from '../../lib/validate.svelte';
   import Dropdown from '../../ui/Dropdown.svelte';
+  import Failure from '../../ui/Failure.svelte';
   import Group from '../../ui/Group.svelte';
   import Icon from '../../ui/Icon.svelte';
   import Notice from '../../ui/Notice.svelte';
@@ -25,18 +28,14 @@
   import ValueRow from '../../ui/ValueRow.svelte';
 
   // the form keeps the interval in minutes and the proxy as a dropdown value
-  const pick = (s: Settings) => ({
-    ...s,
-    default_interval: s.default_interval / 60,
-    proxy: s.default_proxy_id ? String(s.default_proxy_id) : '',
-    user_agent: s.user_agent ?? '',
-  });
   const v = new Validator();
   let root = $state<HTMLElement>();
   let saveText = $state<HTMLElement>();
-  let base = $state(pick(data.settings!));
-  let s = $state(pick(data.settings!));
-  let status = $state<SystemStatus | null>(null);
+  // what the server has, as a form; `s` is the form on screen
+  const base = $derived(settingsForm(data.settings!));
+  let s = $state(settingsForm(data.settings!));
+  const sys = $state(createLoad(() => api<SystemStatus>('GET', '/system/status')));
+  const status = $derived(sys.state.is === 'ready' ? sys.state.value : null);
   const saving = new Task();
   const backingUp = new Task();
   let backedUp = $state<Backup | null>(null);
@@ -48,30 +47,17 @@
     no_https: '未检测到 HTTPS，登录 Cookie 无法使用 Secure 标志。',
   };
 
-  onMount(() => {
-    api<SystemStatus>('GET', '/system/status').then(
-      (x) => (status = x),
-      (e: unknown) => toast(errorText(e)),
-    );
-  });
+  onMount(() => sys.load());
 
   function save(): void {
     if (!v.check(root)) return;
-    // `default_user_agent` is the server's to say
-    const { proxy, user_agent, default_user_agent: _, ...rest } = s;
     void saving.run(async () => {
       try {
-        const rerouted = proxy !== base.proxy || user_agent.trim() !== base.user_agent;
-        data.settings = await api<Settings>('PATCH', '/settings', {
-          ...rest,
-          default_interval: Number(s.default_interval) * 60,
-          default_proxy_id: proxy ? Number(proxy) : null,
-          user_agent: user_agent.trim() || null,
-        });
+        const rerouted = s.proxy !== base.proxy || s.user_agent.trim() !== base.user_agent;
+        data.settings = await api<Settings>('PATCH', '/settings', settingsPatch(s));
         // a new default network or User-Agent makes the server retry the feeds that were failing
         if (rerouted) data.watchFetches();
-        base = pick(data.settings);
-        s = pick(data.settings);
+        s = settingsForm(data.settings);
         saveText?.focus();
       } catch (e) {
         toast(errorText(e));
@@ -143,7 +129,7 @@
         maxlength="512"
         pattern="[ -~]*"
         data-pattern-msg={tr('只能使用英文字母、数字和常见符号')}
-        placeholder={s.default_user_agent}
+        placeholder={data.settings!.default_user_agent}
         autocorrect="off"
         autocapitalize="none"
         spellcheck="false"
@@ -169,7 +155,7 @@
   {dirty}
   busy={saving.busy}
   ondiscard={() => {
-    s = pick(base);
+    s = settingsForm(data.settings!);
     v.reset();
     saveText?.focus();
   }}
@@ -177,14 +163,19 @@
   bind:text={saveText}
 />
 {#each status?.warnings ?? [] as w (w)}<Notice kind="warn" body={tr(WARN[w])} />{/each}
-{#if status}
+{#if sys.state.is !== 'loading'}
   <Group title={tr('系统')}>
-    <ValueRow label={tr('版本')}>
-      <a class="link" href="{REPO}/releases/tag/v{status.version}" target="_blank" rel="noopener noreferrer">{status.version}<Icon id="external" /></a>
-    </ValueRow>
-    <ValueRow label={tr('启动于')} value={dateTime(status.started_at)} />
-    <ValueRow label={tr('数据库')} value={bytes(status.db_size_bytes)} />
-    <ValueRow label={tr('正在抓取')} value={tr('{n} 个订阅', { n: status.fetching })} />
+    {#if status}
+      <ValueRow label={tr('版本')}>
+        <a class="link" href="{REPO}/releases/tag/v{status.version}" target="_blank" rel="noopener noreferrer">{status.version}<Icon id="external" /></a>
+      </ValueRow>
+      <ValueRow label={tr('启动于')} value={dateTime(status.started_at)} />
+      <ValueRow label={tr('数据库')} value={bytes(status.db_size_bytes)} />
+      <ValueRow label={tr('正在抓取')} value={tr('{n} 个订阅', { n: status.fetching })} />
+    {:else if sys.state.is === 'failed'}
+      <!-- the status could not be read: say so in its place. Backing up does not depend on it and stays. -->
+      <div class="srow"><Failure title={tr('无法读取系统状态')} body={errorText(sys.state.error)} retry={() => sys.load()} /></div>
+    {/if}
     <Srow label={tr('备份数据库')}>
       {#snippet hint()}
         {#if backedUp}

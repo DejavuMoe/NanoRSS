@@ -1,0 +1,27 @@
+// The General page's form, and its way to and from what the server stores.
+
+import type { Settings } from '../api/types';
+
+/**
+ * Minutes instead of seconds, the default proxy as the dropdown's value ('' is a direct connection), '' for a
+ * User-Agent that is not set. It has no `default_proxy_id` on purpose: a form is not `Settings`, so it cannot be
+ * turned into a form a second time (that divided the interval by 60 again when a change was discarded).
+ */
+export type SettingsForm = Omit<Settings, 'default_proxy_id' | 'default_user_agent' | 'user_agent'> & { proxy: string; user_agent: string };
+
+export function settingsForm(s: Settings): SettingsForm {
+  // `default_user_agent` is the server's to say: it is shown, never sent
+  const { default_proxy_id, default_user_agent: _, ...rest } = s;
+  return { ...rest, default_interval: s.default_interval / 60, proxy: default_proxy_id ? String(default_proxy_id) : '', user_agent: s.user_agent ?? '' };
+}
+
+/** The body of `PATCH /settings`. */
+export function settingsPatch(f: SettingsForm): Omit<Settings, 'default_user_agent'> {
+  const { proxy, ...rest } = f;
+  return {
+    ...rest,
+    default_interval: Number(f.default_interval) * 60,
+    default_proxy_id: proxy ? Number(proxy) : null,
+    user_agent: f.user_agent.trim() || null,
+  };
+}

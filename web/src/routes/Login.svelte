@@ -10,7 +10,6 @@
   import Icon from '../ui/Icon.svelte';
   import PassInput from '../ui/PassInput.svelte';
 
-  const IDENT = { autocorrect: 'off', autocapitalize: 'none', spellcheck: false } as const;
   const v = new Validator();
   let form: HTMLFormElement;
   let username = $state('');
@@ -45,7 +44,7 @@
       <h1>{tr('登录 NanoRSS')}</h1>
     </div>
     <Field id="l-user" label={tr('用户名')} error={v.errors['l-user']}>
-      <input class="input" id="l-user" name="username" autocomplete="username" required bind:value={username} {...IDENT} />
+      <input class="input" id="l-user" name="username" autocomplete="username" required bind:value={username} autocorrect="off" autocapitalize="none" spellcheck="false" />
     </Field>
     <Field id="l-pass" label={tr('密码')} error={v.errors['l-pass']}>
       <PassInput

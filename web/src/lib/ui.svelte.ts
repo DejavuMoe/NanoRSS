@@ -29,6 +29,21 @@ export function announce(text: string, delay = 30): void {
   }, delay);
 }
 
+/* ---------- media queries ---------- */
+
+// One listener per query, for as long as the page lives. Reading `.current` follows the query.
+const queries = new Map<string, { current: boolean }>();
+export function media(query: string): { readonly current: boolean } {
+  let q = queries.get(query);
+  if (!q) {
+    const m = matchMedia(query);
+    const now = $state({ current: m.matches });
+    m.addEventListener('change', () => (now.current = m.matches));
+    queries.set(query, (q = now));
+  }
+  return q;
+}
+
 /* ---------- toasts ---------- */
 
 export interface Toast {

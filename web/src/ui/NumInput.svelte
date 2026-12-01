@@ -1,9 +1,13 @@
 <script lang="ts">
   // Number with its unit drawn inside the same box (native spin buttons hidden in CSS).
-  import type { HTMLInputAttributes } from 'svelte/elements';
-
-  let { id, value = $bindable(), unit, ...rest }: { id: string; value?: number | null; unit?: string } & HTMLInputAttributes =
-    $props();
+  let {
+    id,
+    value = $bindable(),
+    unit,
+    min,
+    max,
+    required = false,
+  }: { id: string; value?: number | null; unit?: string; min: number | string; max: number | string; required?: boolean } = $props();
 </script>
 
 <span class="num"
@@ -15,6 +19,8 @@
     inputmode="numeric"
     bind:value
     aria-describedby={unit ? `${id}-unit` : undefined}
-    {...rest}
+    {min}
+    {max}
+    {required}
   />{#if unit}<span class="num__unit" id="{id}-unit">{unit}</span>{/if}</span
 >
