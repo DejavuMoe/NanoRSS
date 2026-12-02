@@ -114,6 +114,9 @@
   /* ---- elevation: only what floats casts a shadow; groups and cards use a 1px line ---- */
   --shadow-pop: 0 0 0 1px rgb(20 22 26 / 0.06), 0 12px 32px -8px rgb(20 22 26 / 0.18), 0 2px 6px rgb(20 22 26 / 0.06);
   --shadow-drawer: 0 0 0 1px rgb(20 22 26 / 0.06), 0 16px 48px rgb(20 22 26 / 0.2);
+  /* a segmented control's selected pill: a raised surface, a hairline and a soft shadow, no outline */
+  --pill: var(--surface);
+  --shadow-pill: 0 0 0 1px rgb(31 35 40 / 0.06), 0 1px 3px rgb(31 35 40 / 0.09);
 
   /* ---- motion: state colours switch at once; only what moves or appears takes time ---- */
   --ease: cubic-bezier(0.2, 0, 0, 1);
@@ -151,6 +154,7 @@
     --read-ink: #cfd1d7;
     --shadow-pop: 0 0 0 1px rgb(255 255 255 / 0.08), 0 12px 32px -8px rgb(0 0 0 / 0.5);
     --shadow-drawer: 0 0 0 1px rgb(255 255 255 / 0.08), 0 16px 48px rgb(0 0 0 / 0.5);
+    --pill: var(--raised); --shadow-pill: 0 0 0 1px rgb(255 255 255 / 0.07), 0 1px 2px rgb(0 0 0 / 0.3);
   }
 }
 :root[data-theme='dark'] {
@@ -163,6 +167,7 @@
   --read-ink: #cfd1d7;
   --shadow-pop: 0 0 0 1px rgb(255 255 255 / 0.08), 0 12px 32px -8px rgb(0 0 0 / 0.5);
   --shadow-drawer: 0 0 0 1px rgb(255 255 255 / 0.08), 0 16px 48px rgb(0 0 0 / 0.5);
+  --pill: var(--raised); --shadow-pill: 0 0 0 1px rgb(255 255 255 / 0.07), 0 1px 2px rgb(0 0 0 / 0.3);
 }
 
 /* Touch: one 44px target for every control, whatever size it has with a pointer. */

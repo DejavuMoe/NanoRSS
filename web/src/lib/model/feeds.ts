@@ -7,6 +7,28 @@ type Row = Pick<Feed, 'id' | 'title' | 'url' | 'folder_id' | 'enabled' | 'error_
 /** Paused, or its last fetch failed. */
 export const hasProblem = (f: Pick<Feed, 'enabled' | 'error_count'>): boolean => !f.enabled || f.error_count > 0;
 
+/**
+ * A feed's health in one word, for the feeds table's state column; `reason` is what the line under the name adds
+ * (the server's error in its own words, or why fetching stopped). The server's pause reason is a fixed English
+ * string: the known form becomes a count, anything else is kept verbatim.
+ */
+export type Health =
+  | { is: 'ok' }
+  | { is: 'pending' }
+  | { is: 'failed'; times: number; reason: string }
+  | { is: 'paused'; after: number | null; reason: string }
+  | { is: 'disabled' };
+
+export function health(f: Pick<Feed, 'enabled' | 'paused_reason' | 'error_count' | 'last_error' | 'last_success_at'>): Health {
+  if (!f.enabled) {
+    if (!f.paused_reason) return { is: 'disabled' };
+    const m = /^paused after (\d+) consecutive failures$/.exec(f.paused_reason);
+    return m ? { is: 'paused', after: Number(m[1]), reason: '' } : { is: 'paused', after: null, reason: f.paused_reason };
+  }
+  if (f.error_count > 0) return { is: 'failed', times: f.error_count, reason: f.last_error ?? '' };
+  return f.last_success_at == null ? { is: 'pending' } : { is: 'ok' };
+}
+
 /** The group a feed is listed under: its folder's id, or 'none'. */
 export const groupKey = (f: Pick<Feed, 'folder_id'>): string => (f.folder_id == null ? 'none' : String(f.folder_id));
 

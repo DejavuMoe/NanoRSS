@@ -172,9 +172,9 @@ kbd + kbd { margin-left: var(--s1); }
 .seg, .tabs {
   display: inline-flex; padding: var(--s05); gap: var(--s05); flex: none;
   border-radius: var(--r); background: var(--sunken);
-  /* the pill is a raised surface: lit from above, one hairline, no outline (prefers-contrast: more adds one) */
-  --pill-bg: var(--surface);
-  --pill-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 6%, transparent), 0 1px 3px color-mix(in srgb, var(--ink) 9%, transparent);
+  /* the pill is a raised surface (--pill, --shadow-pill): no outline; prefers-contrast: more adds one */
+  --pill-bg: var(--pill);
+  --pill-shadow: var(--shadow-pill);
 }
 .seg__item, .tabs__item {
   /* a control like any other: the track is --control-h tall, an item fills it inside the track's padding */
@@ -205,11 +205,6 @@ kbd + kbd { margin-left: var(--s1); }
   @media (prefers-reduced-motion: no-preference) {
     .seg::before, .tabs::before { transition: inset var(--t-med) var(--ease); }
   }
-}
-/* the dark pill is lighter than the track, as a raised surface is there */
-:root[data-theme="dark"] :is(.seg, .tabs) { --pill-bg: var(--raised); --pill-shadow: 0 0 0 1px color-mix(in srgb, #fff 7%, transparent), 0 1px 2px rgb(0 0 0 / 0.3); }
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) :is(.seg, .tabs) { --pill-bg: var(--raised); --pill-shadow: 0 0 0 1px color-mix(in srgb, #fff 7%, transparent), 0 1px 2px rgb(0 0 0 / 0.3); }
 }
 @media (prefers-contrast: more) {
   :is(.seg, .tabs) { --pill-shadow: 0 0 0 1px var(--line-strong); }
