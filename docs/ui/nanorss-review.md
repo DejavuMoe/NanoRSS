@@ -915,6 +915,28 @@ python .agents/skills/prototype-first-ui/scripts/pfui.py serve designs/nanorss -
 - 前端体积：全部 JS+CSS 实测 80,977 B gzip，超出原 60 KiB 预算。懒加载设置页后首屏仍约 66 KB，删功能才能压回，因此预算改为 85 KiB（理由见 `docs/design.md` §1.3）。
 - 已运行的检查：`pnpm check`（0 错误 0 警告）、`pnpm build`、公开页 Rust 测试（`cargo fmt`、`clippy -D warnings`、`cargo test`）。生产界面的浏览器核对结果见下文“生产核对”。
 
+## 第十四版实施记录
+
+用户于 2026-12-02 批准第十四版后实施（设计提交 #56，实施门禁通过；实施 #57），随后发布 v0.2.0。`ui-contract.json` 的应用界面标为 `implemented`。
+
+| 原型 | 生产 |
+|---|---|
+| `app.css` 的分段控件、点按高亮、`.is-folding`、订阅行网格 | `web/src/styles/app.css`，按原型的改动逐段移植 |
+| 暗色胶囊 | 原型里是 `app.css` 中的一条暗色规则；`tokens.test.ts` 要求原始颜色只写在 `tokens.css`，所以改成两个令牌 `--pill`、`--shadow-pill`（浅色与两份暗色调色板），原型和生产共用，取值不变 |
+| 滑块等待 | `lib/ui.svelte.ts`：与 `is-scrolling` 并列，监听子列表高度过渡的开始与结束（浏览器报告的属性名是 `height`，不是 `block-size`） |
+| 状态词 | `lib/model/feeds.ts` 的 `health()`（带测试），`reader/status.ts` 的 `feedState()` 把它变成文字 |
+| 订阅行 | `routes/settings/Feeds.svelte` |
+
+包体：87,687 B → 89,581 B（预算 90,112 B，余量 531 B），主要是样式表。
+
+在真实构建上核对过的内容（WSL 调试版 + 本地 17 个合成订阅，ego-browser 真实指针，1360×560 与 390×844 触屏模拟）：
+
+- 侧栏：文件夹全部折叠后，指针停在箭头上点击展开，可滚动高度从 560 涨到 597 px 的这段时间里每一帧滑块都是透明，过渡结束那一帧恢复。
+- 列表栏分段控件：桌面 32px，胶囊是白底加两层淡投影；触屏下仍是 32px，每项 28px，可点区域上下各外延 8px；点按高亮透明。
+- 订阅页：17 行的状态列都从 831px 开始，时间列右端都在 1051px；手机宽度下状态从 89px 开始，第二行不显示主机名，行高 64–65px，无横向溢出。
+
+未验证：出错和暂停两种状态没有在真实构建上造出来（本地合成订阅的出错需要等过抓取间隔），只在原型和单元测试里核对；Firefox、Safari；真机触屏；读屏软件。
+
 ## 第十三版实施记录
 
 用户于 2026-12-02 批准第十三版后实施（设计提交 `93cee42`，实施门禁通过），`ui-contract.json` 的应用界面标为 `implemented`。
