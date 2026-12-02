@@ -153,7 +153,7 @@
           "e2e/tests/app.spec.ts (Playwright in Chromium, Firefox and WebKit, on demand)"
         ]
       },
-      "status": "implemented"
+      "status": "approved"
     },
     {
       "id": "public-page",
