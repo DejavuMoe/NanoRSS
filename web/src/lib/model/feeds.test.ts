@@ -8,6 +8,7 @@ import {
   groupKey,
   grouped,
   hasProblem,
+  health,
   hidden,
   moved,
   network,
@@ -204,4 +205,17 @@ test('subscribe again: the same address, folder, route and title, then full text
   assert.equal(resubscription(stored(), true).then, null);
   // each of the four settings alone is enough to need it
   for (const over of [{ interval_override: 600 }, { fulltext: true }, { user_agent: 'x' }, { enabled: false }]) assert.notEqual(resubscription(stored(over), true).then, null);
+});
+
+test('health: one word for the state column, the reason for the line under the name', () => {
+  assert.deepEqual(health(stored({ last_success_at: 100 })), { is: 'ok' });
+  assert.deepEqual(health(stored({ last_success_at: null })), { is: 'pending' });
+  assert.deepEqual(health(stored({ error_count: 3, last_error: 'HTTP 503' })), { is: 'failed', times: 3, reason: 'HTTP 503' });
+  // stopped by hand: no reason to give
+  assert.deepEqual(health(stored({ enabled: false, paused_reason: null })), { is: 'disabled' });
+  // the server's fixed sentence becomes a count; anything else is kept as it is
+  assert.deepEqual(health(stored({ enabled: false, paused_reason: 'paused after 10 consecutive failures' })), { is: 'paused', after: 10, reason: '' });
+  assert.deepEqual(health(stored({ enabled: false, paused_reason: 'gone' })), { is: 'paused', after: null, reason: 'gone' });
+  // a paused feed says paused, whatever its last fetch did
+  assert.equal(health(stored({ enabled: false, paused_reason: 'gone', error_count: 4 })).is, 'paused');
 });

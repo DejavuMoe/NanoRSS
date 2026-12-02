@@ -301,6 +301,19 @@ export function installUi(): void {
     },
     true,
   );
+  // A folder opening or closing changes the sidebar's height on every frame: while it moves the sidebar keeps its
+  // thumb hidden (.is-folding), so the thumb shows once at its final size instead of shrinking under the pointer.
+  const folding = (ev: TransitionEvent, by: number): void => {
+    const el = ev.target as Element;
+    if (!/^(block-size|height)$/.test(ev.propertyName) || !el.matches?.('.navlist--children')) return;
+    const sc = el.closest('.pane--nav') as (HTMLElement & { foldRuns?: number }) | null;
+    if (!sc) return;
+    sc.foldRuns = Math.max(0, (sc.foldRuns ?? 0) + by);
+    sc.classList.toggle('is-folding', sc.foldRuns > 0);
+  };
+  document.addEventListener('transitionrun', (ev) => folding(ev, 1));
+  document.addEventListener('transitionend', (ev) => folding(ev, -1));
+  document.addEventListener('transitioncancel', (ev) => folding(ev, -1));
   window.addEventListener('resize', tipHide);
   const box = document.getElementById('announcer');
   box?.setAttribute('aria-label', tr('通知'));

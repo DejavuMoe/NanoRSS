@@ -1,5 +1,5 @@
 /*
- * NanoRSS application styles, from the approved prototype (designs/nanorss/app.css, round 12): "quiet tool",
+ * NanoRSS application styles, from the approved prototype (designs/nanorss/app.css, round 14): "quiet tool",
  * graphite monochrome.
  * Three panes on neutral surfaces. Ink is the only emphasis: the primary
  * button, the unread dot, the current row's bar. Colour is reserved for
@@ -32,6 +32,8 @@ table { border-collapse: collapse; }
 ::selection { background: color-mix(in srgb, var(--ink) 16%, transparent); }
 
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scrollbar-color: var(--sb-thumb) var(--sb-track); }
+/* a tap answers with the control's own pressed state, not the browser's translucent box laid over it */
+html { -webkit-tap-highlight-color: transparent; }
 /* lets block-size transition to and from auto (folder children) */
 :root { interpolate-size: allow-keywords; }
 html:has(.settings) { scrollbar-gutter: stable; }
@@ -77,6 +79,9 @@ kbd + kbd { margin-left: var(--s1); }
 @media (prefers-contrast: more) {
   :is(.pane--nav, .pane__scroll, .settings__nav, .dialog__body, .palette__list, .dd-menu) { --sb-thumb: var(--ink-2); }
 }
+/* while a folder opens or closes the sidebar's height changes on every frame: the thumb waits for the final size
+   (.is-folding, set by ui.svelte.ts for the length of the transition) instead of appearing and shrinking under the pointer */
+.pane--nav.is-folding { --sb-thumb: transparent; }
 @supports not (scrollbar-color: auto) {
   /* thin would switch the legacy pseudo-elements off where scrollbar-width exists without scrollbar-color */
   * { scrollbar-width: auto; }
@@ -168,16 +173,19 @@ kbd + kbd { margin-left: var(--s1); }
 /* segmented control (.tabs in settings) */
 .seg, .tabs {
   display: inline-flex; padding: var(--s05); gap: var(--s05); flex: none;
-  border-radius: var(--r); background: var(--sunken); box-shadow: inset 0 0 0 1px var(--line);
+  border-radius: var(--r); background: var(--sunken);
+  /* the pill is a raised surface (--pill, --shadow-pill): no outline; prefers-contrast: more adds one */
+  --pill-bg: var(--pill);
+  --pill-shadow: var(--shadow-pill);
 }
 .seg__item, .tabs__item {
   /* a control like any other: the track is --control-h tall, an item fills it inside the track's padding */
-  position: relative; display: inline-flex; align-items: center; gap: var(--s1); min-height: calc(var(--control-h) - 2 * var(--s05)); padding: 0 var(--s3);
-  border-radius: var(--r-sm); color: var(--ink-2); font-size: var(--fs-sm); font-weight: var(--fw-medium); white-space: nowrap;
+  position: relative; display: inline-flex; align-items: center; justify-content: center; gap: var(--s1); min-height: calc(var(--control-h) - 2 * var(--s05)); padding: 0 var(--s3);
+  border-radius: var(--r-sm); color: var(--ink-3); font-size: var(--fs-sm); font-weight: var(--fw-medium); white-space: nowrap;
 }
 .seg__item:hover, .tabs__item:hover { color: var(--ink); }
 .seg__item[aria-pressed="true"], .tabs__item[aria-pressed="true"], .tabs__item:has(.tabs__radio:checked) {
-  background: var(--surface); color: var(--ink); box-shadow: 0 0 0 1px var(--line-strong), 0 1px 2px color-mix(in srgb, var(--ink) 8%, transparent);
+  background: var(--pill-bg); color: var(--ink); box-shadow: var(--pill-shadow);
 }
 /*
  * With anchor positioning the selected "pill" is one indicator owned by the control, tethered to the selected
@@ -190,8 +198,7 @@ kbd + kbd { margin-left: var(--s1); }
   .seg::before, .tabs::before {
     content: ""; position: absolute; position-anchor: --seg-on; pointer-events: none;
     top: anchor(top); bottom: anchor(bottom); inset-inline-start: anchor(self-start); inset-inline-end: anchor(self-end);
-    border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--surface);
-    box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 8%, transparent);
+    border: 1px solid transparent; border-radius: var(--r-sm); background: var(--pill-bg); box-shadow: var(--pill-shadow);
   }
   :is(.seg, .tabs):not(:has([aria-pressed="true"], .tabs__radio:checked))::before { content: none; }
   .seg__item[aria-pressed="true"], .tabs__item[aria-pressed="true"], .tabs__item:has(.tabs__radio:checked) {
@@ -200,6 +207,21 @@ kbd + kbd { margin-left: var(--s1); }
   @media (prefers-reduced-motion: no-preference) {
     .seg::before, .tabs::before { transition: inset var(--t-med) var(--ease); }
   }
+}
+@media (prefers-contrast: more) {
+  :is(.seg, .tabs) { --pill-shadow: 0 0 0 1px var(--line-strong); }
+}
+/*
+ * In a bar the switch keeps its pointer size on touch too: a 44px track next to borderless icon buttons reads as
+ * the heaviest thing on the screen. Each item still takes a 44px target, reaching past the track above and below.
+ */
+@media (pointer: coarse) {
+  .listbar .seg { --control-h: 2rem; }
+  .listbar .seg__item::after, .filterbar .seg__item::after { content: ""; position: absolute; inset: calc((var(--control-h) - 2 * var(--s05) - var(--target-min)) / 2) 0; }
+}
+/* on the phone the filter switch has a line of its own, under the 44px fields: the same bar size, the same targets */
+@media (pointer: coarse) and (width < 48em) {
+  .filterbar .seg { --control-h: 2rem; margin-block: var(--s15); }
 }
 .tabs__item { cursor: pointer; user-select: none; }
 .tabs__radio { position: absolute; inset: 0; margin: 0; opacity: 0; appearance: none; cursor: pointer; }
@@ -1230,23 +1252,49 @@ dialog[open]:where(:not([data-closing]))::backdrop { background-color: var(--scr
 .table__fold .icon { width: var(--icon-sm); height: var(--icon-sm); transition: transform var(--t-fast) var(--ease); }
 .table__fold[aria-expanded="true"] .icon { transform: rotate(90deg); }
 .table__picked { margin-inline-start: auto; color: var(--ink-3); font-weight: var(--fw-medium); }
-.table__row--feed { align-items: center; gap: var(--s3); padding-block: var(--s25); }
-.table__row--feed .table__main { gap: 0; min-width: 0; flex: 1 1 12rem; }
-.table__row--feed .table__title { flex-wrap: nowrap; min-height: 0; }
+/*
+ * A feed row is a grid, so health reads down the list as two columns: the state in a word (dot, word) and when the
+ * feed last fetched without error. The name and the line under it take what is left; nothing in the row moves when
+ * a state or a time changes length. The phone has no room for columns: the second line becomes state and time.
+ */
+.table__row--feed {
+  display: grid; align-items: center; column-gap: var(--s3); row-gap: 0; padding-block: var(--s25);
+  grid-template-columns: auto auto minmax(0, 1fr) 7rem 6rem auto;
+  grid-template-areas: "box icon title state when acts" "box icon sub state when acts";
+}
+.table__row--feed > .table__main { display: contents; }
+.table__row--feed > .box { grid-area: box; }
+.table__row--feed > :is(.favicon, .mono-mark) { grid-area: icon; }
+/* each line is exactly one line tall: a fallback font (CJK beside Latin) must not make one row half a pixel taller */
+.table__row--feed .table__title { grid-area: title; flex-wrap: nowrap; min-height: 0; height: 1lh; }
+.table__row--feed .table__sub { grid-area: sub; flex-wrap: nowrap; margin-top: 0; gap: 0 var(--s3); min-width: 0; height: 1lh; }
+.table__row--feed .table__sub > * { flex: none; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* short of room the reason gives way first, then the host; the notes after them stay whole */
+.table__row--feed .table__sub > :is(.table__host, .status) { flex: 0 1 auto; }
+.table__row--feed .table__sub > .table__why { flex: 0 4 auto; }
+.table__row--feed .table__state { grid-area: state; font-size: var(--fs-sm); }
+.table__row--feed .table__state .status__text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.table__row--feed .table__when { grid-area: when; justify-self: end; color: var(--ink-3); font-size: var(--fs-sm); white-space: nowrap; }
+.table__row--feed > .table__actions { grid-area: acts; }
+.table__row--feed > .table__edit { grid-column: 1 / -1; margin-top: var(--s3); }
 .table__row--feed .table__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
 .table__row--feed .tag { flex: none; }
-.table__row--feed .table__sub { margin-top: 0; gap: 0 var(--s3); min-width: 0; }
-.table__row--feed .table__sub > * { min-width: 0; }
+.table__why--error { color: var(--danger); }
+.table__why--paused { color: var(--warn); }
 .table__host { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* a long error keeps the row at one line: the status gives way with an ellipsis, the notes after it stay whole.
-   The editor shows the error in full, with what to try */
-.table__row--feed .table__sub .status { max-width: 100%; }
-.table__row--feed .table__sub .status__text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@media (width >= 48em) {
-  .table__row--feed .table__sub { flex-wrap: nowrap; }
-  .table__row--feed .table__sub > * { flex: none; white-space: nowrap; }
-  .table__row--feed .table__sub > .table__host { max-width: 40%; }
-  .table__row--feed .table__sub > .status { flex: 0 1 auto; }
+@media (width < 48em) {
+  .table__row--feed {
+    grid-template-columns: auto auto auto minmax(0, 1fr) auto;
+    grid-template-areas: "box icon title title acts" "box icon state when acts";
+    column-gap: var(--s2);
+  }
+  .table__row--feed > :is(.favicon, .mono-mark) { margin-inline-end: var(--s1); }
+  .table__row--feed .table__sub { display: none; }
+  .table__row--feed .table__when { justify-self: start; }
+  .table__row--feed .table__when:not(:empty)::before { content: "·"; margin-inline-end: var(--s2); color: var(--ink-3); }
+  /* a result just shown takes the state line, so the row stays two lines */
+  .table__row--feed .table__sub--note { display: flex; grid-area: state / state / when / when; }
+  .table__row--feed:has(.table__sub--note) :is(.table__state, .table__when) { display: none; }
 }
 .table__row.is-picked, .table__row.is-picked:hover { --pick-bg: color-mix(in srgb, var(--selected) 45%, var(--surface)); background: var(--pick-bg); --arm-bg: var(--pick-bg); }
 .table__editmeta { display: flex; flex-wrap: wrap; gap: 0 var(--s2); color: var(--ink-3); font-size: var(--fs-sm); }
@@ -1342,8 +1390,3 @@ html:has(.bulkbar) { scroll-padding-bottom: calc(2 * var(--control-h) + var(--s1
   .listbar__row--tools { padding-left: var(--s4); }
 }
 
-@media (width < 48em) {
-  .table__host { display: none; }
-  /* a feed row keeps its actions at its end, like on a wide screen: the name gives way instead of the row growing a line */
-  .table__row--feed .table__main { flex-basis: 8rem; }
-}
