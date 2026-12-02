@@ -1129,24 +1129,44 @@
     return sheet('bulk-title', tr('退订 {n} 个订阅？', { n: n }), body, foot, null, 'bulk-unsub');
   }
 
-  // One row says what the subscription is and whether it is healthy; settings that differ from the defaults
-  // follow in the same line. Everything else (address, schedule) is in the editor.
-  function feedMeta(f) {
+  // One row says what the subscription is and whether it is healthy. Health has two columns of its own, the state
+  // in a word and the last success, so they line up from row to row; the line under the name holds the host, the
+  // reason when something is wrong, and settings that differ from the defaults. Everything else is in the editor.
+  function feedState(f) {
+    if (!f.enabled) {
+      var m = /^paused after (\d+) consecutive failures$/.exec(f.paused_reason || '');
+      return { kind: 'paused', label: f.paused_reason ? tr('已暂停') : tr('已停用'),
+        detail: !f.paused_reason ? '' : m ? tr('连续失败 {n} 次后自动暂停', { n: +m[1] }) : f.paused_reason };
+    }
+    if (f.error_count > 0) return { kind: 'error', label: tr('出错 {n} 次', { n: f.error_count }), detail: f.last_error || '' };
+    if (f.last_success_at == null) return { kind: 'pending', label: tr('等待抓取'), detail: '' };
+    return { kind: 'ok', label: tr('正常'), detail: '' };
+  }
+  function feedMeta(f, s) {
     var note = ui.flash['f' + f.id];
-    var parts = ['<span class="table__host">' + esc(hostname(f.url)) + '</span>',
-      note ? '<span class="status status--ok"><span class="status__dot" aria-hidden="true"></span>' + esc(note) + '</span>' : statusHtml(f)];
+    // a result just shown here takes the line for a few seconds, in the same place on every width
+    if (note) return '<span class="status status--ok"><span class="status__dot" aria-hidden="true"></span><span class="status__text">' + esc(note) + '</span></span>';
+    var parts = ['<span class="table__host">' + esc(hostname(f.url)) + '</span>'];
+    if (s.detail) parts.push('<span class="table__why table__why--' + s.kind + '">' + esc(s.detail) + '</span>');
     if (f.interval_override) parts.push('<span>' + tr('每 {duration}', { duration: duration(f.interval_override) }) + '</span>');
     if (f.proxy_mode !== 'inherit') parts.push('<span>' + esc(proxyLabel(f)) + '</span>');
     if (f.fulltext) parts.push('<span>' + tr('自动抓取全文') + '</span>');
     return parts.join('');
   }
+  function feedHealth(f, s) {
+    var cls = { paused: ' status--warn', error: ' status--danger', pending: '', ok: ' status--ok' }[s.kind];
+    var when = f.last_success_at == null ? '' : relative(f.last_success_at);
+    return '<span class="table__state status' + cls + '"><span class="status__dot" aria-hidden="true"></span><span class="status__text">' + esc(s.label) + '</span></span>' +
+      '<span class="table__when">' + (when ? '<span class="sr">' + tr('上次成功 {success}', { success: esc(when) }) + '</span><span aria-hidden="true">' + esc(when) + '</span>' : '') + '</span>';
+  }
   function feedRow(f) {
     var open = ui.editing === f.id;
     var tags = (f.github ? tag('GitHub') : '') + (f.github && f.github.private ? tag(tr('非公开'), 'warn') : '');
+    var s = feedState(f), note = ui.flash['f' + f.id];
     var html = '<li class="table__row table__row--feed' + (f.enabled ? '' : ' is-off') + (open ? ' is-open' : '') + (ui.sel[f.id] ? ' is-picked' : '') + '" data-key="f' + f.id + '">' +
       box(ui.sel[f.id], false, ' data-act-change="sel-feed" data-id="' + f.id + '" aria-label="' + tr('选择 {name}', { name: esc(f.title) }) + '"') + feedIcon(f) +
       '<div class="table__main"><div class="table__title"><a class="table__name" href="/feed/' + f.id + '" dir="auto">' + esc(f.title) + '</a>' + tags + '</div>' +
-      '<div class="table__sub">' + feedMeta(f) + '</div></div>' +
+      '<div class="table__sub' + (note ? ' table__sub--note' : '') + '">' + feedMeta(f, s) + '</div>' + feedHealth(f, s) + '</div>' +
       '<div class="table__actions">' + (f.enabled
         ? iconBtn('refresh-row', 'refresh', tr('刷新 {name}', { name: esc(f.title) }), ' data-id="' + f.id + '"', ui.busy['f' + f.id] ? 'is-busy' : '')
         : iconBtn('resume-feed', 'play', tr('恢复抓取 {name}', { name: esc(f.title) }), ' data-id="' + f.id + '"')) +
@@ -1688,6 +1708,20 @@
     if (el && el.matches(':focus-visible')) tipLater(el); else tipHide();
   });
   doc.addEventListener('pointerdown', function () { tipHide(); }, true);
+  // A folder opening or closing changes the height of what scrolls on every frame; while it moves, the scroller keeps
+  // its thumb hidden, so the thumb shows once at its final size instead of appearing and shrinking under the pointer.
+  doc.addEventListener('transitionrun', function (ev) {
+    if (!/^(block-size|height)$/.test(ev.propertyName) || !ev.target.matches('.navlist--children')) return;
+    var sc = ev.target.closest('.pane--nav');
+    if (sc) { sc.foldRuns = (sc.foldRuns || 0) + 1; sc.classList.add('is-folding'); }
+  });
+  ['transitionend', 'transitioncancel'].forEach(function (type) {
+    doc.addEventListener(type, function (ev) {
+      if (!/^(block-size|height)$/.test(ev.propertyName) || !ev.target.matches('.navlist--children')) return;
+      var sc = ev.target.closest('.pane--nav');
+      if (sc && --sc.foldRuns <= 0) { sc.foldRuns = 0; sc.classList.remove('is-folding'); }
+    });
+  });
   var renderedAt = 0;
   win.addEventListener('scroll', function (ev) {
     var sc = ev.target === doc ? doc.documentElement : ev.target;
@@ -1869,7 +1903,7 @@
   }
 
   /* truncated single-line text: the full text is offered as a tooltip on the control that owns it */
-  var TRUNC = '.listbar__status .status, .listbar__title h1, .table__row--feed .table__name, .arm__note, .navitem__name, .entry__feed, .pager__title, .srow__url, .dd__value, .palette__text, .dd-menu__label';
+  var TRUNC = '.listbar__status .status, .listbar__title h1, .table__row--feed .table__name, .table__row--feed .table__sub > *, .arm__note, .navitem__name, .entry__feed, .pager__title, .srow__url, .dd__value, .palette__text, .dd-menu__label';
   function markTruncated(sec) {
     Array.prototype.forEach.call(sec.querySelectorAll('[data-tip-auto]'), function (el) { el.removeAttribute('data-tip'); el.removeAttribute('data-tip-auto'); });
     Array.prototype.forEach.call(sec.querySelectorAll(TRUNC), function (el) {
