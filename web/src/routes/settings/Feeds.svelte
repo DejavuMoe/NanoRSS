@@ -15,13 +15,13 @@
   import { data } from '../../lib/stores/data.svelte';
   import { shell } from '../../lib/stores/shell.svelte';
   import { announce, arm, flash, flashes, toast } from '../../lib/ui.svelte';
-  import { proxyLabel, refreshFeed } from '../../reader/status';
+  import { feedState, proxyLabel, refreshFeed, STATUS_CLASS } from '../../reader/status';
+  import { relative } from '../../lib/format';
   import Dropdown from '../../ui/Dropdown.svelte';
   import Icon from '../../ui/Icon.svelte';
   import IconButton from '../../ui/IconButton.svelte';
   import FeedIcon from '../../ui/FeedIcon.svelte';
   import PageHead from '../../ui/PageHead.svelte';
-  import Status from '../../ui/Status.svelte';
   import BulkBar from './BulkBar.svelte';
   import FeedEditor from './FeedEditor.svelte';
 
@@ -241,6 +241,9 @@
         {#each g.feeds as f (f.id)}
           {@const editingThis = editing === f.id}
           {@const key = `unsub${f.id}`}
+          {@const st = feedState(f)}
+          {@const note = flashes[`f${f.id}`]}
+          {@const when = f.last_success_at == null ? '' : relative(f.last_success_at)}
           <li class="table__row table__row--feed" class:is-off={!f.enabled} class:is-open={editingThis} class:is-picked={sel[f.id]}>
             <input
               type="checkbox"
@@ -256,17 +259,24 @@
                 {#if f.github}<span class="tag">GitHub</span>{/if}
                 {#if f.github?.private}<span class="tag tag--warn">{tr('非公开')}</span>{/if}
               </div>
-              <div class="table__sub">
-                <span class="table__host">{hostname(f.url)}</span>
-                {#if flashes[`f${f.id}`]}
-                  <span class="status status--ok"
-                    ><span class="status__dot" aria-hidden="true"></span><span class="status__text">{flashes[`f${f.id}`]}</span></span
-                  >
-                {:else}<Status feed={f} />{/if}
-                {#if f.interval_override}<span>{tr('每 {duration}', { duration: duration(f.interval_override) })}</span>{/if}
-                {#if f.proxy_mode !== 'inherit'}<span>{proxyLabel(f)}</span>{/if}
-                {#if f.fulltext}<span>{tr('自动抓取全文')}</span>{/if}
+              <!-- a result just shown takes this line for a few seconds, in the same place on every width -->
+              <div class="table__sub" class:table__sub--note={!!note}>
+                {#if note}
+                  <span class="status status--ok"><span class="status__dot" aria-hidden="true"></span><span class="status__text">{note}</span></span>
+                {:else}
+                  <span class="table__host">{hostname(f.url)}</span>
+                  {#if st.reason}<span class="table__why table__why--{st.kind}">{st.reason}</span>{/if}
+                  {#if f.interval_override}<span>{tr('每 {duration}', { duration: duration(f.interval_override) })}</span>{/if}
+                  {#if f.proxy_mode !== 'inherit'}<span>{proxyLabel(f)}</span>{/if}
+                  {#if f.fulltext}<span>{tr('自动抓取全文')}</span>{/if}
+                {/if}
               </div>
+              <span class="table__state {STATUS_CLASS[st.kind]}"
+                ><span class="status__dot" aria-hidden="true"></span><span class="status__text">{st.label}</span></span
+              >
+              <span class="table__when"
+                >{#if when}<span class="sr">{tr('上次成功 {success}', { success: when })}</span><span aria-hidden="true">{when}</span>{/if}</span
+              >
             </div>
             <div class="table__actions">
               {#if f.enabled}

@@ -6,6 +6,24 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 ## [Unreleased]
 
+### English
+
+**Changed**
+- Feeds page: each row's state and the time of its last successful fetch are now two aligned columns ("OK", "Failed 3 times", "Paused"; "12 minutes ago"). The line under the name keeps the host, the reason when something is wrong and settings that differ from the defaults. On a phone the second line is the state and the time.
+- Segmented controls ("Unread / All", the Feeds filter, the theme): the selected item is a lighter raised pill instead of a dark outline. On touch screens the one in the list bar keeps its desktop size (each item still has a 44px target), and the browser's grey tap highlight no longer covers buttons.
+
+**Fixed**
+- Opening or closing a sidebar folder no longer makes the scrollbar flash and shrink frame by frame: it shows once, at its final size, when the folder has opened.
+
+### 中文
+
+**变更**
+- 订阅页：每一行的状态和上次成功抓取的时间改为两列对齐（「正常」「出错 3 次」「已暂停」；「12分钟前」）。名称下面一行保留主机名、出错原因和与默认值不同的设置。手机上第二行是状态和时间。
+- 分段控件（「未读 / 全部」、订阅筛选、主题）：选中项改为更轻的浮起样式，不再用深色描边。触屏上列表栏里的分段控件保持桌面尺寸（每一项仍有 44px 的点按区域），点按按钮时不再盖上浏览器的灰色高亮。
+
+**修复**
+- 展开或折叠侧栏文件夹时，滚动条不再闪现并逐帧缩小：等文件夹展开完成后，以最终大小出现一次。
+
 ## [0.1.9] - 2026-12-02
 
 ### English

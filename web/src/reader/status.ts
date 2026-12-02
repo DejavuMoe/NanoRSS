@@ -4,6 +4,7 @@ import { api, ApiError } from '../lib/api/client';
 import type { Feed, RefreshResult } from '../lib/api/types';
 import { errorText } from '../lib/errors';
 import { relative } from '../lib/format';
+import { health } from '../lib/model/feeds.ts';
 import { tr } from '../lib/i18n.svelte';
 import { data } from '../lib/stores/data.svelte';
 import { flash, toast } from '../lib/ui.svelte';
@@ -22,6 +23,26 @@ export function feedStatus(f: Feed): { kind: StatusKind; text: string } {
   if (f.error_count > 0) return { kind: 'error', text: tr('出错 {n} 次：{error}', { n: f.error_count, error: f.last_error ?? '' }) };
   if (f.last_success_at == null) return { kind: 'pending', text: tr('等待首次抓取') };
   return { kind: 'ok', text: tr('正常，{time}更新', { time: relative(f.last_success_at) }) };
+}
+
+/**
+ * The feeds table says health in two parts: a word for the state column, and a reason for the line under the name
+ * (the server's error, or why fetching stopped); `kind` picks the colour.
+ */
+export function feedState(f: Feed): { kind: StatusKind; label: string; reason: string } {
+  const h = health(f);
+  switch (h.is) {
+    case 'disabled':
+      return { kind: 'paused', label: tr('已停用'), reason: '' };
+    case 'paused':
+      return { kind: 'paused', label: tr('已暂停'), reason: h.after == null ? h.reason : tr('连续失败 {n} 次后自动暂停', { n: h.after }) };
+    case 'failed':
+      return { kind: 'error', label: tr('出错 {n} 次', { n: h.times }), reason: h.reason };
+    case 'pending':
+      return { kind: 'pending', label: tr('等待抓取'), reason: '' };
+    case 'ok':
+      return { kind: 'ok', label: tr('正常'), reason: '' };
+  }
 }
 
 /** The server's error stays in its own words. For causes we know, one sentence says what to try. */
