@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "assets": [
+    {
+      "path": "index.html",
+      "status": "needs-review",
+      "approvalEvidence": null
+    },
+    {
+      "path": "settings.html",
+      "status": "needs-review",
+      "approvalEvidence": null
+    },
+    {
+      "path": "auth.html",
+      "status": "needs-review",
+      "approvalEvidence": null
+    },
+    {
+      "path": "public-page.html",
+      "status": "needs-review",
+      "approvalEvidence": null
+    },
+    {
+      "path": "public-entry.html",
+      "status": "needs-review",
+      "approvalEvidence": null
+    },
+    {
+      "path": "system.html",
+      "status": "needs-review",
+      "approvalEvidence": null
+    }
+  ]
+}
