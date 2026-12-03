@@ -6,8 +6,9 @@ from outside (the API, counters, settings) is passed in, so `node --test` runs i
 | File | What it decides |
 |---|---|
 | `entries.ts` | The reader's list (`ListState`), the open entry (`DetailState`), its full text (`FullState`), optimistic read / star |
-| `boot.ts` | The one phase the app is in before the reader: starting, failed, setup, signed out, loading, ready |
-| `load.ts` | What a page reads when it opens: loading, ready or failed. A failure stays on screen until the retry is answered |
+| `boot.ts` | The one phase the app is in before the reader: starting, failed (only the session read can fail it), setup, signed out, loading, ready |
+| `load.ts` | What a page reads when it opens: loading, ready or failed. A failure stays on screen until the retry is answered. `createShared()`: the shared data in parts; a part never read is failed for the views that need it, a later failed reload keeps what is on screen |
+| `errors.ts` | An error in the interface language: known codes in our words, anything else a sentence of ours with the server's words as a secondary detail |
 | `settings.ts` | The General page's form and its way to and from the stored settings (a form is not `Settings`: it cannot be converted twice) |
 | `drafts.ts` | Unsaved changes of a settings section: its form waits while other sections are used, until it is saved, discarded or the session ends. `known()`: what a form that waited may still name |
 | `public.ts` | The public page's form, what counts as a change to it (not the order of the ticks), and the form that waited without the feeds and folders deleted meanwhile |
