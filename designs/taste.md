@@ -16,6 +16,13 @@ one.
 
 | Date | Product and screen | Chosen | Rejected | Reason, as they said it |
 |---|---|---|---|---|
+| 2026-12-04 | NanoRSS, article view | A lighter article title (one size down, semibold) | 30px bold title, up to 7 lines | 「标题太重了」 |
+| 2026-12-04 | NanoRSS, reader list | Summary-less rows must not leave an empty band | Uniform rows with ~50px of blank space | 「没有摘要有点太空了」 |
+| 2026-12-04 | NanoRSS, reader list | Read / unread shown by filled / hollow dot and title tone | — | 「可以」 |
+| 2026-12-04 | NanoRSS, dark theme | Primary and confirm-delete fills dimmed | Primary and 确认删除 as the brightest blocks on screen | Asked whether that fits 「柔和暗色」: 「不符合」 |
+| 2026-12-04 | NanoRSS, reader sidebar | Settings always reachable without scrolling | Settings pushed below the feed list | 「最先看到未读或者全部 一般我想找设置按钮 但是他会被订阅挤到下面」 |
+| 2026-12-04 | NanoRSS, reader on touch | 未读 / 全部 at the 44px touch height, as proposed | Keeping the 28px approved in round 14 | 「阅读器分段可以按照你建议得来」 |
+| 2026-12-04 | NanoRSS, whole app | All remaining audit findings fixed in one batch, directly in production | Batched prototype rounds | 「其他的本次一次修复 快速一次做完」 |
 | 2026-12-02 | NanoRSS, feeds settings, sidebar | Round 14: status and update time aligned as columns; a lighter segmented control; a sidebar scrollbar that does not jump | — | From their production screenshots; approved as proposed |
 | 2026-12-02 | NanoRSS, whole app | Round 12: tokens as the only place for raw values, motion only for what moves or appears | — | 「按照建议的顺序，全部批准，包括原型和建议，按照你推荐的来」 |
 | 2026-12-01 | NanoRSS, unsubscribe and every confirmation | Confirm in place: the button turns into Cancel / Confirm, a second press runs it | A popover with a notice bar; a countdown line under the button | 「退订不要再用浮层加提示条，参考《一个删除按钮的一生》的交互」; the countdown line 「看不出含义」 |
