@@ -227,7 +227,7 @@ function tipLater(el: HTMLElement | null): void {
 }
 
 /* truncated single-line text gets its full text as a tooltip on the control that owns it */
-const TRUNC = '.listbar__status .status, .listbar__title h1, .table__row--feed .table__name, .arm__note, .navitem__name, .entry__feed, .pager__title, .srow__url, .dd__value, .palette__text, .dd-menu__label';
+const TRUNC = '.listbar__status .status, .listbar__title h1, .table__row--feed .table__name, .table__title--one .table__name, .member__name, .arm__note, .navitem__name, .entry__feed, .pager__title, .srow__url, .dd__value, .palette__text, .dd-menu__label';
 function markTruncated(el: HTMLElement): void {
   const t = el.closest<HTMLElement>(TRUNC);
   if (!t) return;

@@ -96,7 +96,7 @@
   }
 </script>
 
-<PageHead title={tr('文件夹')} desc={tr('按文件夹整理和阅读订阅；整个文件夹也可以加入公开页面。')} />
+<PageHead title={tr('文件夹')} desc={tr('按文件夹整理和阅读订阅；整个文件夹也可以加入公开页面')} />
 <form method="post" novalidate class="inlineform" bind:this={form} use:v.attach onsubmit={create}>
   <Field id="new-folder" label={tr('新建文件夹')} error={v.errors['new-folder']}>
     <div class="inlinerow">
@@ -139,8 +139,9 @@
             <button type="button" class="btn btn--sm" onclick={() => stopRename(f, false)}>{tr('取消')}</button>
           </form>
         {:else}
-          <div class="table__title">
-            <span class="table__lead"><Icon id="folder" /></span><a class="table__name" href="/folder/{f.id}">{f.name}</a><span class="table__meta"
+          <!-- one line: a long name is cut short (its tooltip has all of it), the count keeps its place -->
+          <div class="table__title table__title--one">
+            <span class="table__lead"><Icon id="folder" /></span><a class="table__name" href="/folder/{f.id}" dir="auto">{f.name}</a><span class="table__meta"
               >{tr('{n} 个订阅', { n: data.feedsIn(f.id).length })}</span
             >
           </div>
@@ -158,7 +159,7 @@
           class="iconbtn"
           href="/settings/feeds?folder={f.id}"
           aria-label={tr('管理 {name} 中的订阅', { name: f.name })}
-          data-tip={tr('管理 {name} 中的订阅', { name: f.name })}><Icon id="rss" /></a
+          data-tip={tr('管理 {name} 中的订阅', { name: f.name })}><Icon id="list" /></a
         >
         <IconButton icon="edit" label={tr('重命名 {name}', { name: f.name })} data-rename={f.id} onclick={() => startRename(f)} />
         <Confirm
@@ -174,11 +175,11 @@
     </li>
   {/each}
 </ul>
-<p class="page__note">{tr('删除文件夹不会删除其中的订阅，它们会变为未分类。')}</p>
+<p class="page__note">{tr('删除文件夹不会删除其中的订阅，它们会变为未分类')}</p>
 {:else}
   <div class="empty empty--inline">
     <Icon id="folder" cls="empty__icon" />
     <p class="empty__title">{tr('还没有文件夹')}</p>
-    <p class="empty__body">{tr('新建文件夹后，可以在订阅页把订阅移进去。')}</p>
+    <p class="empty__body">{tr('新建文件夹后，可以在订阅页把订阅移进去')}</p>
   </div>
 {/if}

@@ -5,12 +5,15 @@
    * current is hidden, so it can't take focus. Moving between levels slides (router view transition).
    */
   import { tick, untrack, type Component } from 'svelte';
+  import { errorDetail, errorText } from '../lib/errors';
   import { tr } from '../lib/i18n.svelte';
   import { router } from '../lib/router.svelte';
+  import { data, type Part } from '../lib/stores/data.svelte';
   import { drafts } from '../lib/stores/drafts.svelte';
   import { shell } from '../lib/stores/shell.svelte';
   import { arm, media, MOD } from '../lib/ui.svelte';
   import Credit from '../ui/Credit.svelte';
+  import Failure from '../ui/Failure.svelte';
   import Icon from '../ui/Icon.svelte';
   import IconButton from '../ui/IconButton.svelte';
   import Account from './settings/Account.svelte';
@@ -22,11 +25,28 @@
   import Proxies from './settings/Proxies.svelte';
   import Public from './settings/Public.svelte';
 
-  type Sec = [id: string, label: string, icon: string, page: Component];
+  // `needs`: the shared data the section cannot work without. When one of them could not be read, the section
+  // says so in its place, with Retry; the other sections and the reader are not affected.
+  type Sec = [id: string, label: string, icon: string, page: Component, needs: Part[]];
   const SECTIONS: [string, Sec[]][] = [
-    ['内容', [['feeds', '订阅', 'rss', Feeds], ['folders', '文件夹', 'folder', Folders], ['github', 'GitHub', 'branch', Github], ['opml', 'OPML', 'file-up', Opml]]],
-    ['分享', [['public', '公开页面', 'share', Public]]],
-    ['系统', [['proxies', '代理', 'globe', Proxies], ['general', '通用', 'settings', General], ['account', '账户', 'user', Account]]],
+    [
+      '内容',
+      [
+        ['feeds', '订阅', 'rss', Feeds, ['feeds', 'folders']],
+        ['folders', '文件夹', 'folder', Folders, ['folders', 'feeds']],
+        ['github', 'GitHub', 'branch', Github, ['feeds']],
+        ['opml', 'OPML', 'file-up', Opml, []],
+      ],
+    ],
+    ['分享', [['public', '公开页面', 'share', Public, ['feeds', 'folders']]]],
+    [
+      '系统',
+      [
+        ['proxies', '代理', 'globe', Proxies, ['proxies']],
+        ['general', '通用', 'settings', General, ['settings', 'proxies']],
+        ['account', '账户', 'user', Account, []],
+      ],
+    ],
   ];
   const ALL = SECTIONS.flatMap((g) => g[1]);
 
@@ -74,7 +94,7 @@
 <div class="settings" class:settings--stack={phone}>
   <nav class="settings__nav" aria-label={tr('设置分区')} hidden={phone && !!section}>
     <div class="settings__navhead">
-      <a class="act settings__back" href="/unread"><Icon id="arrow-left" /><span class="btn__label">{tr('返回阅读')}</span></a>
+      <a class="act settings__back" href="/unread"><Icon id="chevron-left" /><span class="btn__label">{tr('返回阅读')}</span></a>
       <IconButton icon="search" label={tr('搜索或跳转')} key="{MOD}+K" onclick={() => shell.open('command')} />
     </div>
     {#if phone}<h1 class="settings__title" tabindex="-1">{tr('设置')}</h1>{/if}
@@ -106,7 +126,18 @@
     <div class="settings__inner">
       {#if section}
         {@const Page = section[3]}
-        <Page />
+        {@const failed = data.failure(section[4])}
+        {#if failed != null}
+          <header class="pagehead"><div class="pagehead__text"><h1 tabindex="-1">{tr(section[1])}</h1></div></header>
+          <Failure
+            title={tr('无法读取这个分区需要的数据')}
+            body={errorText(failed)}
+            detail={errorDetail(failed)}
+            retry={() => data.loadAll(section[4])}
+          />
+        {:else}
+          <Page />
+        {/if}
       {/if}
     </div>
   </main>

@@ -24,3 +24,37 @@ export function createLoad<T>(read: () => Promise<T>) {
     },
   };
 }
+
+/**
+ * Data that several views share, read in named parts (feeds, folders, settings…). A part that has never been read
+ * is failed with its error, so each view that needs it can say so in its own place while the other views keep
+ * working. Once a part has been read, a later reload that fails leaves it as it was: what is on screen is the last
+ * answer, not an error.
+ */
+export function createShared<K extends string>() {
+  const read = new Set<K>();
+  return {
+    failed: {} as Partial<Record<K, unknown>>,
+    /** Read one part; a failure is recorded (if the part was never read) and thrown. */
+    async run(part: K, load: () => Promise<unknown>): Promise<void> {
+      try {
+        await load();
+        read.add(part);
+        delete this.failed[part];
+      } catch (error) {
+        if (!read.has(part)) this.failed[part] = error;
+        throw error;
+      }
+    },
+    /** The error of the first of `parts` that could not be read, or null when all of them are there. */
+    failure(parts: readonly K[]): unknown {
+      for (const p of parts) if (p in this.failed) return this.failed[p];
+      return null;
+    },
+    /** Signed out: nothing read for the last session counts for the next one. */
+    reset(): void {
+      read.clear();
+      this.failed = {};
+    },
+  };
+}
