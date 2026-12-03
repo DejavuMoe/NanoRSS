@@ -269,7 +269,7 @@ test('reader', async () => {
   await page.locator('.entry__link').nth(1).click();
   await settle();
   // full text: the fixture server has no article page, so the fetch fails
-  const ft = page.locator('.artbar [data-tip-key="v"], .artbar button[aria-label*="全文"]').first();
+  const ft = page.locator('.artbar [data-tip-key="d"]').first();
   if (await ft.count()) {
     await ft.click();
     await page.waitForTimeout(1500);
@@ -335,7 +335,7 @@ test('reader scopes', async () => {
   await snap('reader-worst');
   // problem feeds in the sidebar and their own list headers
   const undo = await withProblemFeeds();
-  const undoCount = await patch('**/api/v1/counters', (c: any) => ({ ...c, unread: 12_345, feeds: c.feeds.map((f: any) => ({ ...f, unread: f.unread * 137 })) }));
+  const undoCount = await patch('**/api/v1/counters', (c: any) => ({ ...c, unread: 12_345, feeds: c.feeds.map((f: any) => ({ ...f, unread: f.unread * 137 })), folders: c.folders.map((f: any) => ({ ...f, unread: f.unread * 137 })) }));
   await reload('/unread');
   await snap('reader-worst-counts');
   await go('/feed/9001');
@@ -348,8 +348,11 @@ test('reader scopes', async () => {
   await undoCount();
   // an action that fails reports in a toast
   await reload('/unread');
+  // a row's own star button: its failure has no place on screen but the row, which rolls back, so it is a toast
   const undoStar = await fail(/\/api\/v1\/entries\/\d+$/, 0);
-  await page.locator('.entry__link').first().click();
+  await page.locator('.entry').first().hover();
+  await page.locator('.entry__quick .iconbtn').first().click();
+  await page.mouse.move(5, 5);
   await page.waitForTimeout(800);
   await snap('reader-toast-offline');
   await undoStar();
@@ -536,6 +539,9 @@ test('sign in', async () => {
   await page.locator('#logout, button:has-text("退出登录")').first().click();
   await expect(page.locator('#l-user')).toBeVisible();
   await snap('login-ready');
+  await page.setViewportSize(PHONE);
+  await snap('login-ready-phone', { phone: true });
+  await page.setViewportSize(DESKTOP);
   await page.locator('#l-user').fill(USER);
   await page.locator('#l-pass').fill('wrong-password-123');
   await page.getByRole('button', { name: '登录' }).click();
@@ -546,9 +552,6 @@ test('sign in', async () => {
   await page.waitForTimeout(800);
   await snap('login-ratelimited');
   await undo();
-  await page.setViewportSize(PHONE);
-  await snap('login-ready-phone', { phone: true });
-  await page.setViewportSize(DESKTOP);
   // the fake rate limit holds the button for its Retry-After: a fresh page forgets it
   await page.reload();
   await page.locator('#l-user').fill(USER);
