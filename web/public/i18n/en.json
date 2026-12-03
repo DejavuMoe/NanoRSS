@@ -339,7 +339,7 @@
  },
  "登录": "Sign in",
  "初始化 NanoRSS": "Set up NanoRSS",
- "一次性设置令牌已打印在服务启动日志中（{name}）。": "A one-time setup token was printed to the server log ({name}).",
+ "一次性设置令牌在服务的启动日志里，是 {name} 后面的那串字符": "The one-time setup token is in the server’s startup log, right after {name}",
  "设置令牌": "Setup token",
  "创建账户": "Create account",
  "界面语言已切换": "Language changed",

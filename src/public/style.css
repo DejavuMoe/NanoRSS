@@ -3,6 +3,9 @@
  * server-rendered, zero JavaScript. The app's
  * graphite tokens; a dense river of entries grouped by day, the time in a
  * column of its own. Served at /p/style.css (CSP: style-src 'self').
+ *
+ * The colours are copies of web/src/styles/tokens.css, light and dark: keep
+ * them equal when the app's palette changes.
  */
 :root {
   color-scheme: light dark;
@@ -44,12 +47,13 @@
   --ease: cubic-bezier(0.2, 0, 0, 1);
   --t-fast: 120ms;
 }
+/* the app's soft graphite dark palette; the one filled mark (the credit's logo) is a dimmed ink, not the brightest thing on the page */
 @media (prefers-color-scheme: dark) {
   :root {
-    --surface: #1a1b1f; --sunken: #24252a;
-    --ink: #ececee; --ink-2: #b3b6bd; --ink-3: #959aa2;
-    --line: #2c2e34; --line-strong: #787d86; --line-control: #3e4148; --focus: #ececee;
-    --primary: #dfe0e5; --on-primary: #1e2024; --read-ink: #cfd1d7;
+    --surface: #24262b; --sunken: #2d2f36;
+    --ink: #e3e4e8; --ink-2: #b4b7bf; --ink-3: #a1a5af;
+    --line: #373a42; --line-strong: #858a94; --line-control: #4a4d56; --focus: #e3e4e8;
+    --primary: #b4b7bf; --on-primary: #24262b; --read-ink: #cfd1d7;
   }
 }
 
@@ -84,9 +88,9 @@ a { color: inherit; text-decoration: none; }
   display: grid; gap: var(--s6);
 }
 
-/* header: title left, feed formats right, one rule underneath */
+/* header: title left, feed formats right on the last line's baseline, one rule underneath */
 .pub__head {
-  display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between;
+  display: flex; flex-wrap: wrap; align-items: flex-end; align-items: last baseline; justify-content: space-between;
   gap: var(--s3) var(--s6); padding-bottom: var(--s4); border-bottom: 1px solid var(--line);
 }
 .pub__brand { display: grid; gap: 2px; min-width: 0; }
@@ -95,14 +99,18 @@ a { color: inherit; text-decoration: none; }
   overflow-wrap: anywhere;
 }
 .pub__brand p { color: var(--ink-2); overflow-wrap: anywhere; }
-.pub__formats { display: flex; align-items: center; gap: 2px; color: var(--ink-3); }
-.pub__formats .icon { width: 0.9375rem; height: 0.9375rem; margin-right: var(--s1); }
+/* 「订阅」 and the feed icon name the whole group; each format is an underlined link, set apart by a dot */
+.pub__formats { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--s1); color: var(--ink-3); font-size: var(--fs-sm); }
+.pub__formats-label { display: inline-flex; align-items: center; gap: var(--s1); margin-right: var(--s1); }
+.pub__formats .icon { width: 0.9375rem; height: 0.9375rem; }
+.pub__sep { color: var(--line-strong); }
 .pub__formats a {
-  display: inline-flex; align-items: center; height: 1.75rem; padding: 0 var(--s2); border-radius: var(--r);
-  color: var(--ink-2); font-size: var(--fs-sm); font-weight: 500;
-  transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
+  position: relative; display: inline-flex; align-items: center; height: 1.75rem;
+  color: var(--ink-2); font-weight: 500;
+  text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.25em; text-decoration-color: var(--line-strong);
+  transition: color var(--t-fast) var(--ease), text-decoration-color var(--t-fast) var(--ease);
 }
-.pub__formats a:hover { background: var(--sunken); color: var(--ink); }
+.pub__formats a:hover { color: var(--ink); text-decoration-color: var(--ink); }
 
 /* entries */
 .pub__main { min-width: 0; }
@@ -123,7 +131,8 @@ a { color: inherit; text-decoration: none; }
 }
 .row__feed { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 a.row__feed:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 0.2em; }
-.row__by { flex: none; color: var(--ink-3); font-weight: 400; }
+/* the author gives way like the feed name does: both shrink, neither leaves the column */
+.row__by { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); font-weight: 400; }
 .row__by::before {
   content: ""; display: inline-block; width: 1px; height: 0.625rem; margin-right: var(--s2); background: var(--line-strong);
 }
@@ -178,7 +187,9 @@ a.row__feed:hover { color: var(--ink); text-decoration: underline; text-underlin
 .entry__src { display: flex; align-items: center; gap: var(--s2); min-width: 0; margin-bottom: var(--s3); color: var(--ink-2); font-size: var(--fs-sm); font-weight: 500; }
 .entry__feed { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .entry__src a:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 0.2em; }
-.entry__title { font-size: var(--fs-2xl); font-weight: 700; line-height: var(--lh-tight); letter-spacing: -0.015em; text-wrap: balance; overflow-wrap: anywhere; }
+/* one step below a page title, semibold; a very long title (mod.rs LONG_TITLE) one step smaller again */
+.entry__title { font-size: var(--fs-xl); font-weight: 600; line-height: var(--lh-tight); letter-spacing: -0.015em; text-wrap: balance; overflow-wrap: anywhere; }
+.entry__title--long { font-size: var(--fs-lg); letter-spacing: -0.01em; }
 .entry__title a:hover { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.18em; text-decoration-color: var(--line-strong); }
 .entry__title--none { color: var(--ink-3); font-weight: 400; }
 .entry__meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s4); margin-top: var(--s3); color: var(--ink-3); font-size: var(--fs-sm); }
@@ -234,8 +245,13 @@ a.pager__link:hover { border-color: var(--line-strong); background: var(--sunken
 .credit { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0 var(--s2); color: var(--ink-3); font-size: var(--fs-xs); line-height: 1.25rem; }
 .credit a { border-radius: var(--r-sm); transition: color var(--t-fast) var(--ease); }
 .credit a:hover { color: var(--ink); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.2em; }
-.credit__brand { display: inline-flex; align-items: center; gap: var(--s2); color: var(--ink-2); font-weight: 600; }
+.credit__brand { position: relative; display: inline-flex; align-items: center; gap: var(--s2); color: var(--ink-2); font-weight: 600; }
 .credit__mark { width: 1rem; height: 1rem; padding: 2px; border-radius: 3px; background: var(--primary); color: var(--on-primary); stroke-width: 2.6; }
+
+/* touch: the small links of the header and the credit take a 44px target, reaching past their line */
+@media (pointer: coarse) {
+  .pub__formats a::after, .credit__brand::after { content: ""; position: absolute; inset: calc((100% - 2.75rem) / 2) calc(-1 * var(--s1)); }
+}
 
 @media (width < 56em) {
   .pub { padding: var(--s8) var(--s6) var(--s12); }
@@ -243,12 +259,9 @@ a.pager__link:hover { border-color: var(--line-strong); background: var(--sunken
 @media (width < 37.5em) {
   .pub { padding: var(--s6) var(--s4) var(--s10); row-gap: var(--s4); }
   .pub__head { align-items: flex-start; flex-direction: column; }
-  .pub__formats { margin-left: calc(-1 * var(--s2)); }
-  .pub__formats .icon { display: none; }
   .row { grid-template-columns: 2.5rem minmax(0, 1fr); column-gap: var(--s2); }
   .pub__more { margin-left: calc(2.5rem + var(--s2)); }
   .entry { padding-top: 0; }
-  .entry__title { font-size: var(--fs-xl); }
   .pager { grid-template-columns: 1fr; }
   .pager__link--next { text-align: left; }
   .pager__link--next .pager__label { justify-content: flex-start; }

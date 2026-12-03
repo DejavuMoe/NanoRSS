@@ -238,6 +238,8 @@ kbd + kbd { margin-left: var(--s1); }
 .field__label, .legend { font-size: var(--fs-sm); font-weight: var(--fw-medium); color: var(--ink); }
 .legend { margin-bottom: var(--s2); }
 .field__hint { font-size: var(--fs-sm); color: var(--ink-3); }
+/* an error replaces the hint, which keeps its place on the header line (ui/Field.svelte) */
+.field__hint.is-off { visibility: hidden; }
 .field__head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s05) var(--s2); min-width: 0; }
 /* a fieldset cannot put its legend in a flex row; floating the legend gives the same one-line header */
 fieldset.field { display: block; }
@@ -250,7 +252,8 @@ fieldset.field > :not(legend):not(.field__hint) { clear: both; }
 .field__req { margin-left: var(--s05); color: var(--danger); }
 .form__legend { color: var(--ink-3); font-size: var(--fs-sm); }
 .field__error { display: flex; align-items: flex-start; gap: var(--s15); color: var(--danger); font-size: var(--fs-sm); overflow-wrap: anywhere; }
-.field__error .icon { width: var(--icon-sm); height: var(--icon-sm); margin-top: calc((1lh - var(--icon-sm)) / 2); }
+/* the same alert icon, at the same size, as a notice's: one error mark across a form */
+.field__error .icon { width: var(--icon); height: var(--icon); margin-top: calc((1lh - var(--icon)) / 2); }
 .srow__text .field__error { margin-top: var(--s05); }
 
 /* one box model for every text-like control */
@@ -295,6 +298,10 @@ fieldset.field > :not(legend):not(.field__hint) { clear: both; }
 .pw__toggle:hover { color: var(--ink); background: var(--hover); }
 .pw__toggle:focus-visible { outline-offset: -2px; }
 .pw__toggle[aria-pressed="true"] { color: var(--ink); }
+/* inside the box's 1px border the toggle is 2px short of the 44px touch target; its hit area reaches over the border */
+@media (pointer: coarse) {
+  .pw__toggle::after { content: ""; position: absolute; inset: -1px; }
+}
 
 /* native leftovers */
 input::-ms-reveal, input::-ms-clear { display: none; }
@@ -973,17 +980,24 @@ a.table__name:hover { text-decoration: underline; text-underline-offset: 0.2em; 
 .savebar__text { flex: 1 1 8rem; color: var(--ink-3); font-size: var(--fs-sm); }
 .savebar.is-dirty .savebar__text { color: var(--ink); }
 
-/* ---------- auth ---------- */
+/* ---------- auth ----------
+ * .auth places one card on a page of its own (sign-in, setup, a failed start): its top edge stays where it is,
+ * at a fixed share of the small viewport (svh does not change as a phone's toolbar shows and hides), so an error
+ * or a hint that appears only makes the card grow downward and never moves the field the user is about to use.
+ * The product credit, if any, is the second child and sits at the foot.
+ */
 .auth {
-  min-height: 100vh; min-height: 100dvh; display: grid; grid-template-rows: 1fr auto; place-items: center; background: var(--canvas);
+  min-height: 100vh; min-height: 100dvh; display: grid; grid-template-rows: 1fr auto; place-items: start center; background: var(--canvas);
   padding: calc(var(--s6) + env(safe-area-inset-top, 0px)) calc(var(--s4) + env(safe-area-inset-right, 0px)) calc(var(--s6) + env(safe-area-inset-bottom, 0px)) calc(var(--s4) + env(safe-area-inset-left, 0px));
+  padding-top: calc(max(var(--s6), 12svh) + env(safe-area-inset-top, 0px));
 }
 .auth__card { width: min(22rem, 100%); display: grid; gap: var(--s4); padding: var(--s8) var(--s6); border-radius: var(--r-lg); background: var(--surface); box-shadow: 0 0 0 1px var(--line); }
 .auth__head { display: grid; justify-items: start; gap: var(--s2); margin-bottom: var(--s2); }
 .auth__mark { display: grid; place-items: center; width: 2.25rem; height: 2.25rem; margin-bottom: var(--s3); border-radius: var(--r); background: var(--primary); color: var(--on-primary); }
 .auth__mark .icon { width: 1.25rem; height: 1.25rem; stroke-width: 2.4; }
 .auth__head h1 { font-size: var(--fs-xl); font-weight: var(--fw-bold); letter-spacing: var(--tracking-tight); }
-.auth__head p { color: var(--ink-2); font-size: var(--fs-sm); text-wrap: balance; }
+/* a sentence of the head breaks at its punctuation and spaces, not inside a word (服务｜启动日志) */
+.auth__head p { color: var(--ink-2); font-size: var(--fs-sm); text-wrap: pretty; word-break: keep-all; overflow-wrap: anywhere; }
 /* running text: no single-word last lines */
 .pagehead p, .group__desc, .group__note, .group__footnote, .page__note, .empty__body, .notice__text, .srow__hint, .field__hint { text-wrap: pretty; }
 
