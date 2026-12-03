@@ -27,5 +27,5 @@
 .spec__specimens figcaption { font-size: var(--fs-xs); color: var(--ink-3); margin-bottom: var(--s2); }
 .spec__frame { overflow: auto; max-height: 32rem; padding: var(--s4); border: 1px dashed var(--line); border-radius: var(--r-lg); background: var(--surface); }
 .spec__frame > .pane--nav, .spec__frame > .listbar, .spec__frame > .entries { position: static; width: 24rem; transform: none; visibility: visible; }
-.spec__frame > .toasts { position: static; inset: auto; margin: 0; }
+.spec__frame > .toasts { position: static; inset: auto; margin: 0; transform: none; }
 .spec__miss { font-size: var(--fs-sm); color: var(--danger); }
