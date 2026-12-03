@@ -228,6 +228,8 @@ kbd + kbd { margin-left: var(--s1); }
 .tabs__item:has(.tabs__radio:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
 /* a count on a tab is a badge with a fixed minimum width: one or two digits never resize the control */
 .tabs__badge { display: inline-grid; place-items: center; min-width: 1.25rem; height: 1.125rem; padding: 0 var(--s1); border-radius: var(--r-full); background: var(--danger-wash); color: var(--danger); font-size: var(--fs-xs); font-weight: var(--fw-semibold); line-height: 1; }
+/* nothing to count: the badge is unseen but keeps its place, so the tab never changes width */
+.tabs__badge.is-empty { visibility: hidden; }
 
 /* ---------- forms ----------
  * No browser-drawn widgets: selects are our own listbox popover (.dd),
@@ -317,6 +319,11 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .num__input:focus-visible { outline: 2px solid transparent; }
 .num__unit { flex: none; padding-right: var(--s3); color: var(--ink-3); font-size: var(--fs-sm); }
 .field .num { width: 100%; }
+.num.is-disabled, .num.is-disabled:hover { background: var(--sunken); border-color: var(--line); color: var(--ink-3); cursor: default; }
+.interval { flex-wrap: nowrap; }
+.interval > :is(.dd, .num) { flex: 1 1 0; width: auto; min-width: 0; }
+/* a line under a field that says what the empty field stands for */
+.formgrid__note { margin-top: var(--s15); color: var(--ink-3); font-size: var(--fs-sm); overflow-wrap: anywhere; }
 
 /* fixed prefix inside one box (/p/slug) */
 .affix { display: flex; align-items: center; flex: 1 1 14rem; overflow: hidden; }
@@ -428,7 +435,6 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 
 .grid2, .formgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s4); align-items: start; }
 .formstack { display: grid; gap: var(--s4); }
-.formstack--narrow { max-width: 22rem; }
 .formactions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
 .inlinerow { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--s2); }
 .inlinerow > .input { flex: 1 1 14rem; width: auto; }
@@ -437,13 +443,14 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .detected strong { color: var(--ink); font-weight: var(--fw-semibold); }
 
 /* ---------- tags, status, notices ---------- */
+/* a label, not a control: a tint without an outline, so it never reads as a button */
 .tag {
   display: inline-flex; align-items: center; min-height: 1.25rem; padding: 0 var(--s15); flex: none;
-  border: 1px solid var(--line-control); border-radius: var(--r-sm);
+  border-radius: var(--r-sm); background: var(--sunken);
   color: var(--ink-2); font-size: var(--fs-xs); font-weight: var(--fw-medium); white-space: nowrap;
 }
-.tag--ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); background: var(--ok-wash); }
-.tag--warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); background: var(--warn-wash); }
+.tag--ok { color: var(--ok); background: var(--ok-wash); }
+.tag--warn { color: var(--warn); background: var(--warn-wash); }
 
 .status { display: inline-flex; align-items: center; gap: var(--s15); color: var(--ink-2); min-width: 0; }
 .status__dot { width: 0.4375rem; height: 0.4375rem; flex: none; border-radius: 50%; background: var(--ink-3); }
@@ -460,6 +467,8 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .notice__icon { margin-top: calc((1lh - var(--icon)) / 2); color: var(--ink-2); }
 .notice__text { display: grid; gap: var(--s05); min-width: 0; overflow-wrap: anywhere; }
 .notice__title { font-weight: var(--fw-semibold); }
+/* the server's own words, under the sentence that says what happened */
+.notice__detail { color: var(--ink-2); font-family: var(--mono); font-size: var(--fs-xs); }
 .notice--danger { background: var(--danger-wash); border-color: color-mix(in srgb, var(--danger) 30%, transparent); }
 .notice--danger .notice__icon, .notice--danger .notice__title { color: var(--danger); }
 .notice--warn { background: var(--warn-wash); border-color: color-mix(in srgb, var(--warn) 30%, transparent); }
@@ -840,16 +849,16 @@ html:has(.savebar.is-dirty) { scroll-padding-bottom: calc(var(--control-h) + var
 .pagehead h1 { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); font-size: var(--fs-xl); font-weight: var(--fw-bold); letter-spacing: var(--tracking-tight); line-height: var(--lh-tight); text-wrap: balance; }
 .pagehead p { color: var(--ink-2); max-width: 36rem; }
 .pagehead__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s2); }
-.page__note { --flow: var(--s3); padding-inline: var(--s05); color: var(--ink-3); font-size: var(--fs-sm); }
+.page__note { --flow: var(--s3); color: var(--ink-3); font-size: var(--fs-sm); }
 
 /* a group: heading outside, rows inside one card */
 .group { display: grid; gap: var(--s2); min-width: 0; }
-.group__head { display: grid; gap: var(--s05); padding-inline: var(--s05); }
+.group__head { display: grid; gap: var(--s05); }
 .group__title { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
 .group__title h2 { font-size: var(--fs-ui); font-weight: var(--fw-semibold); line-height: var(--lh-tight); text-wrap: balance; }
 .group__count { margin-left: auto; color: var(--ink-3); font-size: var(--fs-sm); }
+.group__title > .tag { min-height: 0; line-height: var(--lh-tight); }
 .group__desc, .group__note { color: var(--ink-3); font-size: var(--fs-sm); }
-.group__note { padding-inline: var(--s05); }
 .group__card { border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface); overflow: clip; }
 .group__card--pad { display: grid; gap: var(--s4); padding: var(--s4); }
 /* form card: fields in the body, the commit row in a footer on the same surface */
@@ -860,7 +869,8 @@ html:has(.savebar.is-dirty) { scroll-padding-bottom: calc(var(--control-h) + var
 .group__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s2); margin-left: auto; }
 
 /* settings row: text left, control right; wraps under on narrow screens */
-.srow { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s6); min-height: var(--bar-h); padding: var(--s3) var(--s4); }
+/* every row is at least as tall as one holding a control, so a switch row and a field row are the same height */
+.srow { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s6); min-height: max(var(--bar-h), calc(var(--control-h) + 2 * var(--s3))); padding: var(--s3) var(--s4); }
 .group__card > * + * { border-top: 1px solid var(--line); }
 .srow__text { display: grid; gap: var(--s05); flex: 1 1 14rem; min-width: 0; }
 .srow__label { display: inline-flex; align-items: center; gap: var(--s2); min-width: 0; font-weight: var(--fw-medium); color: var(--ink); }
@@ -932,6 +942,11 @@ html:has(.savebar.is-dirty) { scroll-padding-bottom: calc(var(--control-h) + var
 .table__name { font-weight: var(--fw-semibold); overflow-wrap: anywhere; }
 a.table__name:hover { text-decoration: underline; text-underline-offset: 0.2em; text-decoration-color: var(--line-strong); }
 .table__meta { color: var(--ink-3); font-size: var(--fs-sm); }
+.table__title--one { flex-wrap: nowrap; }
+.table__title--one .table__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
+.table__title--one .table__meta { flex: none; }
+/* a proxy's second line: address, users, password, test; a long address is cut short before the line wraps */
+.table__sub--line > .table__url { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
 .table__row.is-off .table__name { color: var(--ink-2); }
 .table__url { color: var(--ink-3); font-family: var(--mono); font-size: var(--fs-xs); overflow-wrap: anywhere; }
 .table__sub { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s4); margin-top: var(--s1); color: var(--ink-3); font-size: var(--fs-sm); }
@@ -951,8 +966,8 @@ a.table__name:hover { text-decoration: underline; text-underline-offset: 0.2em; 
 .member--child { padding-left: calc(var(--s4) + 1rem + var(--s3)); }
 .member--folder { background: var(--canvas); font-weight: var(--fw-medium); }
 .member__icon { color: var(--ink-3); }
-.member__name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.member__note { color: var(--ink-3); font-size: var(--fs-xs); font-weight: var(--fw-regular); white-space: nowrap; }
+.member__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.member__note { flex: none; color: var(--ink-3); font-size: var(--fs-xs); font-weight: var(--fw-regular); white-space: nowrap; }
 .member__note--warn { color: var(--warn); }
 .member.is-disabled { cursor: not-allowed; color: var(--ink-2); }
 
@@ -969,7 +984,11 @@ a.table__name:hover { text-decoration: underline; text-underline-offset: 0.2em; 
    the bottom of the window and stays in reach. Its place at the end of the page is kept either way, so nothing
    moves when the first change is made. */
 .savebar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); padding: var(--s1) var(--s1) var(--s1) var(--s4); border-radius: var(--r-lg); }
-.savebar.is-dirty { position: sticky; bottom: calc(var(--s4) + env(safe-area-inset-bottom, 0px)); z-index: var(--z-bar); background: var(--raised); box-shadow: var(--shadow-pop); }
+/* floating, it has an edge of its own (dark surfaces are close in tone), and the strip under it is covered, so no
+   half field shows below the bar */
+.savebar.is-dirty, .bulkdock { --below: calc(var(--s4) + env(safe-area-inset-bottom, 0px)); }
+.savebar.is-dirty { position: sticky; bottom: var(--below); z-index: var(--z-bar); background: var(--raised); box-shadow: 0 0 0 1px var(--line-control), var(--shadow-pop); }
+:is(.savebar.is-dirty, .bulkdock)::after { content: ""; position: absolute; inset-inline: 0; top: 100%; height: var(--below); background: var(--surface); pointer-events: none; }
 .savebar__text { flex: 1 1 8rem; color: var(--ink-3); font-size: var(--fs-sm); }
 .savebar.is-dirty .savebar__text { color: var(--ink); }
 
@@ -984,6 +1003,17 @@ a.table__name:hover { text-decoration: underline; text-underline-offset: 0.2em; 
 .auth__mark .icon { width: 1.25rem; height: 1.25rem; stroke-width: 2.4; }
 .auth__head h1 { font-size: var(--fs-xl); font-weight: var(--fw-bold); letter-spacing: var(--tracking-tight); }
 .auth__head p { color: var(--ink-2); font-size: var(--fs-sm); text-wrap: balance; }
+/* the outline shown while the shared data is still on its way (after a moment, never at once) */
+.boot__title { width: 7rem; height: 1.5rem; }
+@media (width < 48em) { .settings.boot .settings__nav { display: none; } }
+
+/* touch: the settings switches and a row's name reach the 44px target past their own box, rows keep their height */
+@media (pointer: coarse) {
+  .settings .tabs__item::after { content: ""; position: absolute; inset: calc((var(--control-h) - 2 * var(--s05) - var(--target-min)) / 2) 0; }
+  .settings .table__title { position: relative; }
+  .settings a.table__name::after { content: ""; position: absolute; inset-inline: 0; top: 50%; height: var(--target-min); translate: 0 -50%; }
+}
+
 /* running text: no single-word last lines */
 .pagehead p, .group__desc, .group__note, .group__footnote, .page__note, .empty__body, .notice__text, .srow__hint, .field__hint { text-wrap: pretty; }
 
@@ -1052,7 +1082,7 @@ a.table__name:hover { text-decoration: underline; text-underline-offset: 0.2em; 
    * a section replaces it, under a sticky bar whose back link names where it goes.
    */
   .settings { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
-  .settings__nav { position: static; height: auto; overflow: visible; padding: calc(var(--s2) + env(safe-area-inset-top, 0px)) var(--s3) var(--s10); }
+  .settings__nav { position: static; height: auto; overflow: visible; padding: calc(var(--s2) + env(safe-area-inset-top, 0px)) var(--s4) var(--s10); }
   .settings__title { padding: var(--s4) var(--s1) 0; font-size: var(--fs-2xl); font-weight: var(--fw-bold); letter-spacing: var(--tracking-tight); line-height: var(--lh-tight); }
   .settings--stack .navgroup { margin-top: var(--s6); }
   .settings--stack .navgroup__label { padding: 0 var(--s3) var(--s2); }
@@ -1089,7 +1119,7 @@ a.table__name:hover { text-decoration: underline; text-underline-offset: 0.2em; 
   .daygroup { padding-left: calc(var(--s3) + var(--dot-col) + var(--s2)); }
   .entry__quick { right: var(--s3); }
   .toasts { bottom: calc(var(--s16) + env(safe-area-inset-bottom, 0px)); }
-  .savebar.is-dirty { bottom: calc(var(--s3) + env(safe-area-inset-bottom, 0px)); }
+  .savebar.is-dirty, .bulkdock { --below: calc(var(--s3) + env(safe-area-inset-bottom, 0px)); }
 }
 
 /* ---------- touch: 44px targets, 16px text in fields (no zoom on focus) ---------- */
@@ -1319,11 +1349,13 @@ dialog[open]:where(:not([data-closing]))::backdrop { background-color: var(--scr
 
 /* bulk toolbar: count, then organise | fetching | remove, close at the end. One row where it fits; when narrow the
    actions take a second row of their own, so the count and close never move between languages */
-.bulkdock { position: sticky; bottom: calc(var(--s4) + env(safe-area-inset-bottom, 0px)); z-index: var(--z-bar); container-type: inline-size; }
+.bulkdock { position: sticky; bottom: var(--below); z-index: var(--z-bar); container-type: inline-size; }
 .bulkbar {
   display: grid; grid-template-columns: 1fr auto auto; grid-template-areas: "text acts close"; align-items: center; gap: var(--s2);
   /* a floating bar: 10px corners, its controls 4px in with 6px corners */
-  padding: var(--s1) var(--s1) var(--s1) var(--s4); border-radius: var(--r-lg); background: var(--raised); box-shadow: var(--shadow-pop);
+  padding: var(--s1) var(--s1) var(--s1) var(--s4); border-radius: var(--r-lg); background: var(--raised); box-shadow: 0 0 0 1px var(--line-control), var(--shadow-pop);
+  /* an armed Unsubscribe lays its question over the bar's own tone */
+  --arm-bg: var(--raised);
 }
 .bulkbar__text { grid-area: text; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-size: var(--fs-sm); font-weight: var(--fw-semibold); }
 .bulkbar__acts { grid-area: acts; display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1); }
@@ -1344,12 +1376,6 @@ dialog[open]:where(:not([data-closing]))::backdrop { background-color: var(--scr
 @container (width < 30rem) { .bulkbar__sep { display: none; } }
 html:has(.bulkbar) { scroll-padding-bottom: calc(2 * var(--control-h) + var(--s12)); }
 
-/* bulk unsubscribe dialog */
-.dialog__lead { color: var(--ink-2); }
-.namelist { display: grid; max-height: 14rem; overflow-y: auto; border: 1px solid var(--line); border-radius: var(--r); }
-.namelist li { display: flex; align-items: center; gap: var(--s2); min-height: 2.25rem; padding: var(--s1) var(--s3); }
-.namelist li + li { border-top: 1px solid var(--line); }
-.namelist span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* OPML drop target */
 .dropzone.is-drag { border-style: solid; border-color: var(--primary); background: var(--selected); }
@@ -1373,7 +1399,6 @@ html:has(.bulkbar) { scroll-padding-bottom: calc(2 * var(--control-h) + var(--s1
 .settings__nav .credit { margin-top: auto; }
 
 @media (width < 48em) {
-  .bulkdock { bottom: calc(var(--s3) + env(safe-area-inset-bottom, 0px)); }
   .arm__note { display: none; }
   .formactions--armed .arm__note { display: block; flex-basis: 100%; }
   .dd--filter { flex: 1 1 8rem; max-width: none; }
