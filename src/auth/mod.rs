@@ -7,7 +7,6 @@ pub mod throttle;
 use argon2::password_hash::{PasswordHasher as _, PasswordVerifier as _};
 use argon2::{Algorithm, Argon2, Params, Version};
 use std::sync::Arc;
-use tokio::sync::Semaphore;
 
 pub const MIN_PASSWORD_CHARS: usize = 12;
 pub const MAX_PASSWORD_CHARS: usize = 1024;
@@ -76,7 +75,8 @@ pub fn username_problem(username: &str) -> Option<&'static str> {
 /// Cost of one password hash (`NANORSS_PASSWORD_HASH`, docs/design.md §8.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HashStrength {
-    /// argon2id m = 19 MiB, t = 2, p = 1.
+    /// argon2id m = 7 MiB, t = 5, p = 1: the OWASP configuration with the least memory, equivalent to the others.
+    /// The hash comes on top of everything else resident at sign-in (memory budget, docs/design.md §1.3).
     #[default]
     Standard,
     /// argon2id m = 64 MiB, t = 3, p = 1.
@@ -86,7 +86,7 @@ pub enum HashStrength {
 impl HashStrength {
     fn params(self) -> Params {
         let (m_kib, t) = match self {
-            Self::Standard => (19 * 1024, 2),
+            Self::Standard => (7 * 1024, 5),
             Self::Strong => (64 * 1024, 3),
         };
         Params::new(m_kib, t, 1, None).expect("static argon2 parameters are valid")
@@ -105,12 +105,11 @@ impl std::str::FromStr for HashStrength {
     }
 }
 
-/// argon2id with a global concurrency of one, so the login endpoint cannot be
-/// used to exhaust memory.
+/// argon2id. Hashes run one at a time with the other memory-heavy jobs (`crate::heavy`), so the login endpoint
+/// cannot be used to exhaust memory.
 #[derive(Clone)]
 pub struct Hasher {
     params: Params,
-    slot: Arc<Semaphore>,
     /// PHC string verified for unknown users so timing does not reveal
     /// whether a user exists.
     dummy: Arc<str>,
@@ -137,7 +136,7 @@ impl Hasher {
             "A".repeat(22),
             "A".repeat(43)
         );
-        Self { params, slot: Arc::new(Semaphore::new(1)), dummy: Arc::from(dummy) }
+        Self { params, dummy: Arc::from(dummy) }
     }
 
     fn argon(&self) -> Argon2<'static> {
@@ -154,22 +153,20 @@ impl Hasher {
 
     /// PHC string for `password`.
     pub async fn hash(&self, password: String) -> anyhow::Result<String> {
-        let _slot = self.slot.acquire().await?;
         let this = self.clone();
-        Ok(tokio::task::spawn_blocking(move || this.hash_blocking(&password)).await?)
+        crate::heavy(move || this.hash_blocking(&password)).await
     }
 
     /// Verify `password` against `phc`, or against a dummy hash when there
     /// is no user (same cost either way).
     pub async fn verify(&self, password: String, phc: Option<String>) -> anyhow::Result<bool> {
-        let _slot = self.slot.acquire().await?;
         let dummy = self.dummy.clone();
         let argon = self.argon();
-        Ok(tokio::task::spawn_blocking(move || {
+        crate::heavy(move || {
             let ok = argon.verify_password(password.as_bytes(), phc.as_deref().unwrap_or(&dummy)).is_ok();
             ok && phc.is_some()
         })
-        .await?)
+        .await
     }
 
     /// The stored hash uses other parameters than the current ones.
@@ -201,11 +198,14 @@ mod tests {
     #[test]
     fn strength_parameters() {
         let standard = Hasher::with_strength(HashStrength::default());
-        assert!(standard.dummy.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"), "{}", standard.dummy);
+        assert!(standard.dummy.starts_with("$argon2id$v=19$m=7168,t=5,p=1$"), "{}", standard.dummy);
         let strong = Hasher::with_strength(HashStrength::Strong);
         assert!(strong.dummy.starts_with("$argon2id$v=19$m=65536,t=3,p=1$"), "{}", strong.dummy);
         // Changing the setting in either direction migrates the stored hash at the next login.
         assert!(standard.needs_rehash(&strong.dummy) && strong.needs_rehash(&standard.dummy));
+        // So does a hash made when `standard` was m = 19 MiB, t = 2 (up to 0.2.2).
+        let before = Hasher::new(Params::new(19 * 1024, 2, 1, None).unwrap());
+        assert!(standard.needs_rehash(&before.dummy));
         assert_eq!("strong".parse(), Ok(HashStrength::Strong));
         assert_eq!("standard".parse(), Ok(HashStrength::Standard));
         assert!("Strong".parse::<HashStrength>().is_err());

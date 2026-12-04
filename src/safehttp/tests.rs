@@ -341,6 +341,22 @@ async fn body_limits_apply_after_decompression() {
 }
 
 #[tokio::test]
+async fn a_request_can_ask_for_less_of_the_body() {
+    let (http, port) = local().await;
+    let big = || Request::get(url(&format!("http://a.test:{port}/big")));
+    // a tighter limit than the client's, or only the start of the body
+    let err = http.get(Route::Direct, big().with_max_body(100)).await.unwrap_err();
+    assert!(matches!(err, Error::BodyTooLarge { limit: 100 }), "{err:?}");
+    let head = http.get(Route::Direct, big().truncated_at(100)).await.unwrap();
+    assert_eq!(head.body, vec![b'x'; 100]);
+    // never more than the client allows
+    let err = http.get(Route::Direct, big().with_max_body(1 << 20)).await.unwrap_err();
+    assert!(matches!(err, Error::BodyTooLarge { limit: 1024 }), "{err:?}");
+    let head = http.get(Route::Direct, big().truncated_at(1 << 20)).await.unwrap();
+    assert_eq!(head.body.len(), 1024);
+}
+
+#[tokio::test]
 async fn slow_servers_time_out() {
     let (http, port) = local().await;
     let err = http.get(Route::Direct, Request::get(url(&format!("http://a.test:{port}/slow")))).await.unwrap_err();

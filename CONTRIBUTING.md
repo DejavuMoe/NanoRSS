@@ -49,8 +49,9 @@ mise run web-test  # node --test over web/src/lib/model (frontend state models)
 
 The scale budget (`cargo test --profile ci -- --ignored scale_`) and the image budgets run in CI.
 
-Browser tests (Playwright, in `e2e/`: Chromium, Firefox, WebKit against the real binary) are not a required check.
-The `Browsers` workflow runs them on demand and when `e2e/` changes; see `e2e/README.md`.
+Browser tests (Playwright, in `e2e/`: Chromium, Firefox, WebKit against the real binary) and the load and memory
+run are part of the required check, on the binary the build job made. Locally (Linux): `mise run e2e`,
+`mise run load`; see `e2e/README.md`.
 
 ## Rules that are not negotiable
 
@@ -59,7 +60,8 @@ The `Browsers` workflow runs them on demand and when `e2e/` changes; see `e2e/RE
 - Secrets are encrypted at rest and never logged (`safehttp::redact` for URLs).
 - The container stays read-only, non-root (65532), without capabilities.
 - No `unwrap()` outside tests and provably infallible spots. Rust edition 2024, `rustfmt.toml`.
-- Budgets (CI-enforced): image ≤ 12 MiB gzip, idle RSS ≤ 25 MiB, cold start ≤ 300 ms, frontend ≤ 92 KiB gzip,
+- Budgets (CI-enforced): image ≤ 12 MiB gzip, peak RSS under load ≤ 40 MiB (target 30), cold start ≤ 300 ms,
+  frontend ≤ 92 KiB gzip,
   timeline p95 < 50 ms at 500 feeds / 500k entries.
 
 Weakening any of these needs a design-doc change in the same PR.
@@ -76,7 +78,6 @@ Weakening any of these needs a design-doc change in the same PR.
 
 1. Set the version in `Cargo.toml`, `Cargo.lock`, `web/package.json` and the image tag in `compose.yaml`.
 2. Move `## [Unreleased]` in `CHANGELOG.md` under `## [X.Y.Z] - YYYY-MM-DD` (both languages) and update the links.
-   Run the `Browsers` workflow on that branch if the interface changed since the last release.
 3. Merge, then push the tag `vX.Y.Z`. CI refuses a tag that disagrees with those files, then publishes the image
    (`vX.Y.Z`, `latest`) and the GitHub Release with static binaries, `SHA256SUMS` and that version's notes.
 

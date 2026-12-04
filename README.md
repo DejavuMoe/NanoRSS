@@ -22,7 +22,7 @@ Dark theme, the phone layout, and a public page.
 
 - **Single user, no external services.** SQLite in WAL mode, a static musl binary and a distroless image. Each budget is enforced in CI:
   - image ≤ 12 MiB compressed;
-  - ≤ 25 MiB idle memory;
+  - ≤ 40 MiB peak memory while fetching 120 feeds, extracting full text and signing in;
   - ≤ 300 ms cold start.
 - **Safe fetching.** Every outbound request goes through one HTTP client, `safehttp`:
   - each connection's IP is checked against SSRF and DNS rebinding;
@@ -240,7 +240,7 @@ Environment variables (all prefixed `NANORSS_`):
 | `DATA_DIR` | `/data` | Data directory |
 | `KEK_FILE` | `/run/secrets/nanorss_kek` | 32-byte KEK (raw bytes or base64) |
 | `TRUSTED_PROXIES` | empty | Reverse-proxy CIDRs whose `X-Forwarded-For` is trusted, comma separated |
-| `PASSWORD_HASH` | `standard` | Password hashing cost (Argon2id): `standard` needs 19 MiB for a moment at each login, `strong` 64 MiB and more CPU time. A change applies at the next login |
+| `PASSWORD_HASH` | `standard` | Password hashing cost (Argon2id): `standard` needs 7 MiB for a moment at each login (OWASP's m=7 MiB, t=5), `strong` 64 MiB and more CPU time. A change applies at the next login |
 | `FETCH_CONCURRENCY` / `FETCH_PER_HOST` | `8` / `2` | Global / per-host fetch concurrency |
 | `FETCH_TIMEOUT` | `20s` | Per-request timeout |
 | `FETCH_MAX_BODY` | `15MiB` | Maximum decompressed body |

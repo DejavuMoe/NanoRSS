@@ -1,79 +1,10 @@
-// The flows that are checked by hand before a release, in three browser engines. The tests share one page and
-// one instance and run in order: each builds on what the one before left (an account, a feed, folders).
-import { expect, test, type Page } from '@playwright/test';
+// Settings: forms that answer the first press, folder order, the save bar, unsaved settings, proxy passwords,
+// signing out and in.
+import { expect, test, PASSWORD, USER } from '../fixtures.ts';
+import type { Page } from '@playwright/test';
 
-const FEEDS = 'http://127.0.0.1:8099';
-const USER = 'e2e';
-const PASSWORD = 'correct-horse-battery-9';
-
-test.describe.configure({ mode: 'serial' });
-
-let page: Page;
-const errors: string[] = [];
-test.beforeAll(async ({ browser }) => {
-  page = await browser.newPage();
-  page.on('pageerror', (e) => errors.push(e.message));
-});
-test.afterAll(async () => {
-  await page.close();
-});
-
-test('setup creates the first account and opens an empty reader', async () => {
-  await page.goto('/');
-  await page.locator('#s-token').fill(process.env.NANORSS_SETUP_TOKEN ?? '');
-  await page.locator('#s-user').fill(USER);
-  await page.locator('#s-pass').fill(PASSWORD);
-  await page.getByRole('button', { name: '创建账户' }).click();
-  await expect(page.locator('.reader')).toBeVisible();
-  await expect(page.getByText('还没有订阅')).toBeVisible();
-});
-
-test('a feed is added by its address and its articles are listed', async () => {
-  await page.locator('.empty .btn--primary').click();
-  await page.locator('#add-url').fill(`${FEEDS}/a/feed.xml`);
-  await page.locator('#add-url').press('Enter');
-  // one address found: the dialog shows it, with nothing to choose
-  await expect(page.locator('dialog[open] .choice--only')).toHaveCount(1);
-  await page.locator('dialog[open] .dialog__foot .btn--primary').click();
-  await expect(page.locator('dialog[open]')).toHaveCount(0);
-  await page.goto('/all');
-  await expect(page.locator('.entry')).toHaveCount(12);
-});
-
-test('an article opens with its text; the bars stay outside what scrolls', async () => {
-  await page.locator('.entry__link').first().click();
-  await expect(page.locator('.article__title')).toHaveText('Local First Weekly 1');
-  await expect(page.locator('.pane--article .prose')).toContainText('first paragraph');
-  const where = await page.evaluate(() => {
-    const list = document.querySelector('.pane--list .pane__scroll')!;
-    const article = document.querySelector('.pane--article .pane__scroll')!;
-    article.scrollTop = 400;
-    return {
-      listBarScrolls: list.contains(document.querySelector('.listbar')),
-      articleBarScrolls: article.contains(document.querySelector('.artbar')),
-      articleScrolled: article.scrollTop > 0,
-      barTop: Math.round(document.querySelector('.artbar')!.getBoundingClientRect().top),
-      pageScrolls: document.documentElement.scrollHeight > window.innerHeight + 1,
-    };
-  });
-  expect(where).toEqual({ listBarScrolls: false, articleBarScrolls: false, articleScrolled: true, barTop: 0, pageScrolls: false });
-});
-
-test('the keyboard reads: j opens the next article, s stars it, m marks it unread', async () => {
-  await page.locator('.entry__link').first().focus();
-  await page.keyboard.press('j');
-  await expect(page.locator('.article__title')).toHaveText('Local First Weekly 2');
-  const star = page.locator('.artbar__acts [data-tip-key="s"]');
-  await expect(star).toHaveAttribute('aria-pressed', 'false');
-  await page.keyboard.press('s');
-  await expect(star).toHaveAttribute('aria-pressed', 'true');
-  const row = page.locator('.entry.is-selected');
-  await expect(row).toHaveClass(/is-read/);
-  await page.keyboard.press('m');
-  await expect(row).not.toHaveClass(/is-read/);
-});
-
-test('one press on Save reports a missing address on its field', async () => {
+test('one press on Save reports a missing address on its field', async ({ page, app }) => {
+  await app.subscribe('a');
   // the error used to appear on mouse-down and move the button from under the pointer: the click was lost
   await page.goto('/settings/feeds');
   await page.locator('[data-edit]').first().click();
@@ -85,7 +16,7 @@ test('one press on Save reports a missing address on its field', async () => {
   await expect(page.locator('form.table__edit')).toHaveCount(0);
 });
 
-test('folders are reordered with one request, and an empty name does not cancel a rename', async () => {
+test('folders are reordered with one request, and an empty name does not cancel a rename', async ({ page }) => {
   await page.goto('/settings/folders');
   for (const name of ['Alpha', 'Beta']) {
     await page.locator('#new-folder').fill(name);
@@ -118,7 +49,7 @@ test('folders are reordered with one request, and an empty name does not cancel 
   await expect(page.locator('ul.table .table__name')).toHaveText(['Beta', 'Alpha']);
 });
 
-test('an unsaved setting floats the save bar; Discard puts back exactly what was loaded', async () => {
+test('an unsaved setting floats the save bar; Discard puts back exactly what was loaded', async ({ page }) => {
   await page.goto('/settings/general');
   const bar = page.locator('.savebar');
   const interval = await page.locator('#g-interval').inputValue();
@@ -133,22 +64,22 @@ test('an unsaved setting floats the save bar; Discard puts back exactly what was
 });
 
 /** Would the browser ask before this page is closed or reloaded? */
-const asksBeforeLeaving = (): Promise<boolean> =>
+const asksBeforeLeaving = (page: Page): Promise<boolean> =>
   page.evaluate(() => {
     const ev = new Event('beforeunload', { cancelable: true });
     window.dispatchEvent(ev);
     return ev.defaultPrevented;
   });
 
-test('unsaved settings wait while another section is used, and the navigation says which section has them', async () => {
+test('unsaved settings wait while another section is used, and the navigation says which section has them', async ({ page }) => {
   await page.goto('/settings/general');
   const general = page.locator('a.navitem[href="/settings/general"]');
   const mark = general.locator('.navitem__mark');
   await expect(mark).toHaveCount(0);
-  expect(await asksBeforeLeaving()).toBe(false);
+  expect(await asksBeforeLeaving(page)).toBe(false);
   await page.locator('#g-page').fill('20');
   await expect(mark).toHaveText('未保存');
-  expect(await asksBeforeLeaving()).toBe(true);
+  expect(await asksBeforeLeaving(page)).toBe(true);
 
   await page.locator('a.navitem[href="/settings/folders"]').click();
   await expect(page.locator('#new-folder')).toBeVisible();
@@ -160,10 +91,10 @@ test('unsaved settings wait while another section is used, and the navigation sa
   await page.locator('.savebar').getByRole('button', { name: '放弃修改' }).click();
   await expect(page.locator('#g-page')).toHaveValue('50');
   await expect(mark).toHaveCount(0);
-  expect(await asksBeforeLeaving()).toBe(false);
+  expect(await asksBeforeLeaving(page)).toBe(false);
 });
 
-test('the password of a proxy is removed only when that is asked for; an empty box keeps it', async () => {
+test('the password of a proxy is removed only when that is asked for; an empty box keeps it', async ({ page }) => {
   await page.goto('/settings/proxies');
   await page.locator('.pagehead__actions .btn--primary').click();
   await page.locator('#px-name').fill('Local');
@@ -204,28 +135,7 @@ test('the password of a proxy is removed only when that is asked for; an empty b
   await expect(page.locator('form.group')).toHaveCount(0);
 });
 
-test('at phone width an article scrolls between two bars and the page itself does not', async () => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/all');
-  await page.locator('.entry__link').first().click();
-  await expect(page.locator('.article__title')).toBeVisible();
-  const where = await page.evaluate(() => {
-    const scroller = document.querySelector('.pane--article .pane__scroll')!;
-    scroller.scrollTop = 300;
-    return {
-      list: getComputedStyle(document.querySelector('.pane--list')!).display,
-      scrolled: scroller.scrollTop > 0,
-      barTop: Math.round(document.querySelector('.artbar')!.getBoundingClientRect().top),
-      actionsFromBottom: Math.round(window.innerHeight - document.querySelector('.mobile-actions')!.getBoundingClientRect().bottom),
-      pageWider: document.documentElement.scrollWidth > window.innerWidth,
-      pageScrolls: document.documentElement.scrollHeight > window.innerHeight + 1,
-    };
-  });
-  expect(where).toEqual({ list: 'none', scrolled: true, barTop: 0, actionsFromBottom: 0, pageWider: false, pageScrolls: false });
-  await page.setViewportSize({ width: 1360, height: 820 });
-});
-
-test('signing out shows the sign-in page; signing in returns to the page one was on, without the unsaved settings', async () => {
+test('signing out shows the sign-in page; signing in returns to the page one was on, without the unsaved settings', async ({ page }) => {
   await page.goto('/settings/general');
   await page.locator('#g-page').fill('20');
   await expect(page.locator('.navitem__mark')).toHaveCount(1);
@@ -242,8 +152,4 @@ test('signing out shows the sign-in page; signing in returns to the page one was
   await expect(page.locator('#g-page')).toHaveValue('50');
   await page.goto('/unread');
   await expect(page.locator('.reader')).toBeVisible();
-});
-
-test('nothing threw along the way', () => {
-  expect(errors).toEqual([]);
 });
