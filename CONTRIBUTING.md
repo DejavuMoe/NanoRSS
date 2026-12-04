@@ -67,7 +67,7 @@ Weakening any of these needs a design-doc change in the same PR.
 ## Dependencies
 
 - Prefer the standard library and existing dependencies. Each new crate or package is a liability; say why in the PR.
-- Only versions released **at least two weeks** earlier (Dependabot cooldowns and pnpm `minimumReleaseAge` enforce
+- Only versions released **at least one week** earlier (Dependabot cooldowns and pnpm `minimumReleaseAge` enforce
   this for updates). Licenses must pass `cargo deny` (`deny.toml`).
 - GitHub Actions are pinned by commit SHA with the version in a trailing comment; Docker base images by digest in
   literal `FROM` lines.

@@ -726,7 +726,7 @@ v0.1 单 crate；超过约 15k 行再拆 workspace。
 
 ### 11.3 供应链
 - `Cargo.lock`、`pnpm-lock.yaml` 入库；pnpm `minimumReleaseAge` = 7 天；CI 跑 `cargo deny`（许可证 + 漏洞）与 `pnpm audit`。
-- Dockerfile 基础镜像以 tag+digest 直接写在 `FROM` 行（Dependabot 不更新 `ARG` 默认值里的镜像）；Dependabot 各生态冷却期 14 天，PR 标题带 Conventional Commits 前缀。
+- Dockerfile 基础镜像以 tag+digest 直接写在 `FROM` 行（Dependabot 不更新 `ARG` 默认值里的镜像）；Dependabot 各生态冷却期 7 天，PR 标题带 Conventional Commits 前缀。
 - 发布：buildx 多架构（amd64/arm64）、SBOM + provenance、cosign 签名（v0.3）。
 
 ### 11.4 测试策略

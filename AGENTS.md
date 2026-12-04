@@ -36,7 +36,7 @@ embedded Svelte 5 SPA, shipped as a static musl binary in a distroless image.
 - Toolchains are pinned in `mise.toml`. Run tasks with `mise run <task>`: `test`, `lint`, `build`, `musl`,
   `dev-server`, `dev-web`.
 - JavaScript uses pnpm only.
-- New dependencies: prefer releases at least two weeks old. Pin GitHub Actions by commit SHA, version in a comment.
+- New dependencies: prefer releases at least one week old. Pin GitHub Actions by commit SHA, version in a comment.
 
 ## Validation
 
