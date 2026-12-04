@@ -6,6 +6,44 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 ## [Unreleased]
 
+### English
+
+**Changed**
+- Reader: the article title is lighter (one size smaller, semibold; very long titles one size smaller again). Rows without a summary are as tall as their title instead of leaving an empty band, and a summary that only repeats the title is not shown. Settings, problems and the theme stay at the bottom of the sidebar however many feeds there are.
+- Dark theme: the primary button and destructive confirm buttons are dimmer, and the selected item of a segmented control is now lighter than its track.
+- Touch screens: "Unread / All" in the reader is 44px tall like the other controls in its bar; settings tabs, feed and folder names, "Show password" and the public page links have 44px targets.
+- A feed or folder's name and status open the list instead of a second header row; an empty feed that cannot fetch says why and offers "Fetch now" or "Resume". Starred, empty and first-fetch lists have their own messages.
+- Focus mode has one way out: the focus button, shown pressed.
+- Settings: when a part of the shared data cannot be read (for example the proxies), only the sections that need it show an error with "Retry"; the rest of the app keeps working. Unknown server errors are shown in the interface language with the original text as a note. Batch unsubscribe confirms in place. Empty feeds, proxies and public feeds pages have empty states; the fetch interval is "Adaptive / Fixed"; one set of terms across settings.
+- Sign-in and setup: the card no longer moves when an error appears, errors sit under their field, and the rate-limit message counts down. Public pages say their times are UTC and use the app's dark colours.
+- Times and counts: list rows always show the clock time under their day; counts read the same in the list header and the sidebar (e.g. "12.3K"); Chinese text has a space before and after numbers.
+
+**Fixed**
+- A long feed name no longer pushes the phone article view past the screen, and the author no longer squeezes the feed name to nothing on a public page on a phone.
+- List summaries no longer show the top of a third line, and a two-line title no longer cuts its summary mid-sentence without an ellipsis.
+- A paused feed shows its last error; a stale server error no longer stays beside a new one on setup and sign-in.
+- Nothing shifts when the "Problems" badge appears, when a public page is created, or when the list finishes loading; long folder and member names stay on one line.
+- Empty folders have no expand arrow; tooltips no longer cover nearby controls; toasts appear under the column the action came from; keyboard shortcuts tell "Shift+A" from "g then u".
+
+### 中文
+
+**变更**
+- 阅读器：文章标题更轻（小一号、半粗，特别长的标题再小一号）。没有摘要的行高度只到标题为止，不再留出一段空白；摘要只是重复标题时不再显示。无论有多少订阅，设置、异常和主题都固定在侧栏底部。
+- 暗色主题：主按钮和危险操作的确认按钮调暗；分段控件的选中项改为比轨道亮。
+- 触屏：阅读器的「未读 / 全部」和同一栏其他控件一样高 44px；设置分区标签、订阅和文件夹名称、「显示密码」、公开页链接都有 44px 的点按区域。
+- 订阅或文件夹的名称和状态放在列表开头，不再占第二行列表栏；抓取不了的空订阅会写明原因，并给出「立即抓取」或「恢复抓取」。星标、空列表、等待首次抓取各有自己的说明。
+- 专注模式只有一个出口：专注按钮，开启时显示为按下。
+- 设置：共享数据中某一部分读不到（例如代理）时，只有用到它的分区显示错误和「重试」，应用其余部分照常。未知的服务端错误用界面语言显示，原文作为附注。批量退订改为原地确认。订阅、代理、公开的订阅为空时有空状态；抓取间隔改为「自适应 / 固定间隔」；设置各页使用统一的术语。
+- 登录与初始化：出错时卡片不再移动，错误显示在对应字段下，限流提示会倒数。公开页面标明时间是 UTC，暗色与应用一致。
+- 时间与计数：列表行一律显示钟点（日期在分组标题里）；列表头和侧栏的计数格式一致（例如「1.2 万」）；中文与数字之间加空格。
+
+**修复**
+- 手机上的文章页不再被长订阅名撑出屏幕；手机上的公开页面里，作者名不再把订阅名挤没。
+- 列表摘要不再露出第三行的字头；两行标题时摘要不再在半句处截断且没有省略号。
+- 已暂停的订阅会显示最后一次错误；初始化和登录页不再同时留着上一次的服务端错误。
+- 「异常」角标出现、公开页面创建、列表加载完成时，周围的东西都不再移动；长文件夹名和成员名保持单行。
+- 空文件夹不再显示展开箭头；提示气泡不再盖住旁边的控件；toast 显示在动作所在的那一栏下方；快捷键里能分清「Shift+A」和「g 然后 u」。
+
 ## [0.2.0] - 2026-12-02
 
 ### English
