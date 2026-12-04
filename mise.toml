@@ -56,12 +56,12 @@ run = [
 ]
 
 [tasks.load]
-description = "Load and memory run against the budgets, on the static binary CI measures (Linux x86_64; see e2e/README.md)"
+description = "Load and memory run, three times, against the budgets on the static binary CI measures (Linux x86_64; see e2e/README.md)"
 depends = ["web-build"]
-env = { NANORSS_BIN = "target/x86_64-unknown-linux-musl/ci/nanorss", BUDGET_PEAK_MIB = "30", BUDGET_START_MS = "300" }
+env = { NANORSS_BIN = "target/x86_64-unknown-linux-musl/release/nanorss", BUDGET_PEAK_MIB = "30", BUDGET_START_MS = "300" }
 run = [
-  "cargo zigbuild --profile ci --locked --target x86_64-unknown-linux-musl",
-  "node e2e/load/memory.ts",
+  "cargo zigbuild --release --locked --target x86_64-unknown-linux-musl",
+  "node e2e/load/runs.ts",
 ]
 
 [tasks.lint]
