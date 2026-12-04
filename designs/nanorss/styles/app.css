@@ -511,10 +511,16 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .scrim { display: none; }
 .menu-btn, .back-btn, .mobile-actions { display: none; }
 
-/* sidebar: the brand, search, and the foot (problems, settings, theme) are always in view; the list between them scrolls */
+/* sidebar: the head (brand; theme, settings, add) and search stay on top, the problems link at the foot when there is
+   one; the list between them scrolls */
 .sidebar { display: flex; flex-direction: column; flex: 1; min-height: 0; padding: calc(var(--s3) + env(safe-area-inset-top, 0px)) var(--s2) calc(var(--s2) + env(safe-area-inset-bottom, 0px)); }
-.sidebar__head { display: flex; align-items: center; justify-content: space-between; padding: 0 0 var(--s3) var(--s1); }
-.brand { display: inline-flex; align-items: center; gap: var(--s2); min-height: var(--control-h); padding-right: var(--s2); border-radius: var(--r); font-weight: var(--fw-semibold); font-size: var(--fs-md); }
+/* the mark lines up with the search box's left edge and the add button with its right edge; at the narrowest
+   sidebar (14rem) the three buttons leave the name a few pixels to spare, and an unusually wide font shortens the
+   name rather than pushing the buttons out of line */
+.sidebar__head { display: flex; align-items: center; justify-content: space-between; padding-bottom: var(--s3); }
+.sidebar__tools { display: flex; align-items: center; gap: var(--s05); }
+.brand { display: inline-flex; align-items: center; gap: var(--s2); min-width: 0; min-height: var(--control-h); border-radius: var(--r); font-weight: var(--fw-semibold); font-size: var(--fs-md); }
+.brand > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .brand__mark { width: 1.375rem; height: 1.375rem; padding: 3px; border-radius: var(--r-sm); background: var(--primary); color: var(--on-primary); stroke-width: 2.4; }
 .searchbtn {
   display: flex; align-items: center; gap: var(--s2); width: 100%; min-height: var(--control-h); padding: 0 var(--s15) 0 var(--s25); margin-bottom: var(--s4);
@@ -581,7 +587,6 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 }
 .sidebar__problems .icon { margin-inline: var(--s05); }
 .sidebar__problems:hover { background: color-mix(in srgb, var(--warn) 14%, var(--warn-wash)); }
-.sidebar__row { display: flex; align-items: center; gap: var(--s1); }
 
 /* list */
 .listbar { flex: none; padding-top: env(safe-area-inset-top, 0px); border-bottom: 1px solid var(--line); }
@@ -1121,8 +1126,11 @@ a.table__name:hover { text-decoration: underline; text-underline-offset: 0.2em; 
    * a section replaces it, under a sticky bar whose back link names where it goes.
    */
   .settings { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
-  .settings__nav { position: static; height: auto; overflow: visible; padding: calc(var(--s2) + env(safe-area-inset-top, 0px)) var(--s4) var(--s10); }
-  .settings__title { padding: var(--s4) var(--s1) 0; font-size: var(--fs-2xl); font-weight: var(--fw-bold); letter-spacing: var(--tracking-tight); line-height: var(--lh-tight); }
+  .settings__nav { position: static; height: auto; overflow: visible; padding: env(safe-area-inset-top, 0px) var(--s4) var(--s10); }
+  .settings--stack .settings__navhead { min-height: 3rem; margin-bottom: 0; }
+  /* the same place and look as the section bar's back link (.settings__up): 8px from the edge, ink, body size */
+  .settings--stack .settings__back { margin-inline-start: calc(-1 * var(--s2)); }
+  .settings__title { padding: var(--s4) 0 0; font-size: var(--fs-2xl); font-weight: var(--fw-bold); letter-spacing: var(--tracking-tight); line-height: var(--lh-tight); }
   .settings--stack .navgroup { margin-top: var(--s6); }
   .settings--stack .navgroup__label { padding: 0 var(--s3) var(--s2); }
   .settings--stack .navlist { gap: 0; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface); overflow: clip; }
@@ -1135,7 +1143,7 @@ a.table__name:hover { text-decoration: underline; text-underline-offset: 0.2em; 
     position: sticky; top: 0; z-index: var(--z-bar); display: flex; align-items: center; min-height: 3rem;
     padding: env(safe-area-inset-top, 0px) var(--s2) 0; border-bottom: 1px solid var(--line); background: var(--surface);
   }
-  .settings__up { min-height: var(--control-h); padding-inline: var(--s1) var(--s2); color: var(--ink); font-size: var(--fs-ui); }
+  .settings__up, .settings--stack .settings__back { min-height: var(--control-h); padding-inline: var(--s1) var(--s2); color: var(--ink); font-size: var(--fs-ui); }
   .settings__main { border-left: 0; }
   html:has(.settings__bar) { scroll-padding-top: 3.75rem; }
   .settings__inner { --gap: var(--s6); padding: var(--s6) var(--s4) var(--s12); }
@@ -1430,7 +1438,7 @@ html:has(.bulkbar) { scroll-padding-bottom: calc(2 * var(--control-h) + var(--s1
 .listend__error { color: var(--danger); }
 .listend__error .icon { width: var(--icon); height: var(--icon); }
 
-/* product credit: closes the sidebar, the settings nav and the sign-in pages */
+/* product credit: closes the settings nav and the sign-in pages */
 .credit { display: flex; justify-content: center; align-items: center; gap: var(--s2); color: var(--ink-3); font-size: var(--fs-xs); padding-top: var(--s2); }
 .credit a { color: var(--ink-2); font-weight: var(--fw-semibold); }
 .credit a:hover { color: var(--ink); }
