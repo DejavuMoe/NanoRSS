@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { errorText } from './lib/errors';
+  import { errorDetail, errorText } from './lib/errors';
   import { tr } from './lib/i18n.svelte';
   import { phase, type SharedIs } from './lib/model/boot.ts';
   import { router } from './lib/router.svelte';
@@ -8,7 +8,7 @@
   import { drafts } from './lib/stores/drafts.svelte';
   import { session } from './lib/stores/session.svelte';
   import { shell } from './lib/stores/shell.svelte';
-  import { arm } from './lib/ui.svelte';
+  import { arm, toast } from './lib/ui.svelte';
   import Login from './routes/Login.svelte';
   import Reader from './routes/Reader.svelte';
   import Settings from './routes/Settings.svelte';
@@ -20,13 +20,17 @@
   import Notice from './ui/Notice.svelte';
   import Toasts from './ui/Toasts.svelte';
 
-  /** Why the app could not start: the session state or the shared data could not be read. */
+  /** Why the app could not start: the session state could not be read. Nothing else stops the whole app. */
   let error = $state<unknown>(null);
   let shared = $state<SharedIs>('loading');
   const at = $derived(phase(session.is, error != null, shared));
+  // A wait that lasts is shown as the page's outline (never a blank screen); a short one shows nothing at all.
+  let slow = $state(false);
 
   onMount(() => {
     session.load().catch((e: unknown) => (error = e));
+    const t = setTimeout(() => (slow = true), 300);
+    return () => clearTimeout(t);
   });
 
   // (Re)load the shared data whenever a session starts. When one ends, nothing of it stays open for the next.
@@ -37,16 +41,19 @@
         shell.close();
         arm.clear();
         drafts.clear();
+        data.reset();
         return;
       }
       shared = 'loading';
-      data.loadAll().then(
-        () => (shared = 'ready'),
-        (e: unknown) => {
-          error = e;
-          shared = 'failed';
-        },
-      );
+      void data.loadAll().then(() => {
+        shared = 'ready';
+        // A part that could not be read is said by each settings section that needs it, in its place. The
+        // reader has no such place for its lists, so a failure there is said once, with Retry.
+        const READER = ['feeds', 'folders', 'counters', 'settings'] as const;
+        const failed = data.failure(READER);
+        if (failed != null && !inSettings)
+          toast(tr('无法读取订阅列表：{error}', { error: errorText(failed) }), { label: tr('重试'), run: () => void data.loadAll(READER) });
+      });
     });
   });
 
@@ -67,13 +74,16 @@
 </script>
 
 {#if at === 'failed'}
+  <!-- the sign-in card's place and build: its top edge stays put, what it says grows downward -->
   <main class="auth">
     <div class="auth__card">
       <div class="auth__head">
         <span class="auth__mark"><Icon id="logo" /></span>
-        <h1>NanoRSS</h1>
+        <h1>{tr('无法连接到 NanoRSS')}</h1>
       </div>
-      <Notice kind="danger" role="alert" body={errorText(error)} />
+      <Notice kind="danger" role="alert" body={errorText(error)}
+        >{#if errorDetail(error)}<span class="notice__detail">{errorDetail(error)}</span>{/if}</Notice
+      >
       <button type="button" class="btn btn--primary btn--block btn--lg" onclick={() => location.reload()}>{tr('重试')}</button>
     </div>
   </main>
@@ -89,6 +99,20 @@
   <HelpDialog />
 {:else}
   <p class="sr" role="status">{tr('加载中…')}</p>
+  {#if slow && at === 'loading' && inSettings}
+    <!-- the outline of the settings page that is coming (the reader's panes draw their own as they load) -->
+      <div class="settings boot" aria-hidden="true">
+        <div class="settings__nav"></div>
+        <div class="settings__main">
+          <div class="settings__inner">
+            <span class="skeleton skeleton--title boot__title"></span>
+            <div class="group__card">
+              {#each [0, 1, 2, 3] as i (i)}<div class="srow"><span class="skeleton skeleton--label"></span><span class="skeleton skeleton--control"></span></div>{/each}
+            </div>
+          </div>
+        </div>
+      </div>
+  {/if}
 {/if}
 
 <Toasts />

@@ -1,6 +1,8 @@
-// Display helpers in the interface language, in the browser's time zone.
+// Display helpers in the interface language, in the browser's time zone. What Intl writes follows the interface's
+// spacing rule (a space between Chinese and digits: «4 天前», «12 月 2 日 星期三»), see model/text.ts.
 
 import { i18n, tr } from './i18n.svelte';
+import { compactCount, spaced } from './model/text.ts';
 
 type Fmt = {
   rtf: Intl.RelativeTimeFormat;
@@ -41,10 +43,10 @@ export function relative(ts: number | null | undefined): string {
   if (abs < 45) return tr('刚刚');
   let [unit, size] = UNITS[0]!;
   for (const [u, s] of UNITS) if (abs >= s) [unit, size] = [u, s];
-  return f().rtf.format(Math.round(diff / size), unit);
+  return spaced(f().rtf.format(Math.round(diff / size), unit));
 }
 
-export const dateTime = (ts: number | null | undefined): string => (ts == null ? '—' : f().dtf.format(ts * 1000));
+export const dateTime = (ts: number | null | undefined): string => (ts == null ? '—' : spaced(f().dtf.format(ts * 1000)));
 
 const dayKey = (ts: number): string => new Date(ts * 1000).toDateString();
 
@@ -53,16 +55,17 @@ export function dayLabel(ts: number): string {
   const k = dayKey(ts);
   if (k === dayKey(now())) return tr('今天');
   if (k === dayKey(now() - 86400)) return tr('昨天');
-  return f().df.format(ts * 1000);
+  return spaced(f().df.format(ts * 1000));
 }
 
-/** Clock time for the last two days, relative after that. */
-export const listTime = (ts: number): string => (now() - ts < 172800 ? f().tf.format(ts * 1000) : relative(ts));
+/** The time of a list row: always the clock time, since every row sits under the label of its day. */
+export const listTime = (ts: number): string => f().tf.format(ts * 1000);
 
 export const iso = (ts: number): string => new Date(ts * 1000).toISOString();
 
 export const num = (n: number): string => i18n.nf.format(n);
-export const badge = (n: number | undefined): string => (n ? (n > 999 ? '999+' : String(n)) : '');
+/** An unread count, in the same form in the list header and the sidebar; nothing for zero. */
+export const badge = (n: number | undefined): string => (n ? compactCount(n, i18n.lang) : '');
 
 export function hostname(url: string | null | undefined): string {
   try {

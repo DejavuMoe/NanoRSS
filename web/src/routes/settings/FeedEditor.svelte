@@ -7,7 +7,7 @@
   import { errorText } from '../../lib/errors';
   import { relative } from '../../lib/format';
   import { tr, trc } from '../../lib/i18n.svelte';
-  import { feedForm, feedPatch, moved, refetches, testBody, trimmed } from '../../lib/model/feeds.ts';
+  import { feedForm, feedPatch, intervalFixed, intervalFor, moved, refetches, testBody, trimmed } from '../../lib/model/feeds.ts';
   import { folderOptions, networkOptions } from '../../lib/options';
   import { data } from '../../lib/stores/data.svelte';
   import { Task } from '../../lib/task.svelte';
@@ -19,6 +19,7 @@
   import Icon from '../../ui/Icon.svelte';
   import Notice from '../../ui/Notice.svelte';
   import NumInput from '../../ui/NumInput.svelte';
+  import Rich from '../../ui/Rich.svelte';
 
   let {
     feed: f,
@@ -36,6 +37,13 @@
   const v = new Validator();
   let form = $state<HTMLFormElement>();
   let ed = $state(untrack(() => feedForm(f)));
+  // The interval is adaptive (the server follows how often the feed updates) or a fixed number of minutes. A fixed
+  // one starts from the default interval; the minutes box keeps its place either way, switched off when adaptive.
+  let fixed = $state(untrack(() => intervalFixed(ed)));
+  function intervalMode(mode: string): void {
+    fixed = mode === 'fixed';
+    ed.interval = intervalFor(fixed, data.settings?.default_interval);
+  }
   const saving = new Task();
   const unsubbing = new Task();
   let unsubFailed = $state(false);
@@ -67,12 +75,12 @@
     }
   }
   function testText(t: FeedTest): string {
-    if (t.ok) return tr('可以正常抓取（HTTP {status}，{ms} ms）', { status: String(t.status), ms: t.elapsed_ms });
+    if (t.ok) return tr('可以正常抓取（HTTP {status} · {ms} ms）', { status: String(t.status), ms: t.elapsed_ms });
     const said =
       t.error && t.status
-        ? tr('有响应（HTTP {status}），但内容不是有效的订阅源', { status: String(t.status) })
+        ? tr('有响应（HTTP {status}），但内容不是有效的 RSS、Atom 或 JSON Feed', { status: String(t.status) })
         : (t.error ?? tr('站点返回 HTTP {status}（{ms} ms）', { status: String(t.status), ms: t.elapsed_ms }));
-    return errorHint(t.error ?? `HTTP ${t.status}`) ? `${said} ${tr('换一种网络或 User-Agent 再试。')}` : said;
+    return errorHint(t.error ?? `HTTP ${t.status}`) ? `${said}。${tr('换一种网络或 User-Agent 再试')}` : said;
   }
 
   function save(ev: SubmitEvent): void {
@@ -121,14 +129,13 @@
 
 <form method="post" novalidate class="table__edit" bind:this={form} use:v.attach onsubmit={save}>
   {#if unsubFailed}
-    <Notice kind="danger" role="alert" title={tr('退订失败')} body={tr('订阅没有变化，可以再试一次。')} />
+    <Notice kind="danger" role="alert" title={tr('退订失败')} body={tr('订阅没有变化，可以再试一次')} />
   {/if}
   {#if !f.enabled || f.error_count > 0}
-    <Notice
-      kind={f.enabled ? 'danger' : 'warn'}
-      title={feedStatus(f).text}
-      body={(f.enabled && errorHint(f.last_error)) || null}
-      ><span>{tr('上次成功 {success}，上次尝试 {attempt}', { success: relative(f.last_success_at), attempt: relative(f.last_fetched_at) })}</span
+    <!-- a paused feed says what stopped it too, and what to try: the same advice as a failing one -->
+    <Notice kind={f.enabled ? 'danger' : 'warn'} title={feedStatus(f).text} body={errorHint(f.last_error) || null}
+      >{#if !f.enabled && f.last_error}<span>{tr('最后一次错误：{error}', { error: f.last_error })}</span>{/if}<span
+        >{tr('上次成功 {success} · 上次尝试 {attempt}', { success: relative(f.last_success_at), attempt: relative(f.last_fetched_at) })}</span
       ></Notice
     >
   {:else}
@@ -163,16 +170,29 @@
         />
       </Field>
     </div>
-    <Field id="ef-title" label={tr('标题')} hint={tr('留空则使用 Feed 自带的标题')}>
-      <input class="input" id="ef-title" name="title" maxlength="300" placeholder={f.source_title} bind:value={ed.title} />
+    <!-- what an empty box means is said in the hint, never as a placeholder that looks like a value -->
+    <Field id="ef-title" label={tr('标题')} hint={tr('留空则使用订阅自带的标题')}>
+      <input class="input" id="ef-title" name="title" maxlength="300" bind:value={ed.title} />
     </Field>
     <Field id="ef-folder" label={trc('field', '文件夹')}><Dropdown id="ef-folder" options={folderOptions()} bind:value={ed.folder} /></Field>
     <Field id="ef-net" label={tr('网络')}><Dropdown id="ef-net" options={networkOptions()} bind:value={ed.net} onchange={untested} /></Field>
-    <Field id="ef-interval" label={tr('抓取间隔')} hint={tr('0 表示按更新频率自适应')} error={v.errors['ef-interval']}>
-      <NumInput id="ef-interval" unit={tr('分钟')} min="0" max="1440" bind:value={ed.interval} />
+    <Field id="ef-interval" label={tr('抓取间隔')} hint={tr('自适应会按订阅的更新频率调整')} error={v.errors['ef-interval']}>
+      <div class="inlinerow interval">
+        <label class="sr" for="ef-interval-mode" id="ef-interval-mode-label">{tr('抓取间隔方式')}</label>
+        <Dropdown
+          id="ef-interval-mode"
+          options={[
+            ['auto', tr('自适应')],
+            ['fixed', tr('固定间隔')],
+          ]}
+          value={fixed ? 'fixed' : 'auto'}
+          onchange={intervalMode}
+        />
+        <NumInput id="ef-interval" unit={tr('分钟')} min="5" max="1440" required={fixed} disabled={!fixed} bind:value={ed.interval} />
+      </div>
     </Field>
     <div class="formgrid__wide">
-      <Field id="ef-ua" label="User-Agent" hint={tr('留空则跟随全局设置')} error={v.errors['ef-ua']}>
+      <Field id="ef-ua" label="User-Agent" hint={tr('留空则跟随默认设置')} error={v.errors['ef-ua']}>
         <input
           class="input input--mono"
           id="ef-ua"
@@ -180,7 +200,6 @@
           maxlength="512"
           pattern="[ -~]*"
           data-pattern-msg={tr('只能使用英文字母、数字和常见符号')}
-          placeholder={data.settings?.user_agent ?? data.settings?.default_user_agent}
           autocorrect="off"
           autocapitalize="none"
           spellcheck="false"
@@ -188,6 +207,11 @@
           oninput={untested}
         />
       </Field>
+      {#if data.settings}
+        <p class="formgrid__note">
+          <Rich text={tr('默认设置：{ua}')}><code>{data.settings.user_agent ?? data.settings.default_user_agent}</code></Rich>
+        </p>
+      {/if}
     </div>
   </div>
   <label class="check"
@@ -199,7 +223,7 @@
     <label class="check"
       ><input type="checkbox" role="switch" class="switch" name="fulltext" bind:checked={ed.fulltext} /><span class="check__text"
         ><span class="check__label">{tr('自动抓取全文')}</span><span class="check__hint"
-          >{tr('默认使用 Feed 提供的内容。开启后，每篇新文章都会打开原网页提取正文，适合只给摘要的 Feed。')}</span
+          >{tr('默认使用订阅自带的内容。开启后，每篇新文章都会打开原网页提取正文，适合只给摘要的订阅。')}</span
         ></span
       ></label
     >
@@ -219,7 +243,7 @@
       {:else if tested}
         <span class="status__dot" aria-hidden="true"></span><span class="formtest__text">{testText(tested)}</span>
       {:else}
-        <span class="formtest__text">{tr('用上面填写的地址、网络和 User-Agent 抓取一次，不会保存。')}</span>
+        <span class="formtest__text">{tr('用上面填写的地址、网络和 User-Agent 抓取一次，不会保存')}</span>
       {/if}
     </p>
   </div>
@@ -231,9 +255,9 @@
       aria-label={tr('确认退订')}
       use:armed={{ refocus: () => void tick().then(() => document.querySelector<HTMLElement>('.table__edit [data-unsub]')?.focus()) }}
     >
-      <span class="arm__note">{tr('退订后，它的文章和阅读记录会一并删除。')}</span>
+      <span class="arm__note">{tr('退订后，它的文章和阅读记录会一并删除')}</span>
       <span class="spacer"></span>
-      <button type="button" class="btn arm__cancel" onclick={() => arm.clear()}>{tr('保留订阅')}</button>
+      <button type="button" class="btn arm__cancel" onclick={() => arm.clear()}>{tr('取消')}</button>
       <button
         type="button"
         class="btn btn--danger-solid arm__go"

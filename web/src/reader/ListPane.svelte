@@ -1,11 +1,13 @@
 <script lang="ts">
-  // The article list of the current scope. A fixed view (Unread, All, Starred) has a short name, so title and
-  // tools share one row. A feed or a folder has a name of any length: the name gets the first row to itself
-  // (one line, ellipsis, full name on hover) and the tools take a second row, next to the feed's status.
+  // The article list of the current scope. The bar is one row, as tall as the article's bar. A fixed view (Unread,
+  // All, Starred) has a short name, so title and tools share it. A feed or a folder has a name of any length, which
+  // never shares a row with buttons: it opens the list instead, with the feed's status under it.
   // Then skeleton / error / empty states or the day-grouped entries, and an end that loads the next page.
   import type { EntrySummary, View } from '../lib/api/types';
   import { errorText } from '../lib/errors';
-  import { dayLabel, iso, listTime, num } from '../lib/format';
+  import { badge, dayLabel, iso, listTime, num } from '../lib/format';
+  import { repeatsTitle } from '../lib/model/text.ts';
+  import { feedStatus } from './status';
   import { tr } from '../lib/i18n.svelte';
   import { data } from '../lib/stores/data.svelte';
   import { entries, type Scope } from '../lib/stores/entries.svelte';
@@ -122,9 +124,21 @@
   </div>
 {/snippet}
 
-<!-- The bar is outside the scroller: the list scrolls under it and the day labels stick to the scroller's top. -->
+{#snippet counted()}
+  <!-- in Unread the number can only mean unread; elsewhere it says so -->
+  {#if scope.view !== 'starred' && count}
+    <span class="listbar__count"
+      >{#if scope.view === 'unread'}<span class="sr">{tr('，')}</span>{badge(count)}<span class="sr">{tr(' 篇未读')}</span
+        >{:else}{tr('{n} 未读', { n: badge(count) })}{/if}</span
+    >
+  {/if}
+{/snippet}
+
+<!-- The bar is outside the scroller: the list scrolls under it and the day labels stick to the scroller's top. It is
+     one row as tall as the article's bar. A fixed view has a short name that shares the row with the tools; a feed or
+     a folder has a name of any length, which opens the list below the bar instead. -->
 <section class="pane pane--list" aria-label={tr('文章列表')}>
-  <header class="listbar" class:listbar--stack={stack}>
+  <header class="listbar">
     <div class="listbar__row">
       <IconButton
         icon="menu"
@@ -136,37 +150,36 @@
         onclick={onmenu}
       />
       <div class="listbar__title">
-        <h1 dir="auto">{title}</h1>
-        {#if scope.view !== 'starred' && count}
-          <span class="listbar__count"><span class="sr">{tr('，')}</span>{num(count)}<span class="sr">{tr(' 篇未读')}</span></span>
-        {/if}
+        {#if !stack}<h1 dir="auto">{title}</h1>{@render counted()}{/if}
       </div>
       {#if feed}
         <a class="iconbtn" href="/settings/feeds?edit={feed.id}" aria-label={tr('编辑订阅')} data-tip={tr('编辑订阅')}><Icon id="edit" /></a>
       {/if}
-      {#if !stack}{@render tools()}{/if}
+      {#if data.feeds.length}{@render tools()}{/if}
     </div>
-    {#if stack}
-      <div class="listbar__row listbar__row--tools">
-        <div class="listbar__status">
-          {#if feed}
-            {#if flashes[`f${feed.id}`]}
-              <span class="status status--ok"><span class="status__dot" aria-hidden="true"></span>{flashes[`f${feed.id}`]}</span>
-            {:else}<Status {feed} />{/if}
-          {/if}
-        </div>
-        {@render tools()}
-      </div>
-    {/if}
   </header>
 
   <div class="pane__scroll">
+  {#if stack}
+    <div class="listhead">
+      <h1 class="listhead__title" dir="auto">{title}{@render counted()}</h1>
+      {#if feed}
+        <!-- one line; a reason that does not fit is shown whole on hover, and in full when the list is empty -->
+        <div class="listhead__status">
+          {#if flashes[`f${feed.id}`]}
+            <span class="status status--ok"><span class="status__dot" aria-hidden="true"></span>{flashes[`f${feed.id}`]}</span>
+          {:else}<Status {feed} />{/if}
+        </div>
+      {/if}
+    </div>
+  {/if}
   {#if entries.list.is === 'failed'}
     <!-- the list is what failed: load it again, without fetching the feed first -->
     <Failure title={tr('无法加载文章列表')} body={errorText(entries.list.error)} retry={() => entries.load(scope)} />
   {:else if entries.list.is === 'loading'}
     <p class="sr" role="status">{tr('加载中…')}</p>
     <div class="skeletons" aria-hidden="true">
+      <div class="skeleton-day"></div>
       {#each SK as i (i)}
         <div class="skeleton-row"><span class="skeleton"></span><span class="skeleton skeleton--title"></span><span class="skeleton"></span></div>
       {/each}
@@ -175,7 +188,7 @@
     <div class="empty">
       <Icon id="rss" cls="empty__icon" />
       <h2 class="empty__title">{tr('还没有订阅')}</h2>
-      <p class="empty__body">{tr('添加 Feed 地址、网站首页或 GitHub 仓库，也可以从其他阅读器导入 OPML。')}</p>
+      <p class="empty__body">{tr('添加订阅地址、网站首页或 GitHub 仓库，也可以从其他阅读器导入 OPML。')}</p>
       <div class="empty__actions">
         <button type="button" class="btn btn--primary" onclick={() => shell.open('add')}
           ><Icon id="plus" /><span class="btn__label">{tr('添加订阅')}</span></button
@@ -185,20 +198,51 @@
     </div>
   {:else if !entries.items.length}
     {@const unread = scope.view === 'unread'}
-    <div class="empty">
-      <Icon id={unread ? 'check-circle' : 'inbox'} cls="empty__icon" />
-      <h2 class="empty__title">{unread ? tr('没有未读文章') : tr('没有文章')}</h2>
-      {#if unread}
-        <p class="empty__body">{tr('新文章抓取后会出现在这里。')}</p>
-        <div class="empty__actions"><button type="button" class="btn" onclick={() => setView('all')}>{tr('查看全部文章')}</button></div>
-      {/if}
-    </div>
+    {@const st = feed ? feedStatus(feed) : null}
+    {#if feed && st && (st.kind === 'error' || st.kind === 'paused')}
+      <!-- an empty feed that cannot fetch: say why, and offer what fixes it -->
+      <div class="empty">
+        <Icon id={st.kind === 'error' ? 'alert' : 'pause'} cls="empty__icon" />
+        <h2 class="empty__title">{st.kind === 'error' ? tr('这个订阅抓取出错') : tr('这个订阅已暂停')}</h2>
+        <p class="empty__body empty__body--reason">{st.text}</p>
+        <div class="empty__actions">
+          {#if st.kind === 'error'}
+            <button type="button" class="btn" aria-busy={reloading || undefined} onclick={() => onreload()}>{tr('立即抓取')}</button>
+          {:else}
+            <button type="button" class="btn" aria-busy={reloading || undefined} onclick={() => onreload(true)}>{tr('恢复抓取')}</button>
+          {/if}
+          <a class="btn" href="/settings/feeds?edit={feed.id}">{tr('编辑订阅')}</a>
+        </div>
+      </div>
+    {:else if scope.view === 'starred'}
+      <div class="empty">
+        <Icon id="star" cls="empty__icon" />
+        <h2 class="empty__title">{tr('还没有星标文章')}</h2>
+        <p class="empty__body">{tr('在文章上点「星标」或按 s，文章就会留在这里。')}</p>
+      </div>
+    {:else if feed && st?.kind === 'pending'}
+      <div class="empty">
+        <Icon id="inbox" cls="empty__icon" />
+        <h2 class="empty__title">{tr('等待首次抓取')}</h2>
+        <p class="empty__body">{tr('第一次抓取完成后，文章会出现在这里。')}</p>
+      </div>
+    {:else}
+      <div class="empty">
+        <Icon id={unread ? 'check-circle' : 'inbox'} cls="empty__icon" />
+        <h2 class="empty__title">{unread ? tr('没有未读文章') : tr('没有文章')}</h2>
+        {#if unread}
+          <p class="empty__body">{tr('新文章抓取后会出现在这里。')}</p>
+          <div class="empty__actions"><button type="button" class="btn" onclick={() => setView('all')}>{tr('查看全部文章')}</button></div>
+        {/if}
+      </div>
+    {/if}
   {:else}
     <ol class="entries" aria-label={tr('文章')}>
       {#each entries.items as e, i (e.id)}
         {@const day = dayLabel(e.sort_at)}
         {#if i === 0 || day !== dayLabel(entries.items[i - 1]!.sort_at)}<li class="daygroup" aria-hidden="true">{day}</li>{/if}
         {@const f = data.feedById.get(e.feed_id)}
+        {@const summary = e.summary_text && !repeatsTitle(e.title, e.summary_text) ? e.summary_text : ''}
         <li class="entry" class:is-read={e.read} class:is-selected={entryId === e.id || entries.selectedId === e.id} id="entry-{e.id}">
           <a class="entry__link" href={entryHref(e.id)} aria-current={entryId === e.id || undefined}>
             <span class="entry__dot" aria-hidden="true"></span>
@@ -207,11 +251,13 @@
                   class="sr">{tr('已加星标')}</span
                 >{/if}<time class="entry__time" datetime={iso(e.sort_at)}>{listTime(e.sort_at)}</time></span
             >
-            <span class="entry__title" dir="auto"
-              >{#if !e.read}<span class="sr">{tr('未读：')}</span>{/if}{#if e.title}{e.title}{:else}<span class="entry__untitled">{tr('（无标题）')}</span
-                >{/if}</span
+            <!-- title and summary share three lines, clamped as one block -->
+            <span class="entry__text"
+              ><span class="entry__title" dir="auto"
+                >{#if !e.read}<span class="sr">{tr('未读：')}</span>{/if}{#if e.title}{e.title}{:else}<span class="entry__untitled">{tr('（无标题）')}</span
+                  >{/if}</span
+              >{#if summary}<span class="entry__summary" dir="auto">{summary}</span>{/if}</span
             >
-            {#if e.summary_text}<span class="entry__summary" dir="auto">{e.summary_text}</span>{/if}
           </a>
           <span class="entry__quick">
             <IconButton
@@ -245,4 +291,3 @@
   {/if}
   </div>
 </section>
-

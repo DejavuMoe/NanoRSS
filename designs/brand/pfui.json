@@ -1,8 +1,0 @@
-{
-  "schemaVersion": 1,
-  "kind": "system",
-  "platform": "web",
-  "medium": "brand",
-  "lint": { "disable": [], "ignore": [] },
-  "system": { "source": "tokens.css (copy of designs/nanorss/styles/tokens.css)", "copiedOn": "2026-12-01", "files": ["tokens.css"] }
-}

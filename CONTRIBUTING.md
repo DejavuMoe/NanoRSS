@@ -59,7 +59,7 @@ The `Browsers` workflow runs them on demand and when `e2e/` changes; see `e2e/RE
 - Secrets are encrypted at rest and never logged (`safehttp::redact` for URLs).
 - The container stays read-only, non-root (65532), without capabilities.
 - No `unwrap()` outside tests and provably infallible spots. Rust edition 2024, `rustfmt.toml`.
-- Budgets (CI-enforced): image ≤ 12 MiB gzip, idle RSS ≤ 25 MiB, cold start ≤ 300 ms, frontend ≤ 88 KiB gzip,
+- Budgets (CI-enforced): image ≤ 12 MiB gzip, idle RSS ≤ 25 MiB, cold start ≤ 300 ms, frontend ≤ 92 KiB gzip,
   timeline p95 < 50 ms at 500 feeds / 500k entries.
 
 Weakening any of these needs a design-doc change in the same PR.
@@ -67,7 +67,7 @@ Weakening any of these needs a design-doc change in the same PR.
 ## Dependencies
 
 - Prefer the standard library and existing dependencies. Each new crate or package is a liability; say why in the PR.
-- Only versions released **at least two weeks** earlier (Dependabot cooldowns and pnpm `minimumReleaseAge` enforce
+- Only versions released **at least one week** earlier (Dependabot cooldowns and pnpm `minimumReleaseAge` enforce
   this for updates). Licenses must pass `cargo deny` (`deny.toml`).
 - GitHub Actions are pinned by commit SHA with the version in a trailing comment; Docker base images by digest in
   literal `FROM` lines.

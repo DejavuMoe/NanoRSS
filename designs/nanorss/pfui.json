@@ -3,16 +3,35 @@
   "kind": "app",
   "platform": "web",
   "medium": "ui",
-  "lint": {
-    "disable": [],
-    "ignore": []
+  "adopted": {
+    "from": "production",
+    "on": "2026-12-04",
+    "method": "capture/capture.spec.ts records the running product state by state; capture/build.mjs assembles the pages",
+    "styles": {
+      "source": [
+        "web/src/styles/tokens.css",
+        "web/src/styles/app.css",
+        "src/public/style.css"
+      ],
+      "copiedTo": [
+        "styles/tokens.css",
+        "styles/app.css",
+        "styles/public.css"
+      ]
+    }
   },
-  "system": {
-    "source": "styles/tokens.css (graphite "quiet tool" token set; replaces web/src/styles/base.css after approval)",
-    "copiedOn": "2026-11-30",
-    "files": [
-      "styles/tokens.css",
+  "stops": {
+    "brief": "adopt: no brief, the product exists",
+    "direction": "adopt: the direction is production's (foundations.md)"
+  },
+  "lint": {
+    "ignore": [
+      "capture/**",
       "styles/params.js"
-    ]
+    ],
+    "disable": [
+      "duplicate-id"
+    ],
+    "note": "duplicate-id: every state is a <template> of the same app, so ids repeat across templates by construction; each state was linted on its own (docs/ui/audit-2026-12.md) and has no duplicate id."
   }
 }

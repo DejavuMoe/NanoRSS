@@ -7,7 +7,7 @@
   import { api } from '../../lib/api/client';
   import type { Feed } from '../../lib/api/types';
   import { errorText } from '../../lib/errors';
-  import { duration, hostname } from '../../lib/format';
+  import { hostname } from '../../lib/format';
   import { tr, trc } from '../../lib/i18n.svelte';
   import { groupKey, grouped, hidden, problemIds, resubscription, shown } from '../../lib/model/feeds.ts';
   import type { Opt } from '../../lib/options';
@@ -15,7 +15,7 @@
   import { data } from '../../lib/stores/data.svelte';
   import { shell } from '../../lib/stores/shell.svelte';
   import { announce, arm, flash, flashes, toast } from '../../lib/ui.svelte';
-  import { feedState, proxyLabel, refreshFeed, STATUS_CLASS } from '../../reader/status';
+  import { feedState, refreshFeed, STATUS_CLASS } from '../../reader/status';
   import { relative } from '../../lib/format';
   import Dropdown from '../../ui/Dropdown.svelte';
   import Icon from '../../ui/Icon.svelte';
@@ -111,6 +111,8 @@
   }
   let receipts = $state<Receipt[]>([]);
   let seq = 0;
+  // no subscription at all (and no receipt of one just removed): the page is a starting point, not a filter
+  const none = $derived(!data.feeds.length && !receipts.length);
 
   function receipt(feeds: Feed[], where: string): void {
     const r = { id: ++seq, feeds, where };
@@ -183,14 +185,27 @@
   {/each}
 {/snippet}
 
-<PageHead title={tr('订阅')} desc={flashes.feeds ?? tr('{n} 个订阅，{unread} 篇未读', { n: data.feeds.length, unread: data.unread })}>
+<PageHead title={tr('订阅')} desc={flashes.feeds ?? (none ? undefined : tr('{n} 个订阅 · {unread} 篇未读', { n: data.feeds.length, unread: data.unread }))}>
   {#snippet actions()}
-    <button type="button" class="btn" onclick={refreshAll}><Icon id="refresh" /><span class="btn__label">{tr('全部刷新')}</span></button>
+    {#if !none}<button type="button" class="btn" onclick={refreshAll}><Icon id="refresh" /><span class="btn__label">{tr('全部刷新')}</span></button>{/if}
     <button type="button" class="btn btn--primary" onclick={() => shell.open('add')}
       ><Icon id="plus" /><span class="btn__label">{tr('添加订阅')}</span></button
     >
   {/snippet}
 </PageHead>
+{#if none}
+  <div class="empty empty--inline">
+    <Icon id="rss" cls="empty__icon" />
+    <p class="empty__title">{tr('还没有订阅')}</p>
+    <p class="empty__body">{tr('添加一个网站、RSS 地址或 GitHub 仓库，或者从其他阅读器导入 OPML 文件')}</p>
+    <div class="empty__actions">
+      <button type="button" class="btn btn--primary" onclick={() => shell.open('add')}
+        ><Icon id="plus" /><span class="btn__label">{tr('添加订阅')}</span></button
+      >
+      <a class="btn" href="/settings/opml"><Icon id="file-up" /><span class="btn__label">{tr('导入 OPML')}</span></a>
+    </div>
+  </div>
+{:else}
 <div class="filterbar">
   <span class="search"
     ><Icon id="search" cls="search__icon" /><input
@@ -211,7 +226,11 @@
   <div class="tabs" role="group" aria-label={tr('状态')}>
     <button type="button" class="tabs__item" aria-pressed={!problemsOnly} onclick={() => (kept = null)}>{tr('全部')}</button>
     <button type="button" class="tabs__item" aria-pressed={problemsOnly} onclick={() => (kept = problemIds(data.feeds))}
-      >{tr('异常')}{#if data.problems.length}<span class="tabs__badge">{data.problems.length}</span>{/if}</button
+      >{tr('异常')}<!-- the badge keeps its place when there is nothing to count, so the bar never changes width --><span
+        class="tabs__badge"
+        class:is-empty={!data.problems.length}
+        aria-hidden={!data.problems.length || undefined}>{data.problems.length}</span
+      ></button
     >
   </div>
 </div>
@@ -265,10 +284,8 @@
                   <span class="status status--ok"><span class="status__dot" aria-hidden="true"></span><span class="status__text">{note}</span></span>
                 {:else}
                   <span class="table__host">{hostname(f.url)}</span>
+                  <!-- what the row needs: where it comes from and what is wrong; its settings are in the editor -->
                   {#if st.reason}<span class="table__why table__why--{st.kind}">{st.reason}</span>{/if}
-                  {#if f.interval_override}<span>{tr('每 {duration}', { duration: duration(f.interval_override) })}</span>{/if}
-                  {#if f.proxy_mode !== 'inherit'}<span>{proxyLabel(f)}</span>{/if}
-                  {#if f.fulltext}<span>{tr('自动抓取全文')}</span>{/if}
                 {/if}
               </div>
               <span class="table__state {STATUS_CLASS[st.kind]}"
@@ -309,6 +326,7 @@
     <Icon id="search" cls="empty__icon" />
     <p class="empty__title">{problemsOnly && !query.trim() && folder === 'all' ? tr('没有出错或已停用的订阅') : tr('没有匹配的订阅')}</p>
   </div>
+{/if}
 {/if}
 
 <BulkBar

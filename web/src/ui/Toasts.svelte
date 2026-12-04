@@ -7,6 +7,24 @@
 
   let box = $state<HTMLDivElement>();
 
+  // The toasts sit under the column the newest one came from (the list, the article, a dialog), so they never
+  // straddle the line between two panes. Set through the CSSOM: CSP allows no style attributes.
+  $effect(() => {
+    const live = toasts.filter((t) => !t.leaving);
+    const from = live[live.length - 1]?.from;
+    if (!box || !live.length) return;
+    if (!from) {
+      box.style.removeProperty('--toast-x');
+      box.style.removeProperty('--toast-max');
+      return;
+    }
+    // the toast stays whole on screen even when its column is narrow
+    const vw = document.documentElement.clientWidth;
+    const max = Math.min(Math.max(from.width - 32, 240), vw - 32);
+    const x = Math.min(Math.max(from.left + from.width / 2, 16 + max / 2), vw - 16 - max / 2);
+    box.style.setProperty('--toast-x', `${x}px`);
+    box.style.setProperty('--toast-max', `${max}px`);
+  });
   $effect(() => {
     if (!box) return;
     if (toasts.length) {

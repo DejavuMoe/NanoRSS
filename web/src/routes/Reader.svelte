@@ -230,7 +230,7 @@
         return toggleZen();
       case 'fulltext':
         if (entry?.url)
-          void entries.toggleFull().then(() => announce(entries.full.is === 'failed' ? tr('无法抓取全文') : full ? tr('已抓取全文') : tr('已显示 Feed 原文')));
+          void entries.toggleFull().then(() => announce(entries.full.is === 'failed' ? tr('无法抓取全文') : full ? tr('已抓取全文') : tr('已显示订阅原文')));
         return;
       case 'mark-all-read':
         return markAll();
@@ -263,7 +263,7 @@
   });
 </script>
 
-<div class="reader" class:has-entry={!!entry} class:nav-open={navOpen} class:is-zen={zenOn} bind:this={root}>
+<main class="reader" class:has-entry={!!entry} class:nav-open={navOpen} class:is-zen={zenOn} bind:this={root}>
   <!-- a click on any link in the drawer navigates, so the drawer closes -->
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div
@@ -307,6 +307,7 @@
     next={idx >= 0 ? entries.items[idx + 1] : undefined}
     pos={idx + 1}
     total={entries.items.length}
+    more={!!entries.next}
     zen={zenOn}
     bind:zenBtn
     onstep={step}
@@ -319,4 +320,4 @@
     fullError={entries.full.is === 'failed' ? errorLead(entries.full.error) : null}
     onfull={() => act('fulltext')}
   />
-</div>
+</main>

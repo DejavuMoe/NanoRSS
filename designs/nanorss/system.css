@@ -1,0 +1,31 @@
+/* Layout of the spec page only; everything it shows is drawn by the production styles. Prototype only. */
+.spec { background: var(--canvas); }
+.spec__main { max-width: 72rem; margin: 0 auto; padding: var(--s10) var(--s6) var(--s16); display: grid; gap: var(--s10); }
+.spec__head h1 { font-size: var(--fs-xl); font-weight: var(--fw-bold); letter-spacing: var(--tracking-tight); }
+.spec__lead { margin-top: var(--s2); font-size: var(--fs-md); color: var(--ink); max-width: var(--measure); }
+.spec__note { margin-top: var(--s2); font-size: var(--fs-sm); color: var(--ink-2); max-width: var(--measure); }
+.spec__sec h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin-bottom: var(--s3); }
+.spec__rules { display: grid; gap: var(--s2); padding-left: var(--s4); list-style: disc; color: var(--ink-2); max-width: var(--measure); }
+.spec__swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr)); gap: var(--s3); margin-top: var(--s3); }
+.spec__swatch { display: grid; gap: var(--s1); padding: var(--s3); border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface); font-size: var(--fs-xs); }
+.spec__chip { height: var(--s10); border-radius: var(--r); box-shadow: inset 0 0 0 1px var(--line); }
+.spec__val { color: var(--ink-3); font-family: var(--mono); }
+.spec__table { margin-top: var(--s3); border-collapse: collapse; font-size: var(--fs-sm); }
+.spec__table th, .spec__table td { padding: var(--s1) var(--s4) var(--s1) 0; text-align: left; font-family: var(--mono); font-weight: var(--fw-regular); }
+.spec__table th { color: var(--ink-2); }
+.spec__typerow, .spec__barrow { display: grid; grid-template-columns: 12rem 1fr; align-items: center; gap: var(--s4); padding: var(--s1) 0; }
+.spec__typerow code, .spec__barrow code { font-size: var(--fs-xs); color: var(--ink-3); }
+.spec__bar { display: block; height: var(--s3); background: var(--ink-3); border-radius: var(--r-sm); }
+.spec__radii, .spec__shadows { display: flex; flex-wrap: wrap; gap: var(--s4); margin-top: var(--s3); }
+.spec__radius, .spec__shadow { display: grid; place-items: end start; width: 9rem; height: 5rem; padding: var(--s2); background: var(--surface); border: 1px solid var(--line); font-size: var(--fs-xs); }
+.spec__shadow { border: 0; border-radius: var(--r-lg); background: var(--raised); }
+.spec__motion { display: grid; gap: var(--s2); }
+.spec__move { display: grid; grid-template-columns: 14rem 1fr; align-items: center; gap: var(--s4); padding: var(--s2); border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); text-align: left; font-size: var(--fs-xs); cursor: pointer; }
+.spec__move code { order: -1; }
+.spec__dot { width: var(--s4); height: var(--s4); border-radius: var(--r-full); background: var(--ink); }
+.spec__specimens { display: grid; gap: var(--s6); }
+.spec__specimens figcaption { font-size: var(--fs-xs); color: var(--ink-3); margin-bottom: var(--s2); }
+.spec__frame { overflow: auto; max-height: 32rem; padding: var(--s4); border: 1px dashed var(--line); border-radius: var(--r-lg); background: var(--surface); }
+.spec__frame > .pane--nav, .spec__frame > .listbar, .spec__frame > .entries { position: static; width: 24rem; transform: none; visibility: visible; }
+.spec__frame > .toasts { position: static; inset: auto; margin: 0; transform: none; }
+.spec__miss { font-size: var(--fs-sm); color: var(--danger); }

@@ -22,7 +22,10 @@ export type Action =
   | 'help'
   | 'close';
 
-/** Help dialog groups: [group, [keys, description][]]. */
+/**
+ * Help dialog groups: [group, [keys, description][]]. `keys` lists alternatives (j / k); within one, `+` joins keys
+ * held together (Shift+A) and a space separates keys pressed one after the other (g u).
+ */
 export const HELP: [string, [string[], string][]][] = [
   [
     '阅读',
@@ -30,8 +33,9 @@ export const HELP: [string, [string[], string][]][] = [
       [['j', 'k'], '下一篇 / 上一篇并打开'],
       [['n', 'p'], '下一篇 / 上一篇（不打开）'],
       [['o', 'Enter'], '打开选中文章'],
+      [['r'], '刷新列表'],
       [['f'], '专注阅读'],
-      [['d'], '抓取全文 / 显示 Feed 原文'],
+      [['d'], '抓取全文 / 显示订阅原文'],
       [['v'], '在新标签页打开原文'],
       [['Esc'], '关闭文章 / 对话框'],
     ],
@@ -41,17 +45,16 @@ export const HELP: [string, [string[], string][]][] = [
     [
       [['m'], '切换已读'],
       [['s'], '切换星标'],
-      [['Shift', 'A'], '当前范围全部标为已读'],
-      [['r'], '刷新列表'],
+      [['Shift+A'], '当前范围全部标为已读'],
     ],
   ],
   [
     '转到',
     [
-      [[MOD, 'K'], '搜索或跳转'],
-      [['g', 'u'], '转到 未读'],
-      [['g', 'a'], '转到 全部'],
-      [['g', 's'], '转到 星标'],
+      [[`${MOD}+K`], '搜索或跳转'],
+      [['g u'], '转到未读'],
+      [['g a'], '转到全部'],
+      [['g s'], '转到星标'],
       [['?'], '显示快捷键'],
     ],
   ],

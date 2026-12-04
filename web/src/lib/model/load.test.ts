@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createLoad } from './load.ts';
+import { createLoad, createShared } from './load.ts';
 import { deferred } from './testing.ts';
 
 /** A reader whose answers are given by hand, in any order. */
@@ -62,4 +62,36 @@ test('of two reads, the older answer never replaces the newer one', async () => 
   answer(2).reject(new Error('late'));
   await third;
   assert.deepEqual(page.state, { is: 'ready', value: 'newest' });
+});
+
+test('a shared part that cannot be read fails the views that need it, not the others', async () => {
+  const shared = createShared<'feeds' | 'proxies'>();
+  const down = new Error('internal error');
+  await shared.run('feeds', async () => {});
+  await assert.rejects(shared.run('proxies', () => Promise.reject(down)));
+  assert.equal(shared.failure(['feeds']), null);
+  assert.equal(shared.failure(['feeds', 'proxies']), down);
+});
+
+test('a retry of a shared part that succeeds clears its failure', async () => {
+  const shared = createShared<'proxies'>();
+  await assert.rejects(shared.run('proxies', () => Promise.reject(new Error('x'))));
+  await shared.run('proxies', async () => {});
+  assert.equal(shared.failure(['proxies']), null);
+});
+
+test('a reload that fails after a good read keeps what is on screen instead of an error', async () => {
+  const shared = createShared<'feeds'>();
+  await shared.run('feeds', async () => {});
+  await assert.rejects(shared.run('feeds', () => Promise.reject(new Error('offline'))));
+  assert.equal(shared.failure(['feeds']), null);
+});
+
+test('after sign-out a shared part has to be read again', async () => {
+  const shared = createShared<'feeds'>();
+  await shared.run('feeds', async () => {});
+  shared.reset();
+  const down = new Error('down');
+  await assert.rejects(shared.run('feeds', () => Promise.reject(down)));
+  assert.equal(shared.failure(['feeds']), down);
 });

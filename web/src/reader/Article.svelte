@@ -3,6 +3,7 @@
   // enclosures, prev/next pager and the phone action bar. Nothing open: a quiet placeholder.
   import type { EntryDetail, EntrySummary } from '../lib/api/types';
   import { bytes, dateTime, hostname, iso } from '../lib/format';
+  import { fileName, isLongTitle } from '../lib/model/text.ts';
   import { tr } from '../lib/i18n.svelte';
   import { data } from '../lib/stores/data.svelte';
   import { MOD } from '../lib/ui.svelte';
@@ -10,6 +11,7 @@
   import IconButton from '../ui/IconButton.svelte';
   import Failure from '../ui/Failure.svelte';
   import FeedIcon from '../ui/FeedIcon.svelte';
+  import Keys from '../ui/Keys.svelte';
 
   let {
     entry,
@@ -21,6 +23,7 @@
     next,
     pos,
     total,
+    more,
     zen,
     zenBtn = $bindable(),
     onstep,
@@ -43,7 +46,9 @@
     prev?: EntrySummary;
     next?: EntrySummary;
     pos: number;
+    /** Entries loaded so far; `more`: the list has further pages, so that is not the whole list. */
     total: number;
+    more: boolean;
     zen: boolean;
     zenBtn?: HTMLButtonElement;
     onstep: (d: 1 | -1) => void;
@@ -60,6 +65,8 @@
 
   const f = $derived(entry ? data.feedById.get(entry.feed_id) : undefined);
   const readLabel = $derived(entry?.read ? tr('标为未读') : tr('标为已读'));
+  // the author is left out when it only repeats the feed's name
+  const author = $derived(entry?.author && entry.author.trim() !== f?.title.trim() ? entry.author : '');
   // eight lines, in paragraphs of four (the stylesheet shortens every fourth)
   const SK = [0, 1, 2, 3, 4, 5, 6, 7];
 
@@ -94,14 +101,15 @@
 </script>
 
 {#snippet pager(dir: 'prev' | 'next', n: EntrySummary | undefined)}
-  <button type="button" class="pager__link pager__link--{dir}" disabled={!n} onclick={() => onstep(dir === 'next' ? 1 : -1)}
+  <!-- nothing before (or after) this one: the slot stays empty -->
+  {#if n}<button type="button" class="pager__link pager__link--{dir}" onclick={() => onstep(dir === 'next' ? 1 : -1)}
     ><span class="pager__label"
       >{#if dir === 'next'}{tr('下一篇')}<Icon id="arrow-right" />{:else}<Icon id="arrow-left" />{tr('上一篇')}{/if}</span
     ><span
       class="pager__title"
-      dir="auto">{n ? n.title || tr('（无标题）') : tr('没有了')}</span
+      dir="auto">{n.title || tr('（无标题）')}</span
     ></button
-  >
+  >{:else}<span></span>{/if}
 {/snippet}
 
 {#snippet skeleton()}
@@ -122,13 +130,18 @@
   {:else if !entry}
     <div class="blank">
       <Icon id="logo" cls="blank__mark" />
-      <p class="blank__title">{tr('选择一篇文章开始阅读')}</p>
-      {#if data.settings?.keyboard_shortcuts}
-        <ul class="blank__keys">
-          <li><span class="blank__k"><kbd>j</kbd></span><span>{tr('打开下一篇')}</span></li>
-          <li><span class="blank__k"><kbd>{MOD}</kbd><kbd>K</kbd></span><span>{tr('搜索或跳转')}</span></li>
-          <li><span class="blank__k"><kbd>?</kbd></span><span>{tr('全部快捷键')}</span></li>
-        </ul>
+      {#if !data.feeds.length}
+        <!-- nothing to read yet: no hints about moving through articles -->
+        <p class="blank__title">{tr('添加订阅后，文章会显示在这里')}</p>
+      {:else}
+        <p class="blank__title">{tr('选择一篇文章开始阅读')}</p>
+        {#if data.settings?.keyboard_shortcuts}
+          <ul class="blank__keys">
+            <li><span class="blank__k"><Keys keys={['j']} /></span><span>{tr('打开下一篇')}</span></li>
+            <li><span class="blank__k"><Keys keys={[`${MOD}+K`]} /></span><span>{tr('搜索或跳转')}</span></li>
+            <li><span class="blank__k"><Keys keys={['?']} /></span><span>{tr('全部快捷键')}</span></li>
+          </ul>
+        {/if}
       {/if}
     </div>
   {:else}
@@ -136,14 +149,12 @@
     <!-- svelte-ignore a11y_interactive_supports_focus -->
     <header class="artbar" role="toolbar" aria-label={tr('文章工具栏')} bind:this={bar} onkeydown={keys}>
       <button type="button" class="act back-btn" onclick={onclose}><Icon id="chevron-left" /><span class="btn__label">{tr('返回列表')}</span></button>
-      {#if zen}
-        <button type="button" class="act zen-exit" onclick={onzen}><Icon id="chevron-left" /><span class="btn__label">{tr('退出专注')}</span></button>
-      {/if}
       <div class="artbar__nav">
         <IconButton icon="chevron-up" label={tr('上一篇')} key="k" disabled={!prev} onclick={() => onstep(-1)} />
         <IconButton icon="chevron-down" label={tr('下一篇')} key="j" disabled={!next} onclick={() => onstep(1)} />
         <!-- an entry that left the list (read, then the unread list reloaded) has no position in it -->
-        <span class="artbar__pos">{#if pos}{pos} / {total}{/if}</span>
+        <!-- the number loaded so far, with a "+" while more pages exist: never a total the list does not know -->
+        <span class="artbar__pos">{#if pos}{pos} / {total}{more ? '+' : ''}{/if}</span>
       </div>
       <div class="artbar__acts">
         <button type="button" class="act" data-tip={readLabel} data-tip-key="m" aria-keyshortcuts="m" onclick={onread}
@@ -167,7 +178,7 @@
             class:is-on={full}
             aria-pressed={full}
             aria-busy={fullBusy || undefined}
-            data-tip={full ? tr('显示 Feed 原文') : tr('抓取全文')}
+            data-tip={full ? tr('显示订阅原文') : tr('抓取全文')}
             data-tip-key="d"
             aria-keyshortcuts="d"
             onclick={onfull}
@@ -179,6 +190,7 @@
           >
         {/if}
         <span class="artbar__sep" role="separator" aria-orientation="vertical"></span>
+        <!-- the one way into and out of focus reading; pressed while it is on -->
         <IconButton icon="focus" label={tr('专注阅读')} key="f" cls="zen-btn" aria-pressed={zen} bind:el={zenBtn} onclick={onzen} />
       </div>
     </header>
@@ -187,13 +199,13 @@
     <div class="article">
       <header class="article__head">
         {#if f}<a class="article__feed" href="/feed/{f.id}"><FeedIcon feed={f} /><span dir="auto">{f.title}</span></a>{/if}
-        <h1 class="article__title" dir="auto">
+        <h1 class="article__title" class:article__title--long={isLongTitle(entry.title)} dir="auto">
           {#if url}<a href={url} target="_blank" rel="noopener noreferrer">{entry.title || tr('（无标题）')}</a>{:else}{entry.title || tr('（无标题）')}{/if}
         </h1>
         <p class="article__meta">
-          {#if entry.author}<span dir="auto">{entry.author}</span>{/if}
+          {#if author}<span dir="auto">{author}</span>{/if}
           <time datetime={iso(entry.published_at ?? entry.sort_at)}>{dateTime(entry.published_at ?? entry.sort_at)}</time>
-          {#if url}<span>{hostname(url)}</span>{/if}
+          {#if url && hostname(url)}<span>{tr('来自 {host}', { host: hostname(url) })}</span>{/if}
           {#if full}<span>{tr('已抓取全文')}</span>{/if}
         </p>
       </header>
@@ -207,7 +219,7 @@
         />
       {/if}
       {#if fullError}
-        <Failure title={tr('无法抓取全文')} body={tr('{error}。下面显示的仍是 Feed 提供的内容。', { error: fullError })} retry={onfull} />
+        <Failure title={tr('无法抓取全文')} body={tr('{error}。下面显示的仍是订阅提供的内容。', { error: fullError })} retry={onfull} />
       {/if}
       {#if loading}
         {@render skeleton()}
@@ -227,9 +239,13 @@
         <section class="enclosures">
           <h2>{tr('附件')}</h2>
           {#each entry.enclosures as x (x.url)}
+            <!-- the file's name first; its type, size and host are notes -->
+            {@const name = fileName(x.url)}
             <a class="enclosure" href={x.url} target="_blank" rel="noopener noreferrer"
-              ><Icon id="paperclip" /><span class="enclosure__name">{x.type || tr('附件')}</span><span class="muted">{hostname(x.url)}</span
-              >{#if x.length}<span class="muted">{bytes(x.length)}</span>{/if}</a
+              ><Icon id="paperclip" /><span class="enclosure__name" dir="auto">{name || x.type || tr('附件')}</span
+              >{#if name && x.type}<span class="muted">{x.type}</span>{/if}{#if x.length}<span class="muted">{bytes(x.length)}</span>{/if}<span
+                class="muted">{hostname(x.url)}</span
+              ></a
             >
           {/each}
         </section>

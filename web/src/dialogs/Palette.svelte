@@ -6,8 +6,9 @@
   import { phone, router } from '../lib/router.svelte';
   import { data } from '../lib/stores/data.svelte';
   import { shell } from '../lib/stores/shell.svelte';
-  import { applyTheme, NEXT_THEME, theme, THEME_ICON, THEME_NAME } from '../lib/theme.svelte';
+  import { applyTheme, NEXT_THEME, theme, THEME_ICON, type Theme } from '../lib/theme.svelte';
   import Icon from '../ui/Icon.svelte';
+  import Keys from '../ui/Keys.svelte';
   import Modal from '../ui/Modal.svelte';
   import FeedIcon from '../ui/FeedIcon.svelte';
 
@@ -20,6 +21,9 @@
     keys?: string[];
     run: () => void;
   }
+
+  /** The command names the theme it switches to, not the one in use. */
+  const SWITCH_TO: Record<Theme, string> = { light: '切换到浅色主题', dark: '切换到深色主题', system: '改为跟随系统主题' };
 
   let q = $state('');
   let active = $state(0);
@@ -50,7 +54,7 @@
     const to = tr('转到');
     const all: (Cmd | false)[] = [
       { group: act, icon: 'plus', label: tr('添加订阅'), run: () => shell.open('add') },
-      !!r?.canMarkAll() && { group: act, icon: 'check-all', label: tr('全部标为已读'), keys: ['Shift', 'A'], run: then(r.markAll) },
+      !!r?.canMarkAll() && { group: act, icon: 'check-all', label: tr('全部标为已读'), keys: ['Shift+A'], run: then(r.markAll) },
       !!r && { group: act, icon: 'refresh', label: tr('刷新列表'), keys: ['r'], run: then(r.reload) },
       !!r?.hasEntry() && {
         group: act,
@@ -62,13 +66,13 @@
       {
         group: act,
         icon: THEME_ICON[next],
-        label: tr('切换主题：{theme}', { theme: tr(THEME_NAME[next]) }),
+        label: tr(SWITCH_TO[next]),
         run: then(() => applyTheme(next)),
       },
       { group: act, icon: 'keyboard', label: tr('键盘快捷键'), keys: ['?'], run: () => shell.open('help') },
-      { group: to, icon: 'inbox', label: tr('未读'), keys: ['g', 'u'], run: () => go('/unread') },
-      { group: to, icon: 'list', label: tr('全部'), keys: ['g', 'a'], run: () => go('/all') },
-      { group: to, icon: 'star', label: tr('星标'), keys: ['g', 's'], run: () => go('/starred') },
+      { group: to, icon: 'inbox', label: tr('未读'), keys: ['g u'], run: () => go('/unread') },
+      { group: to, icon: 'list', label: tr('全部'), keys: ['g a'], run: () => go('/all') },
+      { group: to, icon: 'star', label: tr('星标'), keys: ['g s'], run: () => go('/starred') },
       { group: to, icon: 'settings', label: tr('设置'), run: () => go(phone() ? '/settings' : '/settings/feeds') },
       !!data.problems.length && { group: to, icon: 'alert', label: tr('异常订阅'), run: () => go('/settings/feeds?status=problems') },
       ...data.folders.map(
@@ -128,6 +132,7 @@
       class="palette__input"
       type="text"
       role="combobox"
+      aria-label={tr('搜索或跳转')}
       aria-expanded="true"
       aria-controls="cmd-list"
       aria-autocomplete="list"
@@ -160,7 +165,7 @@
             {#if c.feed}<FeedIcon feed={c.feed} />{:else}<Icon id={c.icon ?? 'dot'} />{/if}
             <span class="palette__text" dir="auto">{c.label}</span>
             {#if c.meta}<span class="palette__meta">{c.meta}</span>{/if}
-            {#if c.keys}<span class="palette__keys">{#each c.keys as k (k)}<kbd>{k}</kbd>{/each}</span>{/if}
+            {#if c.keys}<span class="palette__keys"><Keys keys={c.keys} /></span>{/if}
           </div>
         {/each}
       </div>

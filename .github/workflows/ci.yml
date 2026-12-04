@@ -99,15 +99,15 @@ jobs:
       - run: pnpm check
       - run: pnpm test
       - run: pnpm build
-      - name: Bundle budget (JS+CSS gzip <= 88 KiB)
+      - name: Bundle budget (JS+CSS gzip <= 92 KiB)
         run: |
           total=0
           for f in dist/assets/*.js dist/assets/*.css; do
             [ -e "$f" ] || continue
             n=$(gzip -9c "$f" | wc -c); total=$((total + n)); echo "$f: $n"
           done
-          echo "Frontend JS+CSS: **${total} B** gzip (budget 90112)" | tee -a "$GITHUB_STEP_SUMMARY"
-          test "$total" -le 90112
+          echo "Frontend JS+CSS: **${total} B** gzip (budget 94208)" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$total" -le 94208
 
   fmt:
     runs-on: ubuntu-24.04

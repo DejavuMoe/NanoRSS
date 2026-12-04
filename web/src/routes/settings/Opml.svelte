@@ -62,11 +62,11 @@
 
 <svelte:document ondragover={dragover} ondragleave={dragleave} ondrop={drop} />
 
-<PageHead title="OPML" desc={tr('从其他阅读器迁入或迁出订阅。')} />
+<PageHead title="OPML" desc={tr('从其他阅读器迁入或迁出订阅')} />
 <Group title={tr('导入')} pad note={tr('已存在的订阅会被跳过；导入的订阅会在后台陆续抓取。文件夹按 OPML 中最近的分类创建。')}>
   <label class="dropzone" class:is-drag={over}
     ><Icon id="file-up" cls="dropzone__icon" /><strong>{over ? tr('松开以导入') : tr('选择 OPML 文件，或把文件拖到这里')}</strong><span
-      >{#if busy}<span class="spinner" aria-hidden="true"></span>{tr('正在导入…')}{:else}{tr('UTF-8，最大 2 MiB')}{/if}</span
+      >{#if busy}<span class="spinner" aria-hidden="true"></span>{tr('正在导入…')}{:else}{tr('UTF-8 · 最大 2 MiB')}{/if}</span
     ><input class="sr" type="file" accept=".opml,.xml,text/x-opml,application/xml,text/xml"
       onchange={(ev) => {
         const input = ev.currentTarget;
@@ -81,7 +81,7 @@
     <Notice
       kind="ok"
       role="status"
-      title={tr('新增 {imported} 个，已存在 {existing} 个，失败 {failed} 个。', { imported: stats.imported, existing: stats.existing, failed: stats.failed.length })}
+      title={tr('新增 {imported} 个 · 已存在 {existing} 个 · 失败 {failed} 个', { imported: stats.imported, existing: stats.existing, failed: stats.failed.length })}
     >
       {#each stats.failed as f (f.url)}<span class="mono">{f.url} — {f.error}</span>{/each}
     </Notice>

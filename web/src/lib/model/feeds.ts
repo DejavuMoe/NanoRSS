@@ -100,7 +100,7 @@ export interface FeedForm {
   title: string;
   folder: string;
   net: string;
-  /** minutes; 0 or null follows how often the feed updates */
+  /** minutes; null (or 0) is adaptive: the server follows how often the feed updates */
   interval: number | null;
   enabled: boolean;
   fulltext: boolean;
@@ -114,12 +114,19 @@ export function feedForm(f: Feed): FeedForm {
     title: f.user_title ?? '',
     folder: f.folder_id == null ? '' : String(f.folder_id),
     net: networkValue(f.proxy_mode, f.proxy_id),
-    interval: f.interval_override ? f.interval_override / 60 : 0,
+    interval: f.interval_override ? f.interval_override / 60 : null,
     enabled: f.enabled,
     fulltext: f.fulltext,
     ua: f.user_agent ?? '',
   };
 }
+
+/** The interval box of the editor: adaptive (empty, switched off) or a fixed number of minutes. */
+export const intervalFixed = (form: Pick<FeedForm, 'interval'>): boolean => !!form.interval;
+
+/** Switching between adaptive and fixed: a fixed interval starts from the default one (seconds), in minutes. */
+export const intervalFor = (fixed: boolean, defaultSeconds: number | undefined): number | null =>
+  fixed ? Math.max(5, Math.round((defaultSeconds ?? 3600) / 60)) : null;
 
 /** The form as it is sent: the address and the User-Agent without the spaces around them. */
 export const trimmed = (form: FeedForm): FeedForm => ({ ...form, url: form.url.trim(), ua: form.ua.trim() });

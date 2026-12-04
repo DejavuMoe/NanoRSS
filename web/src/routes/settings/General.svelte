@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { api } from '../../lib/api/client';
   import type { Backup, Settings, SystemStatus } from '../../lib/api/types';
-  import { errorText } from '../../lib/errors';
+  import { errorDetail, errorText } from '../../lib/errors';
   import { bytes, dateTime } from '../../lib/format';
   import { i18n, tr, type LangPref } from '../../lib/i18n.svelte';
   import { known } from '../../lib/model/drafts.ts';
@@ -88,6 +88,15 @@
 </script>
 
 <PageHead title={tr('通用')} />
+<!-- The page waits for the system status: its warnings are the first thing under the title, and must not push
+     the page down when they arrive. -->
+{#if sys.state.is === 'loading'}
+  <p class="sr" role="status">{tr('加载中…')}</p>
+  <div class="group__card" aria-hidden="true">
+    {#each [0, 1, 2, 3] as i (i)}<div class="srow"><span class="skeleton skeleton--label"></span><span class="skeleton skeleton--control"></span></div>{/each}
+  </div>
+{:else}
+{#each status?.warnings ?? [] as w (w)}<Notice kind="warn" body={tr(WARN[w])} />{/each}
 <Group title={tr('界面')}>
   <Srow label={tr('主题')}>
     <Seg
@@ -130,18 +139,21 @@
     <Srow id="g-interval" label={tr('默认抓取间隔')} hint={tr('实际间隔会按订阅更新频率自适应')} error={v.errors['g-interval']}>
       <NumInput id="g-interval" unit={tr('分钟')} min="5" max="1440" required bind:value={s.default_interval} />
     </Srow>
-    <Srow id="g-proxy" label={tr('默认代理')} hint={tr('订阅没有单独设置网络时使用')}>
+    <Srow id="g-proxy" label={tr('默认网络')} hint={tr('订阅的网络为「跟随默认设置」时使用')}>
       <Dropdown id="g-proxy" options={proxyOpts} bind:value={s.proxy} />
     </Srow>
     <!-- a long value: the control takes a line of its own under the label -->
-    <Srow id="g-ua" label="User-Agent" hint={tr('抓取时向站点表明身份。留空使用默认值，订阅可以单独设置')} error={v.errors['g-ua']} cls="srow--wide">
+    <!-- what an empty box sends is said in the hint, not drawn in the box as if it were typed -->
+    <Srow id="g-ua" label="User-Agent" error={v.errors['g-ua']} cls="srow--wide">
+      {#snippet hint()}
+        <Rich text={tr('抓取时向站点表明身份，订阅可以单独设置。留空则使用 {ua}')}><code>{data.settings!.default_user_agent}</code></Rich>
+      {/snippet}
       <input
         class="input input--mono"
         id="g-ua"
         maxlength="512"
         pattern="[ -~]*"
         data-pattern-msg={tr('只能使用英文字母、数字和常见符号')}
-        placeholder={data.settings!.default_user_agent}
         autocorrect="off"
         autocapitalize="none"
         spellcheck="false"
@@ -154,11 +166,11 @@
       bind:checked={s.fetch_favicons}
     />
   </Group>
-  <Group title={tr('数据保留')} note={tr('星标文章永不清理。')}>
-    <Srow id="g-read" label={tr('已读文章')} error={v.errors['g-read']}>
+  <Group title={tr('数据保留')} note={tr('星标文章永不清理')}>
+    <Srow id="g-read" label={tr('已读文章保留')} error={v.errors['g-read']}>
       <NumInput id="g-read" unit={tr('天')} min="1" max="3650" required bind:value={s.retain_read_days} />
     </Srow>
-    <Srow id="g-unread" label={tr('未读文章')} error={v.errors['g-unread']}>
+    <Srow id="g-unread" label={tr('未读文章保留')} error={v.errors['g-unread']}>
       <NumInput id="g-unread" unit={tr('天')} min="1" max="3650" required bind:value={s.retain_unread_days} />
     </Srow>
   </Group>
@@ -174,9 +186,7 @@
   onsave={save}
   bind:text={saveText}
 />
-{#each status?.warnings ?? [] as w (w)}<Notice kind="warn" body={tr(WARN[w])} />{/each}
-{#if sys.state.is !== 'loading'}
-  <Group title={tr('系统')}>
+<Group title={tr('系统')}>
     {#if status}
       <ValueRow label={tr('版本')}>
         <a class="link" href="{REPO}/releases/tag/v{status.version}" target="_blank" rel="noopener noreferrer">{status.version}<Icon id="external" /></a>
@@ -186,7 +196,7 @@
       <ValueRow label={tr('正在抓取')} value={tr('{n} 个订阅', { n: status.fetching })} />
     {:else if sys.state.is === 'failed'}
       <!-- the status could not be read: say so in its place. Backing up does not depend on it and stays. -->
-      <div class="srow"><Failure title={tr('无法读取系统状态')} body={errorText(sys.state.error)} retry={() => sys.load()} /></div>
+      <div class="srow"><Failure title={tr('无法读取系统状态')} body={errorText(sys.state.error)} detail={errorDetail(sys.state.error)} retry={() => sys.load()} /></div>
     {/if}
     <Srow label={tr('备份数据库')}>
       {#snippet hint()}

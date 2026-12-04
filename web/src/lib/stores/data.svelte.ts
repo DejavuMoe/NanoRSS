@@ -4,6 +4,11 @@ import { api } from '../api/client';
 import type { Counters, Feed, Folder, Proxy, Settings, SystemStatus } from '../api/types';
 import { latest } from '../model/async.ts';
 import { hasProblem } from '../model/feeds.ts';
+import { createShared } from '../model/load.ts';
+
+/** The parts of the shared data; a view names the ones it needs (`failure`). */
+export type Part = 'folders' | 'feeds' | 'counters' | 'settings' | 'proxies';
+const PARTS: Part[] = ['folders', 'feeds', 'counters', 'settings', 'proxies'];
 
 /** How often queued fetches are looked at, and for how long at most. */
 const WATCH_EVERY = 2500;
@@ -24,12 +29,35 @@ class Data {
   /** Feeds that failed their last fetch or were paused. */
   problems = $derived(this.feeds.filter(hasProblem));
 
-  async loadAll(): Promise<void> {
-    await Promise.all([this.loadFolders(), this.loadFeeds(), this.loadCounters(), this.loadSettings(), this.loadProxies()]);
+  /** Which parts could not be read (and never were): see `createShared`. */
+  #shared = $state(createShared<Part>());
+
+  /** The error of the first of `parts` that could not be read, or null. */
+  failure(parts: readonly Part[]): unknown {
+    return this.#shared.failure(parts);
+  }
+
+  /** Read the given parts (all by default). Settles when each has answered; a part that failed is recorded, not thrown. */
+  async loadAll(parts: readonly Part[] = PARTS): Promise<void> {
+    const load: Record<Part, () => Promise<void>> = {
+      folders: () => this.loadFolders(),
+      feeds: () => this.loadFeeds(),
+      counters: () => this.loadCounters(),
+      settings: () => this.loadSettings(),
+      proxies: () => this.loadProxies(),
+    };
+    await Promise.allSettled(parts.map((p) => load[p]()));
+  }
+
+  /** Signed out: what was read for that session is gone. */
+  reset(): void {
+    this.#shared.reset();
   }
 
   async loadProxies(): Promise<void> {
-    this.proxies = await api<Proxy[]>('GET', '/proxies');
+    await this.#shared.run('proxies', async () => {
+      this.proxies = await api<Proxy[]>('GET', '/proxies');
+    });
   }
 
   /** 0: idle, 1: following queued fetches, 2: asked again meanwhile. */
@@ -85,27 +113,35 @@ class Data {
   #counterLoads = latest();
 
   async loadFolders(): Promise<void> {
-    this.folders = await api<Folder[]>('GET', '/folders');
+    await this.#shared.run('folders', async () => {
+      this.folders = await api<Folder[]>('GET', '/folders');
+    });
   }
 
   async loadFeeds(): Promise<void> {
     const current = this.#feedLoads.begin();
-    const feeds = await api<Feed[]>('GET', '/feeds');
-    if (current()) this.feeds = feeds.filter((f) => !this.#gone.has(f.id));
+    await this.#shared.run('feeds', async () => {
+      const feeds = await api<Feed[]>('GET', '/feeds');
+      if (current()) this.feeds = feeds.filter((f) => !this.#gone.has(f.id));
+    });
   }
 
   async loadSettings(): Promise<void> {
-    this.settings = await api<Settings>('GET', '/settings');
+    await this.#shared.run('settings', async () => {
+      this.settings = await api<Settings>('GET', '/settings');
+    });
   }
 
   async loadCounters(): Promise<void> {
     const current = this.#counterLoads.begin();
-    const c = await api<Counters>('GET', '/counters');
-    if (!current()) return;
-    this.unread = c.unread;
-    this.starred = c.starred;
-    this.feedUnread = Object.fromEntries(c.feeds.map((f) => [f.id, f.unread]));
-    this.folderUnread = Object.fromEntries(c.folders.map((f) => [f.id, f.unread]));
+    await this.#shared.run('counters', async () => {
+      const c = await api<Counters>('GET', '/counters');
+      if (!current()) return;
+      this.unread = c.unread;
+      this.starred = c.starred;
+      this.feedUnread = Object.fromEntries(c.feeds.map((f) => [f.id, f.unread]));
+      this.folderUnread = Object.fromEntries(c.folders.map((f) => [f.id, f.unread]));
+    });
   }
 
   feedsIn(folderId: number | null): Feed[] {

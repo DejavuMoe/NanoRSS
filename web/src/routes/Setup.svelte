@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { ApiError } from '../lib/api/client';
   import { errorText } from '../lib/errors';
   import { tr } from '../lib/i18n.svelte';
   import { session } from '../lib/stores/session.svelte';
@@ -19,15 +20,21 @@
   const creating = new Task();
   let error = $state<string | null>(null);
 
+  /** A server error about one field is shown under that field, not at the foot of the form. */
+  const FIELD_OF: Record<string, string> = { invalid_setup_token: 's-token', weak_password: 's-pass' };
+
   function submit(e: SubmitEvent): void {
     e.preventDefault();
+    // the last attempt's answer goes first, so it never stands next to an error about this attempt
+    error = null;
     if (!v.check(form)) return;
     void creating.run(async () => {
-      error = null;
       try {
         await session.setup(token.trim(), username.trim(), password);
       } catch (err) {
-        error = errorText(err);
+        const field = err instanceof ApiError ? FIELD_OF[err.code] : undefined;
+        if (field) v.fail(field, errorText(err));
+        else error = errorText(err);
       }
     });
   }
@@ -36,10 +43,10 @@
 <main class="auth">
   <form method="post" novalidate class="auth__card" bind:this={form} use:v.attach onsubmit={submit}>
     <div class="auth__head">
-      <a class="auth__mark" href="/" aria-label="NanoRSS"><Icon id="logo" /></a>
+      <span class="auth__mark" aria-hidden="true"><Icon id="logo" /></span>
       <h1>{tr('初始化 NanoRSS')}</h1>
       <p>
-        <Rich text={tr('一次性设置令牌已打印在服务启动日志中（{name}）。')}><code>setup_token</code></Rich>
+        <Rich text={tr('一次性设置令牌在服务的启动日志里，是 {name} 后面的那串字符')}><code>setup_token=</code></Rich>
       </p>
     </div>
     <Field id="s-token" label={tr('设置令牌')} error={v.errors['s-token']}>

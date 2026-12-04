@@ -1,6 +1,7 @@
 <script lang="ts">
-  // What can be done to the picked subscriptions at once: one toolbar docked at the bottom of the page, and the
-  // dialog that confirms unsubscribing many. Results are said in the bar's own text.
+  // What can be done to the picked subscriptions at once: one toolbar docked at the bottom of the page. Results are
+  // said in the bar's own text. Unsubscribing many is confirmed in place, like one subscription or a folder: the
+  // button turns into Cancel / Confirm over its neighbours, and the bar's text keeps saying how many are picked.
   import { api } from '../../lib/api/client';
   import type { Feed } from '../../lib/api/types';
   import { errorText } from '../../lib/errors';
@@ -9,13 +10,10 @@
   import { folderOptions, networkOptions } from '../../lib/options';
   import { data } from '../../lib/stores/data.svelte';
   import { Task } from '../../lib/task.svelte';
-  import { announce, flash, flashes, toast } from '../../lib/ui.svelte';
-  import { Validator } from '../../lib/validate.svelte';
+  import { announce, flash, flashes } from '../../lib/ui.svelte';
+  import Confirm from '../../ui/Confirm.svelte';
   import Dropdown from '../../ui/Dropdown.svelte';
-  import FeedIcon from '../../ui/FeedIcon.svelte';
-  import Field from '../../ui/Field.svelte';
   import IconButton from '../../ui/IconButton.svelte';
-  import Modal from '../../ui/Modal.svelte';
 
   let {
     picked,
@@ -29,13 +27,13 @@
     ongone: (feeds: Feed[]) => void;
   } = $props();
 
-  /** Unsubscribing this many at once asks for the number to be typed. */
-  const BULK_GATE = 10;
-  // pausing needs a feed that runs, resuming one that is paused
+  // stopping needs a feed that runs, resuming one that is stopped
   const canPause = $derived(picked.some((f) => f.enabled));
   const canResume = $derived(picked.some((f) => !f.enabled));
 
   const ids = (): number[] => picked.map((f) => f.id);
+  // the bar's text is where a result is said, a failure too: the bar is where the action was taken
+  const failed = (e: unknown): void => flash('bulk', tr('操作失败：{error}', { error: errorText(e) }), 5000);
   async function bulk(body: Record<string, unknown>, done: (n: number) => string): Promise<void> {
     try {
       const feeds = await api<Feed[]>('PATCH', '/feeds/bulk', { ids: ids(), ...body });
@@ -43,16 +41,16 @@
       if (body.enabled === true || 'proxy_mode' in body) data.watchFetches();
       flash('bulk', done(feeds.length), 3200);
     } catch (e) {
-      toast(errorText(e));
+      failed(e);
     }
   }
   const moveTo = (value: string): Promise<void> =>
     bulk({ folder_id: folderId(value) }, (n) =>
-      tr('已将 {n} 个订阅移动到「{name}」', { n, name: value ? (data.folderById.get(Number(value))?.name ?? '') : tr('未分类') }),
+      tr('已将 {n} 个订阅移到「{name}」', { n, name: value ? (data.folderById.get(Number(value))?.name ?? '') : tr('未分类') }),
     );
-  const setNetwork = (value: string): Promise<void> => bulk(network(value), (n) => tr('已更新 {n} 个订阅的网络设置', { n }));
+  const setNetwork = (value: string): Promise<void> => bulk(network(value), (n) => tr('已更新 {n} 个订阅的网络', { n }));
   const setEnabled = (on: boolean): Promise<void> =>
-    bulk({ enabled: on }, (n) => (on ? tr('已恢复 {n} 个订阅，正在抓取', { n }) : tr('已暂停 {n} 个订阅', { n })));
+    bulk({ enabled: on }, (n) => (on ? tr('已恢复 {n} 个订阅，正在抓取', { n }) : tr('已停用 {n} 个订阅', { n })));
   const refreshing = new Task();
   const bulkRefresh = (): Promise<unknown> =>
     refreshing.run(async () => {
@@ -61,33 +59,22 @@
         data.watchFetches();
         flash('bulk', tr('已将 {n} 个订阅加入抓取队列', { n: picked.length }), 3200);
       } catch (e) {
-        toast(errorText(e));
+        failed(e);
       }
     });
 
-  // Many at once is heavier than one: a dialog that lists what will go, focus on Cancel, and from BULK_GATE up the number typed.
-  const bv = new Validator();
-  let bulkForm = $state<HTMLFormElement>();
-  let bulkOpen = $state(false);
-  const bulkGoing = new Task();
-  let typed = $state('');
-  function bulkUnsubscribe(ev: SubmitEvent): void {
-    ev.preventDefault();
+  async function unsubscribe(): Promise<void> {
     const gone = picked;
     if (!gone.length) return;
-    if (gone.length >= BULK_GATE && typed.trim() !== String(gone.length)) return bv.fail('bulk-n', tr('请输入 {n}', { n: gone.length }));
-    void bulkGoing.run(async () => {
-      try {
-        await api('POST', '/feeds/bulk/delete', { ids: gone.map((f) => f.id) });
-        data.removeFeeds(gone.map((f) => f.id));
-        bulkOpen = false;
-        void data.loadCounters();
-        ongone(gone);
-        announce(tr('已退订 {n} 个订阅，文章已删除', { n: gone.length }));
-      } catch (e) {
-        toast(errorText(e));
-      }
-    });
+    try {
+      await api('POST', '/feeds/bulk/delete', { ids: gone.map((f) => f.id) });
+      data.removeFeeds(gone.map((f) => f.id));
+      void data.loadCounters();
+      ongone(gone);
+      announce(tr('已退订 {n} 个订阅，文章已删除', { n: gone.length }));
+    } catch (e) {
+      failed(e);
+    }
   }
 </script>
 
@@ -103,7 +90,7 @@
         <Dropdown id="bulk-net" cls="dd--menu" menuLabel={tr('网络')} options={networkOptions()} onchange={setNetwork} />
         <span class="bulkbar__sep" aria-hidden="true"></span>
         <button type="button" class="btn btn--sm btn--quiet" aria-disabled={!canPause || undefined} onclick={() => canPause && setEnabled(false)}
-          >{tr('暂停抓取')}</button
+          >{tr('停用抓取')}</button
         >
         <button type="button" class="btn btn--sm btn--quiet" aria-disabled={!canResume || undefined} onclick={() => canResume && setEnabled(true)}
           >{tr('恢复抓取')}</button
@@ -112,60 +99,15 @@
           >{tr('立即刷新')}</button
         >
         <span class="bulkbar__sep" aria-hidden="true"></span>
-        <button
-          type="button"
-          class="btn btn--sm btn--quiet btn--danger"
-          aria-haspopup="dialog"
-          onclick={() => {
-            typed = '';
-            bv.reset();
-            bulkOpen = true;
-          }}>{tr('退订')}</button
+        <Confirm
+          key="bulk-unsub"
+          cls="btn btn--sm btn--quiet btn--danger"
+          confirm={tr('确认退订')}
+          note={tr('{n} 个订阅的文章和阅读记录会一并删除', { n: picked.length })}
+          run={unsubscribe}>{tr('退订')}</Confirm
         >
       </div>
-      <IconButton
-        icon="x"
-        label={tr('取消选择')}
-        cls="bulkbar__close"
-        onclick={onclear}
-      />
+      <IconButton icon="x" label={tr('取消选择')} cls="bulkbar__close" onclick={onclear} />
     </div>
   </div>
 {/if}
-
-<Modal
-  open={bulkOpen}
-  labelledby="bulk-title"
-  dismissable={!bulkGoing.busy}
-  onclose={() => (bulkOpen = false)}
-  onopen={(d) => d.querySelector<HTMLElement>('[data-cancel]')?.focus()}
->
-  <form method="post" novalidate class="dialog__form" bind:this={bulkForm} use:bv.attach onsubmit={bulkUnsubscribe}>
-    <div class="dialog__head">
-      <h1 id="bulk-title">{tr('退订 {n} 个订阅？', { n: picked.length })}</h1>
-      <IconButton icon="x" label={tr('关闭')} key="Esc" onclick={() => (bulkOpen = false)} />
-    </div>
-    <div class="dialog__body">
-      <p class="dialog__lead">{tr('这些订阅的文章和阅读记录会一并删除，无法撤销。')}</p>
-      <ul class="namelist" aria-label={tr('将要退订的订阅')}>
-        {#each picked as f (f.id)}<li><FeedIcon feed={f} /><span dir="auto">{f.title}</span></li>{/each}
-      </ul>
-      {#if picked.length >= BULK_GATE}
-        <Field
-          id="bulk-n"
-          label={tr('输入 {n} 确认', { n: picked.length })}
-          hint={tr('一次退订 {min} 个或更多时需要', { min: BULK_GATE })}
-          error={bv.errors['bulk-n']}
-        >
-          <input class="input" id="bulk-n" inputmode="numeric" autocomplete="off" maxlength="6" bind:value={typed} />
-        </Field>
-      {/if}
-    </div>
-    <div class="dialog__foot">
-      <button type="button" class="btn" data-cancel onclick={() => (bulkOpen = false)}>{tr('取消')}</button>
-      <button class="btn btn--danger-solid" aria-busy={bulkGoing.busy || undefined}
-        >{tr('退订 {n} 个订阅', { n: picked.length })}</button
-      >
-    </div>
-  </form>
-</Modal>

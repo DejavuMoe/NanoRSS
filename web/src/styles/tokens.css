@@ -38,6 +38,7 @@
   /* status (the only colour) */
   --danger: #b42a22;
   --on-danger: #ffffff;
+  --danger-fill: #b42a22;  /* a destructive confirm button: in the dark theme dimmer than --danger, which is text */
   --danger-wash: #fcecea;
   --warn: #8a5200;
   --warn-wash: #fcf2e1;
@@ -123,6 +124,7 @@
   --t-fast: 120ms;      /* press, small indicators */
   --t-med: 200ms;       /* surfaces appearing, things that travel inside a control */
   --t-slow: 320ms;      /* a whole view sliding (phone settings levels) */
+  --t-spin: 0.8s;       /* one turn of every spinner */
 
   /* ---- layers (above them: the browser's top layer, for dialogs, menus, tooltips and toasts) ---- */
   --z-raised: 1;        /* a sticky label, an armed confirmation over its row */
@@ -149,12 +151,12 @@
     --canvas: #1e2024; --surface: #24262b; --raised: #2c2e35; --sunken: #2d2f36; --selected: #363942;
     --scrim: rgb(0 0 0 / 0.5);
     --ink: #e3e4e8; --ink-2: #b4b7bf; --ink-3: #a1a5af; --line: #373a42; --line-strong: #858a94; --line-control: #4a4d56;
-    --primary: #dfe0e5; --primary-hover: #eeeff2; --on-primary: #1e2024; --focus: #e3e4e8;
-    --danger: #ef958b; --on-danger: #23110f; --danger-wash: #40282a; --warn: #dfb56c; --warn-wash: #3b3120; --ok: #84c798; --ok-wash: #24362d;
+    --primary: #9fa3ad; --primary-hover: #afb3bc; --on-primary: #1a1c20; --focus: #e3e4e8;
+    --danger: #ef958b; --on-danger: #23110f; --danger-fill: #c0716a; --danger-wash: #40282a; --warn: #dfb56c; --warn-wash: #3b3120; --ok: #84c798; --ok-wash: #24362d;
     --read-ink: #cfd1d7;
     --shadow-pop: 0 0 0 1px rgb(255 255 255 / 0.08), 0 12px 32px -8px rgb(0 0 0 / 0.5);
     --shadow-drawer: 0 0 0 1px rgb(255 255 255 / 0.08), 0 16px 48px rgb(0 0 0 / 0.5);
-    --pill: var(--raised); --shadow-pill: 0 0 0 1px rgb(255 255 255 / 0.07), 0 1px 2px rgb(0 0 0 / 0.3);
+    --pill: #3e414b; --shadow-pill: 0 0 0 1px rgb(255 255 255 / 0.07), 0 1px 2px rgb(0 0 0 / 0.3);
   }
 }
 :root[data-theme='dark'] {
@@ -162,12 +164,12 @@
   --canvas: #1e2024; --surface: #24262b; --raised: #2c2e35; --sunken: #2d2f36; --selected: #363942;
   --scrim: rgb(0 0 0 / 0.5);
   --ink: #e3e4e8; --ink-2: #b4b7bf; --ink-3: #a1a5af; --line: #373a42; --line-strong: #858a94; --line-control: #4a4d56;
-  --primary: #dfe0e5; --primary-hover: #eeeff2; --on-primary: #1e2024; --focus: #e3e4e8;
-  --danger: #ef958b; --on-danger: #23110f; --danger-wash: #40282a; --warn: #dfb56c; --warn-wash: #3b3120; --ok: #84c798; --ok-wash: #24362d;
+  --primary: #9fa3ad; --primary-hover: #afb3bc; --on-primary: #1a1c20; --focus: #e3e4e8;
+  --danger: #ef958b; --on-danger: #23110f; --danger-fill: #c0716a; --danger-wash: #40282a; --warn: #dfb56c; --warn-wash: #3b3120; --ok: #84c798; --ok-wash: #24362d;
   --read-ink: #cfd1d7;
   --shadow-pop: 0 0 0 1px rgb(255 255 255 / 0.08), 0 12px 32px -8px rgb(0 0 0 / 0.5);
   --shadow-drawer: 0 0 0 1px rgb(255 255 255 / 0.08), 0 16px 48px rgb(0 0 0 / 0.5);
-  --pill: var(--raised); --shadow-pill: 0 0 0 1px rgb(255 255 255 / 0.07), 0 1px 2px rgb(0 0 0 / 0.3);
+  --pill: #3e414b; --shadow-pill: 0 0 0 1px rgb(255 255 255 / 0.07), 0 1px 2px rgb(0 0 0 / 0.3);
 }
 
 /* Touch: one 44px target for every control, whatever size it has with a pointer. */

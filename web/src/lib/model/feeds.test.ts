@@ -10,6 +10,8 @@ import {
   hasProblem,
   health,
   hidden,
+  intervalFixed,
+  intervalFor,
   moved,
   network,
   networkValue,
@@ -139,7 +141,7 @@ test('a network choice converts both ways', () => {
 });
 
 test('the editor shows what the feed has: its own title or none, minutes, the route as a choice', () => {
-  assert.deepEqual(feedForm(stored()), { url: 'https://example.test/feed.xml', title: '', folder: '', net: 'inherit', interval: 0, enabled: true, fulltext: false, ua: '' });
+  assert.deepEqual(feedForm(stored()), { url: 'https://example.test/feed.xml', title: '', folder: '', net: 'inherit', interval: null, enabled: true, fulltext: false, ua: '' });
   const f = stored({ user_title: 'Mine', folder_id: 7, proxy_mode: 'proxy', proxy_id: 4, interval_override: 5400, enabled: false, fulltext: true, user_agent: 'Reader/1.0' });
   assert.deepEqual(feedForm(f), { url: f.url, title: 'Mine', folder: '7', net: 'p4', interval: 90, enabled: false, fulltext: true, ua: 'Reader/1.0' });
 });
@@ -205,6 +207,19 @@ test('subscribe again: the same address, folder, route and title, then full text
   assert.equal(resubscription(stored(), true).then, null);
   // each of the four settings alone is enough to need it
   for (const over of [{ interval_override: 600 }, { fulltext: true }, { user_agent: 'x' }, { enabled: false }]) assert.notEqual(resubscription(stored(over), true).then, null);
+});
+
+test('interval: adaptive is an empty box, never "every 0 minutes"; a fixed one starts from the default', () => {
+  assert.equal(feedForm(stored()).interval, null);
+  assert.equal(intervalFixed(feedForm(stored())), false);
+  assert.equal(intervalFixed(feedForm(stored({ interval_override: 5400 }))), true);
+  assert.equal(intervalFor(true, 1800), 30);
+  assert.equal(intervalFor(true, undefined), 60);
+  // never below the smallest interval the box accepts
+  assert.equal(intervalFor(true, 60), 5);
+  assert.equal(intervalFor(false, 1800), null);
+  // adaptive is sent as no override
+  assert.equal(feedPatch(trimmed(feedForm(stored())), stored()).interval, null);
 });
 
 test('health: one word for the state column, the reason for the line under the name', () => {
