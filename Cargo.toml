@@ -70,8 +70,8 @@ opt-level = 3
 [profile.release.package.blake2]
 opt-level = 3
 
-# Pull-request builds: same code, thin LTO and parallel codegen so the image
-# checks run sooner. master and release tags always use `release`.
+# The scale test only (`cargo test --profile ci -- --ignored scale_`): thin LTO
+# and parallel codegen; its timings are SQLite-bound. Every binary is `release`.
 [profile.ci]
 inherits = "release"
 lto = "thin"
