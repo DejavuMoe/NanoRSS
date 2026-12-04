@@ -200,7 +200,7 @@ test('add dialog', async () => {
   await page.locator('#add-url').press('Enter');
   await snap('dialog-add-searching', { loading: true });
   await release();
-  await expect(page.locator('input[name="candidate"]')).toHaveCount(1);
+  await expect(page.locator('dialog[open] .choice--only')).toHaveCount(1);
   await snap('dialog-add-found');
   await page.locator('dialog[open] .dialog__foot .btn--primary').click();
   await expect(page.locator('dialog[open]')).toHaveCount(0);
