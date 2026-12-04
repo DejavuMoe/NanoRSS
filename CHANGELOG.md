@@ -6,6 +6,8 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-05
+
 ### English
 
 **Performance**
@@ -26,7 +28,7 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 - When a feed changed, about half of its entries with images were counted as updated and rewritten although nothing in them had changed: the sanitiser wrote the two attributes it adds to an image in a random order. The order is fixed now, so the same entry always sanitises to the same HTML.
 
 **Development**
-- The browser tests (Chromium, Firefox, WebKit) are a required check: every test starts its own instance, so they run in parallel, one job per engine. The load test (`mise run load`) fails above 30 MiB peak memory or 300 ms cold start; see `e2e/README.md`.
+- The browser tests (Chromium, Firefox, WebKit) are a required check: every test starts its own instance, so they run in parallel, one job per engine. The load test (`mise run load`, three runs in CI) fails when the median peak memory is above 30 MiB or the median cold start above 300 ms; see `e2e/README.md`. Pull requests are built with the release profile, so these budgets measure the binary that ships.
 
 ### 中文
 
@@ -48,7 +50,7 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 - 订阅有更新时，其中约一半带图片的条目会被算作「已更新」并重写，实际内容并没有变：清洗程序给图片加的两个属性顺序是随机的。现在顺序固定，同一条目每次清洗得到的 HTML 都相同。
 
 **开发**
-- 浏览器测试（Chromium、Firefox、WebKit）成为必需检查：每个测试启动自己的实例，因此可以并行，每个引擎一个作业。负载测试（`mise run load`）在峰值内存超过 30 MiB 或冷启动超过 300 ms 时失败，见 `e2e/README.md`。
+- 浏览器测试（Chromium、Firefox、WebKit）成为必需检查：每个测试启动自己的实例，因此可以并行，每个引擎一个作业。负载测试（`mise run load`，CI 中连跑三次）在峰值内存中位数超过 30 MiB 或冷启动中位数超过 300 ms 时失败，见 `e2e/README.md`。PR 也用 release 配置构建，预算衡量的就是实际发布的二进制。
 
 ## [0.2.2] - 2026-12-04
 
@@ -518,7 +520,8 @@ First public release. / 首个正式版本。
 - amd64 / arm64 静态 musl 二进制，GHCR 上的 distroless 镜像附带 SBOM 和 provenance；Release 附带二进制和 SHA-256 校验和。
 - CI 预算：镜像 ≤ 12 MiB（gzip）、空闲内存 ≤ 25 MiB、冷启动 ≤ 300 ms、前端 ≤ 85 KiB（gzip）、500 订阅 / 50 万条目下时间线 p95 < 50 ms。
 
-[Unreleased]: https://github.com/DejavuMoe/NanoRSS/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/DejavuMoe/NanoRSS/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/DejavuMoe/NanoRSS/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/DejavuMoe/NanoRSS/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/DejavuMoe/NanoRSS/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/DejavuMoe/NanoRSS/compare/v0.1.9...v0.2.0
