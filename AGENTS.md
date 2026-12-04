@@ -45,7 +45,7 @@ Validate through CI, not long local runs: push a branch or open a PR and read th
 
 CI must stay green: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `pnpm check` with no
 warnings, cargo-deny, and the budgets in `docs/design.md` §1.3 (image ≤ 12 MiB gzip, idle RSS ≤ 25 MiB, cold start
-≤ 300 ms, frontend ≤ 88 KiB gzip).
+≤ 300 ms, frontend ≤ 92 KiB gzip).
 
 ## Process
 

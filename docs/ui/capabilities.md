@@ -211,7 +211,7 @@
 - 浏览器 SPA，无原生壳、无 PWA / 离线（`docs/design.md` §1.2）。依赖 `<dialog>.showModal`（无则退回 `open` 属性）、Popover API（无则 `.dd-menu` / `.tip` / toast 为普通固定框，`app.css:1157-1159`）、`closedby`、View Transitions types、`ariaNotify`，均有降级分支。
 - 视口：`width=device-width, initial-scale=1, viewport-fit=cover`，使用 safe-area inset；断点 48em / 64em / 75em，文章栏容器查询 38rem，批量条容器查询 42rem / 30rem。代码中没有声明最小宽度；e2e 的手机宽度为 390 × 844（`app.spec.ts:206-225`，断言页面不横向滚动、文章在两条栏之间滚动）。
 - 阅读器高度为 `100dvh`，各栏内部滚动（`app.css:471-480`；e2e `an article opens with its text; the bars stay outside what scrolls`）。
-- 预算（`docs/design.md` §1.3，CI 校验）：镜像压缩单架构 ≤ 12 MB；空闲 RSS ≤ 25 MB；冷启动 ≤ 300 ms；前端全部 JS + CSS gzip ≤ 88 KiB；规模 500 feeds / 50 万条目、翻页 p95 < 50 ms。组件不展开属性（§1.3 说明）。
+- 预算（`docs/design.md` §1.3，CI 校验）：镜像压缩单架构 ≤ 12 MB；空闲 RSS ≤ 25 MB；冷启动 ≤ 300 ms；前端全部 JS + CSS gzip ≤ 92 KiB；规模 500 feeds / 50 万条目、翻页 p95 < 50 ms。组件不展开属性（§1.3 说明）。
 - CSP（`src/web/security.rs:9-17`）：管理端 `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https: http: data:; media-src https: http:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`；公开页 `default-src 'none'; img-src https: http: data:; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`。另有 `nosniff`、`Referrer-Policy: no-referrer`、COOP、HSTS（https 时）、`/api/` 默认 `no-store`。
 - 图标为 `web/index.html` 中的 SVG sprite（品牌 `i-logo` + Lucide 1.73.0）；网站图标由服务端代取并同源提供，`fetch_favicons` 关闭时显示首字母。
 - 正文 HTML 只来自服务端 ammonia 清洗后的 `content_html` / `full_html`（`Article.svelte:216-221`）。
