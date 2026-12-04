@@ -6,6 +6,18 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 ## [Unreleased]
 
+### English
+
+**Changed**
+- Reader sidebar: theme and settings are icon buttons at the top, beside "Add feed". The bottom of the sidebar shows only the problems link, when a feed has one, and the reader no longer carries the "Powered by" credit (the settings navigation, sign-in and public pages keep it).
+- Settings on a phone: "Back to reading" on the list of sections sits where the "Settings" back link of a section does and looks the same, so only its words change between the two levels; the large title lines up with the cards.
+
+### 中文
+
+**变更**
+- 阅读侧栏：主题和设置改为顶部的图标按钮，在「添加订阅」旁边。侧栏底部只在有订阅异常时显示异常链接；阅读器里不再显示「Powered by」署名（设置导航、登录页和公开页保留）。
+- 手机上的设置：分区列表顶部的「返回阅读」与分区页的「设置」返回链接位置相同、样式相同，两级之间切换时只有文字变化；大标题与卡片左缘对齐。
+
 ## [0.2.1] - 2026-12-04
 
 ### English

@@ -1,5 +1,6 @@
 <script lang="ts">
-  // Navigation pane: views, the folder tree with unread counts, problems link, settings and theme.
+  // Navigation pane: theme, settings and add beside the brand, views, the folder tree with unread counts, and the
+  // problems link at the foot when a feed has one.
   import type { Feed } from '../lib/api/types';
   import { badge } from '../lib/format';
   import { tr } from '../lib/i18n.svelte';
@@ -9,7 +10,6 @@
   import { applyTheme, NEXT_THEME, theme, THEME_ICON, THEME_NAME } from '../lib/theme.svelte';
   import { MOD } from '../lib/ui.svelte';
   import { feedStatus } from './status';
-  import Credit from '../ui/Credit.svelte';
   import Icon from '../ui/Icon.svelte';
   import IconButton from '../ui/IconButton.svelte';
   import FeedIcon from '../ui/FeedIcon.svelte';
@@ -45,7 +45,16 @@
 <nav class="sidebar" aria-label={tr('导航')}>
   <div class="sidebar__head">
     <a class="brand" href="/unread"><Icon id="logo" cls="brand__mark" /><span>NanoRSS</span></a>
-    <IconButton icon="plus" label={tr('添加订阅')} onclick={() => shell.open('add')} />
+    <div class="sidebar__tools">
+      <IconButton
+        icon={THEME_ICON[theme.current]}
+        label={tr('主题：{theme}（点击切换）', { theme: tr(THEME_NAME[theme.current]) })}
+        onclick={() => applyTheme(NEXT_THEME[theme.current])}
+      />
+      <!-- a link drawn as an icon button: its name is its tooltip, like the buttons beside it -->
+      <a class="iconbtn" href="/settings" aria-label={tr('设置')} data-tip={tr('设置')}><Icon id="settings" /></a>
+      <IconButton icon="plus" label={tr('添加订阅')} onclick={() => shell.open('add')} />
+    </div>
   </div>
   <button type="button" class="searchbtn" onclick={() => shell.open('command')}
     ><Icon id="search" /><span class="searchbtn__text">{tr('搜索或跳转')}</span><span class="searchbtn__keys"><kbd>{MOD}</kbd><kbd>K</kbd></span></button
@@ -96,20 +105,11 @@
       </div>
     {/if}
   </div>
-  <div class="sidebar__foot">
-    {#if data.problems.length}
+  {#if data.problems.length}
+    <div class="sidebar__foot">
       <a class="sidebar__problems" href="/settings/feeds?status=problems"
         ><Icon id="alert" /><span>{tr('{n} 个订阅异常', { n: data.problems.length })}</span></a
       >
-    {/if}
-    <div class="sidebar__row">
-      <a class="navitem" href="/settings"><Icon id="settings" cls="navitem__icon" /><span class="navitem__name">{tr('设置')}</span></a>
-      <IconButton
-        icon={THEME_ICON[theme.current]}
-        label={tr('主题：{theme}（点击切换）', { theme: tr(THEME_NAME[theme.current]) })}
-        onclick={() => applyTheme(NEXT_THEME[theme.current])}
-      />
     </div>
-    <Credit />
-  </div>
+  {/if}
 </nav>
