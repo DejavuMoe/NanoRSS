@@ -26,7 +26,10 @@ use std::sync::{Arc, Mutex, mpsc};
 use tokio::sync::{Semaphore, oneshot};
 
 pub const DB_FILE: &str = "nanorss.db";
-const READERS: usize = 4;
+/// Read connections. One user's requests rarely overlap; every connection keeps a page cache of its own.
+const READERS: usize = 2;
+/// Page cache per connection, KiB (SQLite's default is 2000). The database file is in the OS page cache anyway.
+const CACHE_KIB: u32 = 512;
 
 type Job = Box<dyn FnOnce(&mut Connection) + Send>;
 
@@ -123,7 +126,7 @@ impl Store {
     {
         let _slot = self.inner.read_slots.acquire().await?;
         let inner = self.inner.clone();
-        tokio::task::spawn_blocking(move || {
+        crate::blocking(move || {
             let pooled = inner.readers.lock().unwrap_or_else(|e| e.into_inner()).pop();
             let conn = match pooled {
                 Some(c) => c,
@@ -168,11 +171,12 @@ fn open_connection(path: &Path, fresh: bool) -> anyhow::Result<Connection> {
     }
     let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
     anyhow::ensure!(mode.eq_ignore_ascii_case("wal"), "could not enable WAL mode (got `{mode}`)");
-    conn.execute_batch(
+    conn.execute_batch(&format!(
         "PRAGMA synchronous = NORMAL;
          PRAGMA foreign_keys = ON;
-         PRAGMA temp_store = MEMORY;",
-    )?;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA cache_size = -{CACHE_KIB};"
+    ))?;
     Ok(conn)
 }
 

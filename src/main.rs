@@ -21,7 +21,7 @@ use std::sync::Arc;
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 /// Return freed memory to the OS right away instead of keeping it committed.
-/// Without this, one argon2id hash (19 or 64 MiB) or a burst of large feeds stays in
+/// Without this, one argon2id hash (7 or 64 MiB) or a burst of large feeds stays in
 /// the resident set for the life of the process (docs/design.md §1.3).
 /// `MIMALLOC_*` environment variables still win for experiments.
 #[cfg(target_env = "musl")]
@@ -66,6 +66,40 @@ pub fn collect_thread_heap() {
 #[cfg(not(target_env = "musl"))]
 pub fn collect_thread_heap() {}
 
+/// Threads that run blocking jobs (queries, parsing, full-text extraction, password hashing) besides the one
+/// runtime thread. Every thread keeps a heap of its own, so threads, not CPU time, set the memory used; one user
+/// never needs the cores (docs/design.md §1.3).
+const BLOCKING_THREADS: usize = 2;
+
+/// `tokio::task::spawn_blocking`, handing the thread's freed heap back after the job (see `collect_thread_heap`).
+/// A blocking-pool thread otherwise keeps the largest job it ran resident until it exits, idle for 10 s.
+pub async fn blocking<F, R>(f: F) -> Result<R, tokio::task::JoinError>
+where
+    F: FnOnce() -> R + Send + 'static,
+    R: Send + 'static,
+{
+    tokio::task::spawn_blocking(move || {
+        let out = f();
+        collect_thread_heap();
+        out
+    })
+    .await
+}
+
+/// One job at a time among those that need a lot of memory for a moment.
+static HEAVY: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+/// [`blocking`] for a job that needs a lot of memory for a moment (parsing a feed, extracting full text, hashing a
+/// password): one at a time, so their peaks never add up.
+pub async fn heavy<F, R>(f: F) -> anyhow::Result<R>
+where
+    F: FnOnce() -> R + Send + 'static,
+    R: Send + 'static,
+{
+    let _one = HEAVY.acquire().await?;
+    Ok(blocking(f).await?)
+}
+
 /// Package version, plus `+<commit>` for untagged CI builds (see build.rs).
 pub const VERSION: &str = env!("NANORSS_VERSION");
 
@@ -103,8 +137,11 @@ fn serve() -> anyhow::Result<()> {
     let config = config::Config::from_env()?;
     init_tracing(&config);
 
-    let runtime =
-        tokio::runtime::Builder::new_multi_thread().enable_all().on_thread_park(collect_thread_heap).build()?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(BLOCKING_THREADS)
+        .enable_all()
+        .on_thread_park(collect_thread_heap)
+        .build()?;
     runtime.block_on(async move {
         let store = store::Store::open(&config.data_dir)?;
         tracing::info!(version = VERSION, data_dir = %config.data_dir.display(), "store ready");
@@ -176,4 +213,28 @@ async fn shutdown_signal() {
         () = terminate => {},
     }
     tracing::info!("shutdown signal received");
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn heavy_jobs_never_overlap() {
+        let (running, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let mut jobs = tokio::task::JoinSet::new();
+        for _ in 0..4 {
+            let (running, most) = (running.clone(), most.clone());
+            jobs.spawn(super::heavy(move || {
+                most.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                running.fetch_sub(1, Ordering::SeqCst);
+            }));
+        }
+        while let Some(done) = jobs.join_next().await {
+            done.unwrap().unwrap();
+        }
+        assert_eq!(most.load(Ordering::SeqCst), 1);
+    }
 }

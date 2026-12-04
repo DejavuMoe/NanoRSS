@@ -53,6 +53,18 @@ pub struct Parsed {
 /// Parse RSS 0.9x/1.0/2.0, Atom or JSON Feed. `feed_url` is the final URL
 /// of the response and the base for relative links.
 pub fn parse(body: &[u8], feed_url: &Url) -> Result<Parsed, ParseError> {
+    Ok(convert(document(body, feed_url)?, feed_url))
+}
+
+/// [`parse`], freeing the body as soon as it has been read: a large feed's bytes, its parsed form and its sanitised
+/// entries are not all in memory at once.
+pub fn parse_owned(body: Vec<u8>, feed_url: &Url) -> Result<Parsed, ParseError> {
+    let feed = document(&body, feed_url)?;
+    drop(body);
+    Ok(convert(feed, feed_url))
+}
+
+fn document(body: &[u8], feed_url: &Url) -> Result<model::Feed, ParseError> {
     reject_entity_declarations(body)?;
     let parser = feed_rs::parser::Builder::new()
         .base_uri(Some(feed_url.as_str()))
@@ -61,7 +73,7 @@ pub fn parse(body: &[u8], feed_url: &Url) -> Result<Parsed, ParseError> {
     // Parse as is first; only a document feed-rs rejects for an empty text
     // element is scrubbed and parsed again, so well-formed feeds never pay
     // for (or are altered by) the scrub.
-    let feed = match parser.parse(body) {
+    match parser.parse(body) {
         Err(feed_rs::parser::ParseFeedError::ParseError(feed_rs::parser::ParseErrorKind::MissingContent {
             ..
         })) => match drop_empty_text_constructs(body) {
@@ -70,8 +82,10 @@ pub fn parse(body: &[u8], feed_url: &Url) -> Result<Parsed, ParseError> {
         },
         other => other,
     }
-    .map_err(|e| ParseError::Invalid(e.to_string()))?;
+    .map_err(|e| ParseError::Invalid(e.to_string()))
+}
 
+fn convert(feed: model::Feed, feed_url: &Url) -> Parsed {
     let site_url = pick_link(&feed.links, feed_url);
     let meta = FeedMeta {
         title: feed.title.as_ref().map(|t| text_of(t, TITLE_CHARS)).filter(|t| !t.is_empty()),
@@ -79,8 +93,9 @@ pub fn parse(body: &[u8], feed_url: &Url) -> Result<Parsed, ParseError> {
         description: feed.description.as_ref().map(|t| text_of(t, SUMMARY_CHARS)).filter(|t| !t.is_empty()),
     };
     let ttl = feed.ttl.map(|minutes| i64::from(minutes) * 60);
-    let entries = feed.entries.iter().take(MAX_ENTRIES).map(|e| entry(e, feed_url)).collect();
-    Ok(Parsed { meta, ttl, entries })
+    // Each parsed entry is dropped once it is converted, for the same reason.
+    let entries = feed.entries.into_iter().take(MAX_ENTRIES).map(|e| entry(&e, feed_url)).collect();
+    Parsed { meta, ttl, entries }
 }
 
 fn entry(e: &model::Entry, feed_url: &Url) -> NewEntry {

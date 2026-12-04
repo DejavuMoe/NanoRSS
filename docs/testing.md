@@ -11,11 +11,12 @@
 | 集成测试 | `src/fetch/tests.rs`、`src/safehttp/tests.rs`、`src/web/api_tests.rs` | `cargo test` | 进程内 HTTP / SOCKS5 假服务器 + 真 SQLite，覆盖抓取管线、代理、API |
 | 性质测试 | 各测试模块中的 `proptest!` | `cargo test` | 对任意输入成立的不变量，见下文 |
 | 规模测试 | `src/store/scale_tests.rs`（`#[ignore]`） | CI `scale` 作业 | 500 订阅 / 50 万条目下时间线 p95 < 50 ms |
-| 镜像与预算 | `.github/workflows/ci.yml` 的 `image` 作业 | CI | 镜像体积、空闲内存、冷启动、加固容器冒烟 |
+| 镜像 | `.github/workflows/ci.yml` 的 `image` 作业 | CI | 镜像体积、加固容器冒烟 |
+| 负载与内存 | `e2e/load/memory.ts` | `mise run load`、CI `load` 作业 | 约一分钟内走完一天的用法（初始化、导入 120 个订阅经 SOCKS5h 代理抓取、网站图标、阅读、手动与自动全文、公开页、第二轮更新、导出、重新登录），全程读 `/proc`：峰值常驻内存（VmHWM）≤ 40 MiB（目标 30 MiB）、冷启动 ≤ 300 ms（`docs/design.md` §1.3） |
 | 前端 | `web/` | `pnpm check`、CI `web` 作业 | 类型检查与包体预算 |
 | 前端状态模型 | `web/src/lib/model/*.test.ts` | `pnpm test`（`node --test`，无额外依赖）、CI `web` 作业 | 列表 / 文章 / 全文 / 启动阶段 / 页面数据读取的状态迁移与竞态：过期响应不覆盖新状态、乐观更新失败回滚；订阅页的筛选、分组、选择修剪和编辑表单（保存、测试抓取、重新订阅各发送什么）；通用页表单与设置互转；未保存的设置在分区之间保留、回来时去掉已被删除的引用；公开页面表单的改动判断；代理表单保存时密码的三种发送方式 |
 | 样式约束 | `web/src/styles/tokens.test.ts` | `pnpm test`、CI `web` 作业 | 两段暗色调色板完全相同；`app.css` 不出现原始颜色、字重和层级字面值，也不引用未定义的令牌 |
-| 浏览器 | `e2e/`（Playwright，独立的包与锁文件） | `Browsers` 工作流：手动触发，或 `e2e/`、工作流自身变更时运行；不是必需检查 | 对调试版二进制在 Chromium、Firefox、WebKit 上跑发版前人工核对的流程：初始化、添加订阅、键盘阅读、栏不随内容滚动、表单按钮一次点击即响应、文件夹排序与重命名（行高不变）、保存条、未保存的设置在分区之间保留、清除代理密码、手机宽度、退出与登录。每个引擎一个全新实例 |
+| 浏览器 | `e2e/tests/`（Playwright，独立的包与锁文件） | `mise run e2e`、CI `e2e` 作业（每个引擎一个作业） | 在 Chromium、Firefox、WebKit 上跑原先发版前人工核对的流程：初始化、添加订阅、键盘阅读、栏不随内容滚动、表单按钮一次点击即响应、文件夹排序与重命名（行高不变）、保存条、未保存的设置在分区之间保留、清除代理密码、手机宽度、退出与登录。每个测试一个全新实例，并行执行 |
 
 ## 性质测试
 
@@ -38,6 +39,7 @@
 | `std` 判定为非公网的 IPv4 / IPv6 地址一律拒绝；IPv4 与其 IPv4-mapped 形式判定一致 | `src/safehttp/addr.rs` | SSRF 不变量 |
 | `redact` 输出不含 userinfo 密码与敏感查询值 | `src/safehttp/tests.rs` | 密钥不进日志 |
 | 清洗后不残留 script、事件属性、`javascript:`、iframe / style / svg / form 等 | `src/feed/sanitize.rs` | 只渲染清洗后的 HTML |
+| 任意文本去掉注释、script、style、内联 SVG 后不变长，不含 `<` 的文本原样保留 | `src/fetch/fulltext.rs` | 全文抽取的峰值内存 |
 | 任意一个包含全部文件夹的顺序提交后，读回的顺序与提交的一致、位置为 0..n-1；缺少、未知或重复的 id 不改变任何位置 | `src/store/folders.rs` | 文件夹排序原为两次请求，中途失败会停在换了一半的状态 |
 
 其他已修复问题用示例测试覆盖：代理主机名不能作为抓取目标（`proxy_host_exemption_never_covers_targets`）、
@@ -54,12 +56,19 @@
 - 类型能挡住的错误用类型挡：测试里用 `// @ts-expect-error` 断言「这样写不能通过编译」（`pnpm check` 会对测试文件跑 `tsc`，
   断言失效时报错）。例：通用页的表单不是 `Settings`，不能再被转换一次（`settings.test.ts`）。
 
-## 浏览器测试
+## 浏览器与负载测试
 
-`e2e/` 是独立于 `web/` 的包（自己的 `package.json` 和锁文件），应用的依赖不受影响。`global-setup.ts` 在本机起一个合成订阅的
-服务和一个数据目录为空的 NanoRSS，把服务端打印的一次性设置令牌交给测试；测试之间共用一个页面、按顺序执行。它不进必需
-检查：三个引擎加一次构建要几分钟，而它覆盖的是「跨浏览器是否一致」，不是每次提交都会变的东西。发版前手动跑一次
-（Actions → Browsers → Run workflow）。读屏朗读和真机触屏仍然只能人工核对。本地运行见 `e2e/README.md`。
+`e2e/` 是独立于 `web/` 的包（自己的 `package.json` 和锁文件），应用的依赖不受影响。两类测试都对真实的二进制运行，都在必需
+检查 `ci-ok` 之内，CI 直接用 `build` 作业产出的 musl 二进制，不再单独编译：
+
+- 浏览器测试：`fixtures.ts` 给每个测试起一个独立实例（空数据目录、空闲端口、经 API 建好账号并已登录），合成订阅由每个
+  worker 一个的本机假站点（`lib/origin.ts`）提供。测试之间不共享状态，所以并行、可单独运行；失败时报告附带服务端日志，
+  页面里出现未捕获的异常或服务端没有正常退出也算失败。三个引擎是三个并行作业。
+- 负载与内存：`load/memory.ts` 起一个实例、一个假站点和一个本机 SOCKS5 代理，按上表的流程走一遍，逐阶段记录常驻内存、
+  峰值和线程数，写进作业摘要；超出预算即失败。假站点的订阅覆盖 RSS / Atom / JSON Feed、gzip 与 brotli、ETag / 304、
+  150 条的大订阅和约 1 MiB 的文章页（内联 JSON、SVG、大样式表），第二轮只有三分之一订阅有新文章。
+
+读屏朗读和真机触屏仍然只能人工核对。本地运行见 `e2e/README.md`。
 
 ## 回归规则
 

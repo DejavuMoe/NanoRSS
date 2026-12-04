@@ -1,0 +1,75 @@
+// Reading: subscribing, opening articles, the keyboard, and the layout at desktop and phone width.
+import { expect, test } from '../fixtures.ts';
+
+test('a feed is added by its address and its articles are listed', async ({ page, app }) => {
+  await page.goto('/');
+  await page.locator('.empty .btn--primary').click();
+  await page.locator('#add-url').fill(app.origin.fixed('a'));
+  await page.locator('#add-url').press('Enter');
+  // one address found: the dialog shows it, with nothing to choose
+  await expect(page.locator('dialog[open] .choice--only')).toHaveCount(1);
+  await page.locator('dialog[open] .dialog__foot .btn--primary').click();
+  await expect(page.locator('dialog[open]')).toHaveCount(0);
+  await page.goto('/all');
+  await expect(page.locator('.entry')).toHaveCount(12);
+});
+
+test('an article opens with its text; the bars stay outside what scrolls', async ({ page, app }) => {
+  await app.subscribe('a');
+  await page.goto('/all');
+  await page.locator('.entry__link').first().click();
+  await expect(page.locator('.article__title')).toHaveText('Local First Weekly 1');
+  await expect(page.locator('.pane--article .prose')).toContainText('first paragraph');
+  const where = await page.evaluate(() => {
+    const list = document.querySelector('.pane--list .pane__scroll')!;
+    const article = document.querySelector('.pane--article .pane__scroll')!;
+    article.scrollTop = 400;
+    return {
+      listBarScrolls: list.contains(document.querySelector('.listbar')),
+      articleBarScrolls: article.contains(document.querySelector('.artbar')),
+      articleScrolled: article.scrollTop > 0,
+      barTop: Math.round(document.querySelector('.artbar')!.getBoundingClientRect().top),
+      pageScrolls: document.documentElement.scrollHeight > window.innerHeight + 1,
+    };
+  });
+  expect(where).toEqual({ listBarScrolls: false, articleBarScrolls: false, articleScrolled: true, barTop: 0, pageScrolls: false });
+});
+
+test('the keyboard reads: j opens the next article, s stars it, m marks it unread', async ({ page, app }) => {
+  await app.subscribe('a');
+  await page.goto('/all');
+  await page.locator('.entry__link').first().click();
+  await expect(page.locator('.article__title')).toHaveText('Local First Weekly 1');
+  await page.locator('.entry__link').first().focus();
+  await page.keyboard.press('j');
+  await expect(page.locator('.article__title')).toHaveText('Local First Weekly 2');
+  const star = page.locator('.artbar__acts [data-tip-key="s"]');
+  await expect(star).toHaveAttribute('aria-pressed', 'false');
+  await page.keyboard.press('s');
+  await expect(star).toHaveAttribute('aria-pressed', 'true');
+  const row = page.locator('.entry.is-selected');
+  await expect(row).toHaveClass(/is-read/);
+  await page.keyboard.press('m');
+  await expect(row).not.toHaveClass(/is-read/);
+});
+
+test('at phone width an article scrolls between two bars and the page itself does not', async ({ page, app }) => {
+  await app.subscribe('a');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/all');
+  await page.locator('.entry__link').first().click();
+  await expect(page.locator('.article__title')).toBeVisible();
+  const where = await page.evaluate(() => {
+    const scroller = document.querySelector('.pane--article .pane__scroll')!;
+    scroller.scrollTop = 300;
+    return {
+      list: getComputedStyle(document.querySelector('.pane--list')!).display,
+      scrolled: scroller.scrollTop > 0,
+      barTop: Math.round(document.querySelector('.artbar')!.getBoundingClientRect().top),
+      actionsFromBottom: Math.round(window.innerHeight - document.querySelector('.mobile-actions')!.getBoundingClientRect().bottom),
+      pageWider: document.documentElement.scrollWidth > window.innerWidth,
+      pageScrolls: document.documentElement.scrollHeight > window.innerHeight + 1,
+    };
+  });
+  expect(where).toEqual({ list: 'none', scrolled: true, barTop: 0, actionsFromBottom: 0, pageWider: false, pageScrolls: false });
+});

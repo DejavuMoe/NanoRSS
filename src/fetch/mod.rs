@@ -361,10 +361,10 @@ impl Fetcher {
         let final_url = fetched.url.clone();
         let body = fetched.body;
         let previous = ctx.state.body_hash.clone();
-        let (hash, parsed) = tokio::task::spawn_blocking(move || {
+        let (hash, parsed) = crate::heavy(move || {
             let hash = body_hash(&final_url, &body);
             // Same bytes from the same URL with the same binary: nothing to parse.
-            let parsed = (previous.as_deref() != Some(&hash[..])).then(|| feed::parse(&body, &final_url));
+            let parsed = (previous.as_deref() != Some(&hash[..])).then(|| feed::parse_owned(body, &final_url));
             (hash, parsed)
         })
         .await?;

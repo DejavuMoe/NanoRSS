@@ -48,17 +48,14 @@ impl Fetcher {
         let http = |u: &Url| matches!(u.scheme(), "http" | "https");
         let site = job.site_url.as_deref().and_then(|s| Url::parse(s).ok()).filter(http);
         let site = site.or_else(|| Url::parse(&job.url).ok().and_then(|u| u.join("/").ok()).filter(http))?;
-        let get = |url: Url| {
-            let req = Request::get(url).with_user_agent(job.user_agent.as_deref());
-            self.get_via(req, job.proxy_mode, job.proxy_id)
-        };
+        let get =
+            |req: Request| self.get_via(req.with_user_agent(job.user_agent.as_deref()), job.proxy_mode, job.proxy_id);
 
         let mut candidates = Vec::new();
-        if let Ok(Ok(page)) = get(site.clone()).await
+        if let Ok(Ok(page)) = get(Request::get(site.clone()).truncated_at(MAX_PAGE)).await
             && page.status.is_success()
         {
-            let html = String::from_utf8_lossy(&page.body[..page.body.len().min(MAX_PAGE)]);
-            candidates = discover::icons(&html, &page.url);
+            candidates = discover::icons(&String::from_utf8_lossy(&page.body), &page.url);
         }
         if let Ok(fallback) = site.join("/favicon.ico")
             && !candidates.contains(&fallback)
@@ -66,9 +63,8 @@ impl Fetcher {
             candidates.push(fallback);
         }
         for url in candidates.into_iter().take(MAX_CANDIDATES) {
-            let Ok(Ok(res)) = get(url).await else { continue };
+            let Ok(Ok(res)) = get(Request::get(url).with_max_body(MAX_BYTES)).await else { continue };
             if res.status.is_success()
-                && res.body.len() <= MAX_BYTES
                 && let Some(mime) = sniff(&res.body)
             {
                 return Some((mime, res.body));

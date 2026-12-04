@@ -6,6 +6,38 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 ## [Unreleased]
 
+### English
+
+**Performance**
+- Much lower peak memory. In a new load test that mimics a day of use (120 feeds on 40 hosts through a SOCKS5 proxy, icons, full text, the public page, a second round of updates, signing in again), the peak resident set fell from about 76 MiB to about 36 MiB:
+  - one runtime thread and at most two worker threads instead of one per CPU, each of which kept its own high-water mark;
+  - parsing a feed, extracting full text and hashing a password run one at a time, and a worker thread returns its memory after every job;
+  - a parsed feed frees its raw bytes before its entries are sanitised, and full-text extraction drops scripts, styles and inline SVG before building the page;
+  - full-text pages are read up to 4 MiB, the site page searched for an icon up to 256 KiB and an icon up to 128 KiB, instead of up to `FETCH_MAX_BODY` first;
+  - two read connections to the database with a smaller page cache.
+
+**Changed**
+- `PASSWORD_HASH=standard` now uses Argon2id with 7 MiB and 5 passes (OWASP's lowest-memory equivalent of the former 19 MiB and 2 passes). An existing password is rehashed at the next sign-in.
+
+**Development**
+- The browser tests (Chromium, Firefox, WebKit) are a required check: every test starts its own instance, so they run in parallel, one job per engine. The load test (`mise run load`) fails above 40 MiB peak memory or 300 ms cold start; see `e2e/README.md`.
+
+### 中文
+
+**性能**
+- 峰值内存大幅下降。新增的负载测试模拟一天的使用（120 个订阅分布在 40 个主机、经 SOCKS5 代理抓取，网站图标、全文、公开页、第二轮更新、重新登录），峰值常驻内存从约 76 MiB 降到约 36 MiB：
+  - 一个运行时线程加最多两个工作线程，不再每个 CPU 一个线程、各自停在自己的高水位；
+  - 解析订阅、抽取全文和计算密码哈希一次只运行一个，工作线程每做完一个任务就归还内存；
+  - 解析订阅时先释放原始正文再清洗条目；全文抽取在建立网页结构前先去掉脚本、样式和内联 SVG；
+  - 全文网页最多读 4 MiB，找图标时网站首页最多读 256 KiB、图标最多 128 KiB，不再先读到 `FETCH_MAX_BODY` 为止；
+  - 数据库只读连接减为两个，页缓存更小。
+
+**变更**
+- `PASSWORD_HASH=standard` 改用 7 MiB、5 轮的 Argon2id（OWASP 推荐的等价配置中内存最小的一个，原为 19 MiB、2 轮）。已有密码在下次登录时重新哈希。
+
+**开发**
+- 浏览器测试（Chromium、Firefox、WebKit）成为必需检查：每个测试启动自己的实例，因此可以并行，每个引擎一个作业。负载测试（`mise run load`）在峰值内存超过 40 MiB 或冷启动超过 300 ms 时失败，见 `e2e/README.md`。
+
 ## [0.2.2] - 2026-12-04
 
 ### English
