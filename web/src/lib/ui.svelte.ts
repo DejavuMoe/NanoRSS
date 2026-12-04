@@ -55,6 +55,7 @@ export interface Toast {
   from?: { left: number; width: number };
 }
 let seq = 0;
+export const toasts = $state<Toast[]>([]);
 /** The column the user last pressed or focused something in. */
 let lastColumn: Element | null = null;
 const COLUMN = 'dialog[open], .pane, .settings__main';
