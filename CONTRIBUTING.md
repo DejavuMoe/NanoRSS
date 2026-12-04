@@ -60,7 +60,7 @@ run are part of the required check, on the binary the build job made. Locally (L
 - Secrets are encrypted at rest and never logged (`safehttp::redact` for URLs).
 - The container stays read-only, non-root (65532), without capabilities.
 - No `unwrap()` outside tests and provably infallible spots. Rust edition 2024, `rustfmt.toml`.
-- Budgets (CI-enforced): image ≤ 12 MiB gzip, peak RSS under load ≤ 40 MiB (target 30), cold start ≤ 300 ms,
+- Budgets (CI-enforced): image ≤ 12 MiB gzip, peak RSS under load ≤ 30 MiB, cold start ≤ 300 ms,
   frontend ≤ 92 KiB gzip,
   timeline p95 < 50 ms at 500 feeds / 500k entries.
 

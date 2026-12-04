@@ -335,8 +335,9 @@ fn build_client(
         .timeout(opts.timeout)
         .user_agent(opts.user_agent.clone())
         .http1_only()
-        .pool_max_idle_per_host(2)
-        .pool_idle_timeout(Duration::from_secs(60));
+        // No idle connections: a feed's next fetch is minutes away, and a pooled connection keeps its buffers
+        // (about 3 MiB over 40 hosts in the load test).
+        .pool_max_idle_per_host(0);
     if let Some(p) = proxy {
         let host = if p.host.contains(':') { format!("[{}]", p.host) } else { p.host.clone() };
         let mut px = reqwest::Proxy::all(format!("{}://{host}:{}", p.scheme.as_str(), p.port))

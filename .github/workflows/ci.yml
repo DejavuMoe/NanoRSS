@@ -345,11 +345,10 @@ jobs:
         with:
           name: nanorss-amd64
           path: ${{ runner.temp }}/bin
-      # The target is 30 MiB (docs/design.md §1.3); the gate moves there once it is met.
-      - name: Budgets - peak RSS <= 40 MiB, cold start <= 300 ms
+      - name: Budgets - peak RSS <= 30 MiB, cold start <= 300 ms
         env:
           NANORSS_BIN: ${{ runner.temp }}/bin/nanorss
-          BUDGET_PEAK_MIB: "40"
+          BUDGET_PEAK_MIB: "30"
           BUDGET_START_MS: "300"
           LOAD_OUT: ${{ runner.temp }}/load.json
         run: |
