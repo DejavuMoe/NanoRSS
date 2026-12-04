@@ -706,7 +706,7 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
   border-radius: var(--r); color: var(--ink-2); font-size: var(--fs-sm); font-weight: var(--fw-medium);
 }
 /* a feed name with a long unbroken URL in it wraps instead of pushing past the screen */
-.article__feed > span { min-width: 0; overflow-wrap: anywhere; }
+.article__feed > span { min-width: 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .article__feed:hover { background: var(--hover); color: var(--ink); }
 .article__title { font-size: var(--fs-xl); font-weight: var(--fw-semibold); line-height: var(--lh-tight); letter-spacing: var(--tracking-tight); text-wrap: balance; overflow-wrap: anywhere; }
 /* a very long title steps down once more, so the text still starts on the first screen */
