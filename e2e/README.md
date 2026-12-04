@@ -7,7 +7,8 @@ Two kinds of tests run a real NanoRSS binary here, and both are part of the requ
   that answer the first press, folder order and renaming, the save bar, unsaved settings that wait for their
   section, clearing a proxy's password, phone width, signing out and in.
 - **Load and memory** (`load/memory.ts`): a day of use in about a minute against one instance, with its memory
-  read from `/proc` throughout. It fails above the budgets in `docs/design.md` §1.3.
+  read from `/proc` throughout. `load/runs.ts` runs it three times and fails when the median is above the budgets
+  in `docs/design.md` §1.3: one run's peak varies by a MiB or two with the allocator.
 
 Everything is made up and nothing leaves the machine: `lib/origin.ts` serves the feeds, article pages, icons and
 images, `lib/instance.ts` starts NanoRSS on a free port with an empty data directory. This package is separate from
