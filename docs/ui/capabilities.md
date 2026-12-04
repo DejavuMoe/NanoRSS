@@ -29,7 +29,7 @@
 | `setup` | 任意路径，`needs_setup: true` | 创建首个账户 | 填写设置令牌、用户名、密码，「创建账户」 | `routes/Setup.svelte`；e2e `setup creates the first account and opens an empty reader` |
 | `login` | 任意路径，未登录 | 登录 | 用户名、密码（可显示），「登录」 | `routes/Login.svelte` |
 | `reader` | `/unread`、`/all`、`/starred`、`/feed/:id`（默认全部，`?view=unread`）、`/folder/:id`（默认未读，`?view=all`）；`?entry=:id` 打开文章；其他非设置路径（含 `/`）替换为 `/unread` | 三栏阅读 | 见下列子面 | `routes/Reader.svelte:31-41,69-81` |
-| `reader.sidebar` | 阅读器左栏（< 64em 为抽屉） | 导航 | 品牌链接 `/unread`、「添加订阅」、「搜索或跳转」（⌘/Ctrl K）、三个视图、文件夹树（折叠 / 展开）、订阅项（未读数、出错 / 暂停标记）、「{n} 个订阅异常」→ `/settings/feeds?status=problems`、「设置」、主题循环按钮、Powered by | `reader/Sidebar.svelte` |
+| `reader.sidebar` | 阅读器左栏（< 64em 为抽屉） | 导航 | 顶部：品牌链接 `/unread`，右侧主题循环按钮、「设置」（齿轮图标链接 `/settings`）、「添加订阅」；「搜索或跳转」（⌘/Ctrl K）、三个视图、文件夹树（折叠 / 展开）、订阅项（未读数、出错 / 暂停标记）；有异常时底部固定「{n} 个订阅异常」→ `/settings/feeds?status=problems` | `reader/Sidebar.svelte` |
 | `reader.list` | 阅读器中栏 | 当前范围的文章列表 | 菜单按钮（< 64em）、标题与未读数、编辑订阅链接（订阅范围）、未读 / 全部分段（星标范围无）、刷新 /「立即抓取并刷新」/「恢复抓取」、全部标为已读（原地确认）、行内星标 / 已读快捷按钮（悬停）、按日分组、末尾自动加载下一页 | `reader/ListPane.svelte` |
 | `reader.article` | 阅读器右栏（< 48em 时与列表轮换） | 阅读文章 | 「返回列表」（手机）、「退出专注」（专注时）、上一篇 / 下一篇、位置 `pos / total`、标为已读 / 未读、星标、全文、原文、专注阅读；正文、附件、上下篇卡片；手机底部五格操作栏 | `reader/Article.svelte` |
 | `reader.drawer` | 宽度 < 64em，点菜单按钮 | 抽屉式导航 | 链接导航后自动关闭；点遮罩或 Esc 关闭 | `Reader.svelte:99-109,266-282`；`app.css:1002-1015` |
@@ -117,7 +117,7 @@
 | ≥ 75em（1200 px） | 三栏 `15.5rem / 23.5rem / 1fr` | 侧导航 + 页面 |
 | 64–75em | 三栏 `14rem / 21rem / 1fr` | 侧导航 `14rem` |
 | 48–64em（768–1023 px） | 两栏 `21rem / 1fr`；侧栏为左侧抽屉（`min(18rem, 86%)`，遮罩，其他栏 `inert`），列表栏出现菜单按钮 | 同上 |
-| < 48em（< 768 px） | 单栏：无文章时只显示列表；`?entry=` 时只显示文章（`.has-entry`），工具栏仅留「返回列表」、全文（仅图标）、专注；上下篇卡片隐藏；底部五格操作栏（上一篇、标为已读 / 未读、星标、原文或空位、下一篇）；未读数隐藏 | 两级堆栈：`/settings` 为索引，分区页顶部粘性「‹ 设置」；层级切换有方向性视图过渡；对话框为底部弹层 |
+| < 48em（< 768 px） | 单栏：无文章时只显示列表；`?entry=` 时只显示文章（`.has-entry`），工具栏仅留「返回列表」、全文（仅图标）、专注；上下篇卡片隐藏；底部五格操作栏（上一篇、标为已读 / 未读、星标、原文或空位、下一篇）；未读数隐藏 | 两级堆栈：`/settings` 为索引（顶部「‹ 返回阅读」与分区页的返回链接同位置、同样式），分区页顶部粘性「‹ 设置」；层级切换有方向性视图过渡；对话框为底部弹层 |
 
 - 打开文章在手机上首次压栈、上下篇替换历史（`Reader.svelte:128-130`），浏览器返回即回到列表。
 - 触屏（`pointer: coarse`）：所有控件目标 44 px（`tokens.css:174-176`），输入框字号 ≥ 16 px，侧栏搜索按钮不显示按键（`app.css:1097-1100`）。
