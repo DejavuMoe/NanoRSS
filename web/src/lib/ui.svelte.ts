@@ -51,11 +51,24 @@ export interface Toast {
   text: string;
   action?: { label: string; run: () => void };
   leaving?: boolean;
+  /** The column the action came from (a pane, the settings page, a dialog): the toast is centred on it. */
+  from?: { left: number; width: number };
 }
 let seq = 0;
-export const toasts = $state<Toast[]>([]);
+/** The column the user last pressed or focused something in. */
+let lastColumn: Element | null = null;
+const COLUMN = 'dialog[open], .pane, .settings__main';
+if (typeof document !== 'undefined') {
+  const note = (ev: Event): void => {
+    const c = (ev.target as Element | null)?.closest?.(COLUMN);
+    if (c) lastColumn = c;
+  };
+  document.addEventListener('pointerdown', note, true);
+  document.addEventListener('focusin', note, true);
+}
 export function toast(text: string, action?: Toast['action']): void {
-  toasts.push({ id: ++seq, text, action });
+  const c = lastColumn?.isConnected ? lastColumn.getBoundingClientRect() : null;
+  toasts.push({ id: ++seq, text, action, from: c && c.width ? { left: c.left, width: c.width } : undefined });
   announce(text);
 }
 export function dropToast(id: number): void {
@@ -167,7 +180,7 @@ let tipFor: Element | null = null;
 
 function keysHtml(k: string): string {
   const esc = (s: string): string => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
-  return (k === '?' ? ['?'] : k.split('+')).map((x) => `<kbd>${esc(x)}</kbd>`).join('');
+  return (k === '?' ? ['?'] : k.split('+')).map((x) => `<kbd>${esc(x)}</kbd>`).join('<span class="keys__sep">+</span>');
 }
 function tipShow(el: HTMLElement): void {
   if (!el.isConnected) return;
@@ -196,14 +209,67 @@ function tipShow(el: HTMLElement): void {
   tipEl.hidden = false;
   topLayer(tipEl, false);
   topLayer(tipEl, true);
-  const r = el.getBoundingClientRect();
-  const w = tipEl.offsetWidth;
-  const h = tipEl.offsetHeight;
-  let top = r.bottom + 6;
-  if (top + h > document.documentElement.clientHeight - 4) top = r.top - 6 - h;
+  const { top, left } = tipPlace(el, tipEl.offsetWidth, tipEl.offsetHeight);
   tipEl.style.top = `${top}px`;
-  tipEl.style.left = `${Math.max(6, Math.min(r.left + r.width / 2 - w / 2, document.documentElement.clientWidth - w - 6))}px`;
+  tipEl.style.left = `${left}px`;
   tipFor = el;
+}
+
+/* what a tooltip must not cover: another control the pointer may be on its way to */
+const CONTROL = 'button, input, select, textarea, [role="combobox"], a.iconbtn, a.act, a.btn, .searchbtn';
+
+/**
+ * Where a tooltip goes: under its control, else above, else beside it; centred on it, else aligned to one of its
+ * edges. The first place that stays inside the viewport (and inside the dialog the control is in) without covering
+ * another control wins; if every place covers one, the one that covers the fewest.
+ */
+function tipPlace(el: HTMLElement, w: number, h: number): { top: number; left: number } {
+  const r = el.getBoundingClientRect();
+  const vw = document.documentElement.clientWidth;
+  const vh = document.documentElement.clientHeight;
+  const box = el.closest('dialog')?.getBoundingClientRect() ?? { left: 0, top: 0, right: vw, bottom: vh };
+  const g = 6;
+  const cx = r.left + r.width / 2 - w / 2;
+  const cy = r.top + r.height / 2 - h / 2;
+  const spots: [number, number][] = [
+    [r.bottom + g, cx],
+    [r.bottom + g, r.right - w],
+    [r.bottom + g, r.left],
+    [r.top - g - h, cx],
+    [r.top - g - h, r.right - w],
+    [r.top - g - h, r.left],
+    [cy, r.right + g],
+    [cy, r.left - g - w],
+  ];
+  const inside = (t: number, l: number, b: { left: number; top: number; right: number; bottom: number }): boolean =>
+    t >= b.top + 4 && l >= b.left + 4 && t + h <= b.bottom - 4 && l + w <= b.right - 4;
+  const covers = (t: number, l: number): number => {
+    let n = 0;
+    for (const [x, y] of [
+      [l + 2, t + 2],
+      [l + w - 2, t + 2],
+      [l + 2, t + h - 2],
+      [l + w - 2, t + h - 2],
+      [l + w / 2, t + h / 2],
+    ] as const) {
+      const hit = document
+        .elementsFromPoint(x, y)
+        .find((e) => !tipEl?.contains(e))
+        ?.closest(CONTROL);
+      if (hit && hit !== el && !hit.contains(el) && !el.contains(hit)) n++;
+    }
+    return n;
+  };
+  let best: [number, number] | null = null;
+  let fewest = Infinity;
+  for (const [t, l] of spots) {
+    if (!inside(t, l, { left: 0, top: 0, right: vw, bottom: vh })) continue;
+    const n = covers(t, l) + (inside(t, l, box) ? 0 : 0.5);
+    if (n === 0) return { top: t, left: l };
+    if (n < fewest) [best, fewest] = [[t, l], n];
+  }
+  const [t, l] = best ?? [r.bottom + g, cx];
+  return { top: Math.max(4, Math.min(t, vh - h - 4)), left: Math.max(6, Math.min(l, vw - w - 6)) };
 }
 const tipOpen = (): boolean => !!tipEl && (POPOVER ? tipEl.matches(':popover-open') : !tipEl.hidden);
 function tipSoon(): void {
@@ -227,7 +293,7 @@ function tipLater(el: HTMLElement | null): void {
 }
 
 /* truncated single-line text gets its full text as a tooltip on the control that owns it */
-const TRUNC = '.listbar__status .status, .listbar__title h1, .table__row--feed .table__name, .table__title--one .table__name, .member__name, .arm__note, .navitem__name, .entry__feed, .pager__title, .srow__url, .dd__value, .palette__text, .dd-menu__label';
+const TRUNC = '.listhead__status .status, .listbar__title h1, .table__row--feed .table__name, .table__title--one .table__name, .member__name, .arm__note, .navitem__name, .entry__feed, .pager__title, .srow__url, .dd__value, .palette__text, .dd-menu__label';
 function markTruncated(el: HTMLElement): void {
   const t = el.closest<HTMLElement>(TRUNC);
   if (!t) return;
@@ -306,7 +372,7 @@ export function installUi(): void {
   const folding = (ev: TransitionEvent, by: number): void => {
     const el = ev.target as Element;
     if (!/^(block-size|height)$/.test(ev.propertyName) || !el.matches?.('.navlist--children')) return;
-    const sc = el.closest('.pane--nav') as (HTMLElement & { foldRuns?: number }) | null;
+    const sc = el.closest('.sidebar__scroll') as (HTMLElement & { foldRuns?: number }) | null;
     if (!sc) return;
     sc.foldRuns = Math.max(0, (sc.foldRuns ?? 0) + by);
     sc.classList.toggle('is-folding', sc.foldRuns > 0);
