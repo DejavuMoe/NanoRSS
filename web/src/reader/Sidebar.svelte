@@ -25,14 +25,19 @@
   ] as const;
 </script>
 
+{#snippet flag(st: string)}
+  {#if st === 'error'}<Icon id="alert" cls="navitem__flag navitem__flag--error" /><span class="sr">{tr('（出错）')}</span
+    >{:else if st === 'paused'}<Icon id="pause" cls="navitem__flag navitem__flag--paused" /><span class="sr">{tr('（已暂停）')}</span>{/if}
+{/snippet}
 {#snippet feedItem(f: Feed)}
   {@const st = feedStatus(f).kind}
+  {@const n = badge(data.feedUnread[f.id])}
+  <!-- with no count to show, the flag stands in the count column, so flags line up with the counts -->
   <li>
     <a class="navitem" href="/feed/{f.id}" aria-current={cur(scope.feedId === f.id)}
-      ><FeedIcon feed={f} /><span class="navitem__name" dir="auto">{f.title}</span
-      >{#if st === 'error'}<Icon id="alert" cls="navitem__flag navitem__flag--error" /><span class="sr">{tr('（出错）')}</span
-        >{:else if st === 'paused'}<Icon id="pause" cls="navitem__flag navitem__flag--paused" /><span class="sr">{tr('（已暂停）')}</span
-        >{/if}<span class="navitem__count">{badge(data.feedUnread[f.id])}</span></a
+      ><FeedIcon feed={f} /><span class="navitem__name" dir="auto">{f.title}</span>{#if n}{@render flag(st)}{/if}<span class="navitem__count"
+        >{#if n}{n}{:else}{@render flag(st)}{/if}</span
+      ></a
     >
   </li>
 {/snippet}
@@ -63,23 +68,27 @@
         <ul class="navlist">
           {#each data.folders as fo (fo.id)}
             {@const open = !collapsed[fo.id]}
+            {@const kids = data.feedsIn(fo.id)}
             <li>
               <div class="folder">
-                <button
+                <!-- an empty folder has nothing to open: no twisty, its slot stays so the names line up -->
+                {#if kids.length}<button
                   type="button"
                   class="twisty"
                   aria-expanded={open}
                   aria-controls="fold-{fo.id}"
                   aria-label={tr(open ? '折叠 {name}' : '展开 {name}', { name: fo.name })}
                   onclick={() => (collapsed[fo.id] = open)}><Icon id="chevron-right" /></button
-                >
+                  >{/if}
                 <a class="navitem navitem--folder" href="/folder/{fo.id}" aria-current={cur(scope.folderId === fo.id)}
                   ><span class="navitem__name">{fo.name}</span><span class="navitem__count">{badge(data.folderUnread[fo.id])}</span></a
                 >
               </div>
-              <ul class="navlist navlist--children" id="fold-{fo.id}" data-collapsed={open ? undefined : ''}>
-                {#each data.feedsIn(fo.id) as f (f.id)}{@render feedItem(f)}{/each}
-              </ul>
+              {#if kids.length}
+                <ul class="navlist navlist--children" id="fold-{fo.id}" data-collapsed={open ? undefined : ''}>
+                  {#each kids as f (f.id)}{@render feedItem(f)}{/each}
+                </ul>
+              {/if}
             </li>
           {/each}
           {#each data.feedsIn(null) as f (f.id)}{@render feedItem(f)}{/each}

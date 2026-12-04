@@ -119,7 +119,7 @@
     </div>
     <div class="dialog__body">
       <Field id="add-url" label={tr('网址或 GitHub 仓库')} error={v.errors['add-url']}>
-        {#snippet hint()}<Rich text={tr('Feed 地址、网站首页，或 {example}')}><code>owner/repo</code></Rich>{/snippet}
+        {#snippet hint()}<Rich text={tr('订阅地址、网站首页或 GitHub 仓库（{example}）')}><code>owner/repo</code></Rich>{/snippet}
         <input
           class="input"
           id="add-url"
@@ -159,9 +159,20 @@
           </div>
         </fieldset>
         {@render place()}
+      {:else if step === 'found' && candidates.length === 1}
+        <!-- one address found: nothing to choose, the card says what will be subscribed -->
+        <div>
+          <p class="legend">{tr('找到这个订阅')}</p>
+          <div class="choices">
+            <div class="choice choice--only">
+              <Icon id="rss" /><span class="choice__text"><span>{candidates[0]!.title || candidates[0]!.url}</span><small>{candidates[0]!.url}</small></span>
+            </div>
+          </div>
+        </div>
+        {@render place()}
       {:else if step === 'found'}
         <fieldset>
-          <legend class="legend">{tr('找到 {n} 个订阅源', { n: candidates.length })}</legend>
+          <legend class="legend">{tr('找到 {n} 个订阅地址，选择一个', { n: candidates.length })}</legend>
           <div class="choices">
             {#each candidates as c (c.url)}
               <label class="choice"
@@ -175,7 +186,7 @@
         {@render place()}
       {:else}
         <div class="disclose">
-          <button type="button" class="disclose__toggle" aria-expanded={netOpen} aria-controls="add-net-panel" onclick={() => (netOpen = !netOpen)}
+          <button type="button" class="disclose__toggle" aria-expanded={netOpen} aria-controls={netOpen ? 'add-net-panel' : undefined} onclick={() => (netOpen = !netOpen)}
             ><Icon id="chevron-right" /><span class="btn__label">{tr('网络设置')}</span></button
           >
           {#if netOpen}
@@ -191,7 +202,7 @@
         <button type="button" class="btn" onclick={() => (step = 'input')}>{tr('返回')}</button>{@render primary(trc('verb', '订阅'))}
       {:else}
         <button type="button" class="btn" onclick={() => shell.close()}>{tr('取消')}</button>{@render primary(
-          gh ? trc('verb', '订阅') : tr('查找订阅源'),
+          gh ? trc('verb', '订阅') : tr('查找订阅'),
         )}
       {/if}
     </div>

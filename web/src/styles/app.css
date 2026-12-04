@@ -74,14 +74,14 @@ kbd + kbd { margin-left: var(--s1); }
  * The colour switches instantly (scrollbar-color is never transitioned). More contrast: always shown, darker.
  */
 * { scrollbar-width: thin; }
-.pane--nav, .pane__scroll, .settings__nav, .dialog__body, .palette__list, .dd-menu { --sb-thumb: transparent; scrollbar-color: var(--sb-thumb) var(--sb-track); }
-:is(.pane--nav, .pane__scroll, .settings__nav, .dialog__body, .palette__list, .dd-menu):is(:hover, .is-scrolling, :has(:focus-visible)) { --sb-thumb: var(--line-strong); }
+.sidebar__scroll, .pane__scroll, .settings__nav, .dialog__body, .palette__list, .dd-menu { --sb-thumb: transparent; scrollbar-color: var(--sb-thumb) var(--sb-track); }
+:is(.sidebar__scroll, .pane__scroll, .settings__nav, .dialog__body, .palette__list, .dd-menu):is(:hover, .is-scrolling, :has(:focus-visible)) { --sb-thumb: var(--line-strong); }
 @media (prefers-contrast: more) {
-  :is(.pane--nav, .pane__scroll, .settings__nav, .dialog__body, .palette__list, .dd-menu) { --sb-thumb: var(--ink-2); }
+  :is(.sidebar__scroll, .pane__scroll, .settings__nav, .dialog__body, .palette__list, .dd-menu) { --sb-thumb: var(--ink-2); }
 }
 /* while a folder opens or closes the sidebar's height changes on every frame: the thumb waits for the final size
    (.is-folding, set by ui.svelte.ts for the length of the transition) instead of appearing and shrinking under the pointer */
-.pane--nav.is-folding { --sb-thumb: transparent; }
+.sidebar__scroll.is-folding { --sb-thumb: transparent; }
 @supports not (scrollbar-color: auto) {
   /* thin would switch the legacy pseudo-elements off where scrollbar-width exists without scrollbar-color */
   * { scrollbar-width: auto; }
@@ -111,8 +111,8 @@ kbd + kbd { margin-left: var(--s1); }
 .btn--primary:hover:not(:disabled) { background: var(--primary-hover); border-color: var(--primary-hover); }
 .btn--danger { color: var(--danger); }
 .btn--danger:hover:not(:disabled) { background: var(--danger-wash); border-color: var(--danger); }
-.btn--danger-solid { background: var(--danger); border-color: var(--danger); color: var(--on-danger); }
-.btn--danger-solid:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 88%, var(--ink)); }
+.btn--danger-solid { background: var(--danger-fill); border-color: var(--danger-fill); color: var(--on-danger); }
+.btn--danger-solid:hover:not(:disabled) { background: color-mix(in srgb, var(--danger-fill) 88%, var(--ink)); }
 .btn--sm { min-height: var(--control-h-sm); padding: 0 var(--s2); font-size: var(--fs-sm); border-radius: var(--r-sm); gap: var(--s1); }
 .btn--block { width: 100%; }
 .btn[aria-disabled="true"]:not([aria-busy="true"]), .btn[aria-disabled="true"]:not([aria-busy="true"]):hover {
@@ -159,15 +159,15 @@ kbd + kbd { margin-left: var(--s1); }
 .iconbtn--danger:hover:not(:disabled), .iconbtn--danger[aria-expanded="true"] { background: var(--danger-wash); color: var(--danger); }
 
 :is(.btn, .iconbtn)[aria-busy="true"] { pointer-events: none; }
-.iconbtn[aria-busy="true"] .icon { animation: spin 0.9s linear infinite; }
+.iconbtn[aria-busy="true"] .icon { animation: spin var(--t-spin) linear infinite; }
 .btn[aria-busy="true"], .btn[aria-busy="true"]:disabled { position: relative; color: transparent; background: var(--surface); border-color: var(--line-control); }
 .btn--primary[aria-busy="true"], .btn--primary[aria-busy="true"]:disabled { background: var(--primary); border-color: var(--primary); }
 .btn[aria-busy="true"]::after {
   content: ""; position: absolute; inset: 0; margin: auto; width: 0.875rem; height: 0.875rem;
-  border: 1.5px solid var(--line-strong); border-top-color: var(--ink); border-radius: 50%; animation: spin 0.8s linear infinite;
+  border: 1.5px solid var(--line-strong); border-top-color: var(--ink); border-radius: 50%; animation: spin var(--t-spin) linear infinite;
 }
 .btn--primary[aria-busy="true"]::after { border-color: color-mix(in srgb, var(--on-primary) 35%, transparent); border-top-color: var(--on-primary); }
-.spinner { display: inline-block; width: 0.875rem; height: 0.875rem; border: 1.5px solid var(--line-strong); border-top-color: var(--ink); border-radius: 50%; animation: spin 0.8s linear infinite; vertical-align: -2px; }
+.spinner { display: inline-block; width: 0.875rem; height: 0.875rem; border: 1.5px solid var(--line-strong); border-top-color: var(--ink); border-radius: 50%; animation: spin var(--t-spin) linear infinite; vertical-align: -2px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* segmented control (.tabs in settings) */
@@ -212,12 +212,11 @@ kbd + kbd { margin-left: var(--s1); }
   :is(.seg, .tabs) { --pill-shadow: 0 0 0 1px var(--line-strong); }
 }
 /*
- * In a bar the switch keeps its pointer size on touch too: a 44px track next to borderless icon buttons reads as
- * the heaviest thing on the screen. Each item still takes a 44px target, reaching past the track above and below.
+ * Touch: the reader's switch is as tall as the 44px icon buttons beside it, like every control in its bar. The
+ * settings filter switch keeps its pointer size; each item takes a 44px target reaching past the track.
  */
 @media (pointer: coarse) {
-  .listbar .seg { --control-h: 2rem; }
-  .listbar .seg__item::after, .filterbar .seg__item::after { content: ""; position: absolute; inset: calc((var(--control-h) - 2 * var(--s05) - var(--target-min)) / 2) 0; }
+  .filterbar .seg__item::after { content: ""; position: absolute; inset: calc((var(--control-h) - 2 * var(--s05) - var(--target-min)) / 2) 0; }
 }
 /* on the phone the filter switch has a line of its own, under the 44px fields: the same bar size, the same targets */
 @media (pointer: coarse) and (width < 48em) {
@@ -356,7 +355,7 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
   font-size: var(--fs-xs); font-weight: var(--fw-medium); line-height: var(--lh-ui); white-space: nowrap;
   box-shadow: var(--shadow-pop);
 }
-.tip__keys { display: inline-flex; }
+.tip__keys { display: inline-flex; align-items: center; gap: var(--s05); }
 .tip kbd { height: 1.125rem; min-width: 1.125rem; border-radius: calc(var(--r) - var(--s1)); border-color: color-mix(in srgb, var(--on-primary) 28%, transparent); border-bottom-width: 1px; background: transparent; color: color-mix(in srgb, var(--on-primary) 78%, transparent); }
 
 /* switch: a checkbox drawn as a toggle */
@@ -399,6 +398,9 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .member input:disabled, .box:disabled { opacity: 0.45; cursor: not-allowed; }
 .choice input:focus-visible, .member input:focus-visible, .box:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .choice__text { display: grid; gap: var(--s05); min-width: 0; }
+/* the one address found: a card that says what will be subscribed, nothing to pick */
+.choice--only, .choice--only:hover { cursor: default; background: var(--surface); }
+.choice--only > .icon { margin-top: calc((1lh - var(--icon)) / 2); color: var(--ink-3); }
 .choice__text small { color: var(--ink-3); font-family: var(--mono); font-size: var(--fs-xs); overflow-wrap: anywhere; }
 
 /* toggle chips (GitHub sub-feeds) */
@@ -407,7 +409,7 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .pill input { position: absolute; inset: 0; margin: 0; opacity: 0; appearance: none; cursor: pointer; }
 .pill span {
   display: inline-flex; align-items: center; gap: var(--s15); min-height: var(--control-h); padding: 0 var(--s3);
-  border: 1px solid var(--line-control); border-radius: var(--r-full); color: var(--ink-2); font-weight: var(--fw-medium);
+  border: 1px solid var(--line-control); border-radius: var(--r); color: var(--ink-2); font-weight: var(--fw-medium);
 }
 .pill .icon { width: var(--icon-sm); height: var(--icon-sm); }
 .pill .pill__on { display: none; }
@@ -476,17 +478,25 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 /* A pane is a column: its bar on top, what scrolls under it. The bar is outside the scroller, so its divider runs
    the full width of the pane (no gap at the scrollbar gutter) and nothing has to know how tall the bar is. */
 .pane { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.pane--nav { background: var(--canvas); overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; }
+.pane--nav { background: var(--canvas); overflow: hidden; }
 .pane__scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; overscroll-behavior: contain; }
-.pane--list { background: var(--surface); border-inline: 1px solid var(--line); --dot-col: var(--icon-sm); }
+.pane--list {
+  background: var(--surface); border-inline: 1px solid var(--line); --dot-col: var(--icon-sm);
+  /* where a row's text starts: the row's margin and padding, the dot column, the gap */
+  --text-col: calc(var(--s2) + var(--s2) + var(--dot-col) + var(--s2));
+  /* the text of a row: three lines of title at most */
+  --entry-text-h: calc(3 * var(--fs-md) * var(--lh-snug));
+  /* a row with a summary: padding, the source line, a gap, those three lines */
+  --entry-h: calc(2 * var(--s3) + var(--fs-xs) * var(--lh-ui) + var(--s05) + var(--entry-text-h));
+}
 /* a row scrolled into view clears the sticky day label */
 .pane--list .pane__scroll { scroll-padding-top: var(--s8); }
 .pane--article { background: var(--surface); position: relative; container: article / inline-size; }
 .scrim { display: none; }
-.menu-btn, .back-btn, .zen-exit, .mobile-actions { display: none; }
+.menu-btn, .back-btn, .mobile-actions { display: none; }
 
-/* sidebar */
-.sidebar { display: flex; flex-direction: column; min-height: 100%; padding: calc(var(--s3) + env(safe-area-inset-top, 0px)) var(--s2) calc(var(--s2) + env(safe-area-inset-bottom, 0px)); }
+/* sidebar: the brand, search, and the foot (problems, settings, theme) are always in view; the list between them scrolls */
+.sidebar { display: flex; flex-direction: column; flex: 1; min-height: 0; padding: calc(var(--s3) + env(safe-area-inset-top, 0px)) var(--s2) calc(var(--s2) + env(safe-area-inset-bottom, 0px)); }
 .sidebar__head { display: flex; align-items: center; justify-content: space-between; padding: 0 0 var(--s3) var(--s1); }
 .brand { display: inline-flex; align-items: center; gap: var(--s2); min-height: var(--control-h); padding-right: var(--s2); border-radius: var(--r); font-weight: var(--fw-semibold); font-size: var(--fs-md); }
 .brand__mark { width: 1.375rem; height: 1.375rem; padding: 3px; border-radius: var(--r-sm); background: var(--primary); color: var(--on-primary); stroke-width: 2.4; }
@@ -497,7 +507,11 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .searchbtn:hover { border-color: var(--line-strong); color: var(--ink-2); }
 .searchbtn__text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start; }
 .searchbtn__keys { display: inline-flex; }
-.sidebar__scroll { flex: 1; }
+.sidebar__scroll {
+  flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; overscroll-behavior: contain;
+  /* the scrollbar runs at the pane's edge; the padding keeps focus rings inside the scroller */
+  margin-inline: calc(-1 * var(--s2)); padding: var(--s05) var(--s2);
+}
 .navlist { display: grid; gap: 1px; }
 .navlist > li, .folder { min-width: 0; }
 .navlist--children {
@@ -522,7 +536,7 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .navitem__slot .navitem__icon { margin: 0; }
 .navitem[aria-current="page"] .navitem__icon { color: var(--ink); }
 .navitem__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.navitem__count { min-width: 1.5rem; text-align: right; color: var(--ink-3); font-size: var(--fs-xs); font-weight: var(--fw-medium); }
+.navitem__count { display: inline-flex; justify-content: flex-end; flex: none; min-width: 1.5rem; text-align: right; color: var(--ink-3); font-size: var(--fs-xs); font-weight: var(--fw-medium); }
 /* a settings section that holds unsaved changes says so at the end of its row, in words */
 .navitem__mark { flex: none; color: var(--ink-2); font-size: var(--fs-xs); font-weight: var(--fw-medium); }
 .navitem__flag { width: var(--icon-sm); height: var(--icon-sm); }
@@ -544,7 +558,7 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
   color: var(--ink-2); font-size: var(--fs-xs); font-weight: var(--fw-semibold); line-height: 1;
 }
 .navitem[aria-current="page"] .mono-mark { background: var(--primary); color: var(--on-primary); box-shadow: none; }
-.sidebar__foot { display: grid; gap: var(--s1); padding-top: var(--s3); margin-top: var(--s4); border-top: 1px solid var(--line); }
+.sidebar__foot { flex: none; display: grid; gap: var(--s1); padding-top: var(--s3); margin-top: var(--s2); border-top: 1px solid var(--line); }
 .sidebar__problems {
   display: flex; align-items: center; gap: var(--s2); min-height: var(--row-h); padding: 0 var(--s2); border-radius: var(--r);
   color: var(--warn); font-weight: var(--fw-medium); background: var(--warn-wash);
@@ -558,25 +572,29 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .listbar__row { display: flex; align-items: center; gap: var(--s2); min-height: var(--bar-h); padding: var(--s2) var(--s2) var(--s2) var(--s4); }
 .listbar__title { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: var(--s2); }
 .listbar__title h1 { font-size: var(--fs-md); font-weight: var(--fw-semibold); line-height: var(--lh-tight); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.listbar__count { flex: none; color: var(--ink-3); font-size: var(--fs-xs); }
+.listbar__count { flex: none; color: var(--ink-3); font-size: var(--fs-xs); white-space: nowrap; }
 .listbar__tools { display: flex; align-items: center; gap: var(--s05); flex: none; }
 .listbar__tools .seg { margin-right: var(--s1); }
 
 .entries { padding: var(--s1) 0 var(--s2); }
 .daygroup {
-  /* its text starts where the titles start: the row's margin and padding, the dot column, the gap */
-  position: sticky; top: 0; z-index: var(--z-raised); padding: var(--s3) var(--s4) var(--s1) calc(var(--s2) + var(--s2) + var(--dot-col) + var(--s2));
+  /* its text starts where the titles start */
+  position: sticky; top: 0; z-index: var(--z-raised); padding: var(--s3) var(--s4) var(--s1) var(--text-col);
   background: var(--surface); color: var(--ink-3); font-size: var(--fs-xs); font-weight: var(--fw-semibold);
 }
 .entry { position: relative; margin: 0 var(--s2); }
+/*
+ * A row with a summary has one fixed height: the source line, then three lines of text that the title and the
+ * summary share (a two-line title leaves one line of summary, a one-line title two), clamped as one block so the
+ * ellipsis lands on the last line shown. A row without a summary is as tall as its source and title. Either way the
+ * height is settled when the row is drawn and never changes afterwards.
+ */
 .entry__link {
-  /* every row is the same height: source line, two title lines, one summary line. A one-line title hands its
-     spare line to the summary, which the row clips at a line boundary, so nothing in the list changes height */
-  display: grid; grid-template-columns: var(--dot-col) minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); column-gap: var(--s2); row-gap: var(--s05);
-  /* padding, two row gaps, then the lines: source, two of title, one of summary */
-  height: calc(2 * var(--s3) + 2 * var(--s05) + var(--fs-xs) * var(--lh-ui) + var(--fs-md) * var(--lh-snug) * 2 + var(--fs-sm) * var(--lh-snug));
+  display: grid; grid-template-columns: var(--dot-col) minmax(0, 1fr); grid-template-rows: auto auto; column-gap: var(--s2); row-gap: var(--s05);
+  height: var(--entry-h);
   padding: var(--s3) var(--s3) var(--s3) var(--s2); border-radius: var(--r);
 }
+.entry__link:not(:has(.entry__summary)) { height: auto; }
 .entry:hover .entry__link { background: var(--hover); }
 .entry__link:focus-visible { outline-offset: -2px; }
 .entry.is-selected .entry__link { background: var(--selected); }
@@ -586,27 +604,24 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .entry__dot {
   /* centred on the source line */
   --dot: 0.4375rem;
-  grid-row: 1 / span 3; align-self: start; justify-self: center; margin-top: calc((var(--fs-xs) * var(--lh-ui) - var(--dot)) / 2);
+  grid-row: 1 / span 2; align-self: start; justify-self: center; margin-top: calc((var(--fs-xs) * var(--lh-ui) - var(--dot)) / 2);
   width: var(--dot); height: var(--dot); border-radius: 50%; background: var(--ink);
 }
 .entry.is-read .entry__dot { background: transparent; box-shadow: inset 0 0 0 1.25px var(--line-strong); }
-.entry__top, .entry__title, .entry__summary { grid-column: 2; }
+.entry__top, .entry__text { grid-column: 2; }
 .entry__top { display: flex; align-items: center; gap: var(--s2); min-width: 0; color: var(--ink-3); font-size: var(--fs-xs); line-height: var(--lh-ui); }
 .entry__feed { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--fw-medium); }
 .entry__star { width: var(--icon-sm); height: var(--icon-sm); fill: currentColor; color: var(--ink-2); }
 .entry .entry__star.is-off { visibility: hidden; }
 .entry__time { flex: none; }
-.entry__title {
-  font-size: var(--fs-md); font-weight: var(--fw-medium); line-height: var(--lh-snug); color: var(--ink);
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere;
+.entry__text {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere;
+  max-height: var(--entry-text-h);
 }
+.entry__title { display: block; font-size: var(--fs-md); font-weight: var(--fw-medium); line-height: var(--lh-snug); color: var(--ink); }
 .entry.is-read .entry__title { color: var(--ink-2); }
 .entry__untitled { color: var(--ink-3); }
-.entry__summary {
-  color: var(--ink-3); font-size: var(--fs-sm); line-height: var(--lh-snug);
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere;
-  align-self: stretch; min-height: 0;
-}
+.entry__summary { display: block; margin-top: var(--s05); color: var(--ink-3); font-size: var(--fs-sm); line-height: var(--lh-snug); }
 .entry__quick {
   /* over the time and the star, on the row's own tone, so the row behind does not show through */
   position: absolute; top: var(--s2); right: var(--s2); display: flex; gap: var(--s05); padding-left: var(--s2);
@@ -626,6 +641,7 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .empty__icon { width: 1.75rem; height: 1.75rem; color: var(--ink-3); margin-bottom: var(--s2); stroke-width: 1.4; }
 .empty__title { font-size: var(--fs-md); font-weight: var(--fw-semibold); }
 .empty__body { max-width: 22rem; color: var(--ink-2); font-size: var(--fs-sm); }
+.empty__body--reason { overflow-wrap: anywhere; }
 .empty__actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--s2); margin-top: var(--s3); }
 /* Something could not be loaded: the reason and Retry, in the place of what is missing. One block for a list,
    an article, a settings page. */
@@ -633,8 +649,10 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .failure > .notice { justify-self: stretch; }
 .pane--list .failure { padding: var(--s4); }
 .article .failure { margin-bottom: var(--s5); }
-.skeletons { display: grid; gap: var(--s1); padding: var(--s3) var(--s4); }
-.skeleton-row { display: grid; gap: var(--s2); padding: var(--s3) 0 var(--s3) var(--s5); }
+.skeletons { display: grid; padding: var(--s1) var(--s2) var(--s2); }
+/* the first day label, then rows as tall as the real ones, so nothing moves when the list arrives */
+.skeleton-day { height: calc(var(--s3) + var(--fs-xs) * var(--lh-ui) + var(--s1)); }
+.skeleton-row { display: grid; align-content: start; gap: var(--s25); height: var(--entry-h); padding: calc(var(--s3) + var(--s1)) var(--s3) var(--s3) calc(var(--text-col) - var(--s2)); }
 .skeleton { display: block; height: 0.625rem; border-radius: var(--r-sm); background: var(--sunken); animation: pulse 1.4s ease-in-out infinite; }
 .skeleton--title { height: 0.875rem; }
 /* widths vary per row (classes, not style attributes: CSP style-src 'self') */
@@ -668,10 +686,15 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .article__feed {
   /* the icon stays on the text column: the margin takes back the padding */
   display: inline-flex; align-items: center; gap: var(--s2); margin: 0 0 var(--s4) calc(-1 * var(--s05)); padding: var(--s05) var(--s2) var(--s05) var(--s05);
+  max-width: 100%; min-width: 0;
   border-radius: var(--r); color: var(--ink-2); font-size: var(--fs-sm); font-weight: var(--fw-medium);
 }
+/* a feed name with a long unbroken URL in it wraps instead of pushing past the screen */
+.article__feed > span { min-width: 0; overflow-wrap: anywhere; }
 .article__feed:hover { background: var(--hover); color: var(--ink); }
-.article__title { font-size: var(--fs-2xl); font-weight: var(--fw-bold); line-height: var(--lh-tight); letter-spacing: var(--tracking-tight); text-wrap: balance; overflow-wrap: anywhere; }
+.article__title { font-size: var(--fs-xl); font-weight: var(--fw-semibold); line-height: var(--lh-tight); letter-spacing: var(--tracking-tight); text-wrap: balance; overflow-wrap: anywhere; }
+/* a very long title steps down once more, so the text still starts on the first screen */
+.article__title--long { font-size: var(--fs-lg); letter-spacing: normal; }
 .article__title a:hover { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.18em; text-decoration-color: var(--line-strong); }
 .article__meta { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s4); margin-top: var(--s3); color: var(--ink-3); font-size: var(--fs-sm); }
 .article__meta > :first-child { color: var(--ink-2); }
@@ -707,7 +730,7 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .enclosures h2 { font-size: var(--fs-sm); font-weight: var(--fw-semibold); color: var(--ink-2); }
 .enclosure { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s3); padding: var(--s3); border: 1px solid var(--line); border-radius: var(--r); font-size: var(--fs-sm); }
 .enclosure:hover { border-color: var(--line-strong); }
-.enclosure__name { font-weight: var(--fw-medium); }
+.enclosure__name { min-width: 0; font-weight: var(--fw-medium); overflow-wrap: anywhere; }
 
 .pager { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s3); margin-top: var(--s12); padding-top: var(--s6); border-top: 1px solid var(--line); }
 .pager__link {
@@ -715,7 +738,6 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
   border: 1px solid var(--line); border-radius: var(--r-lg);
 }
 .pager__link:hover:not(:disabled) { border-color: var(--line-strong); background: var(--hover); }
-.pager__link:disabled { opacity: 0.55; }
 .pager__link--next { text-align: right; }
 .pager__label { display: inline-flex; align-items: center; gap: var(--s1); color: var(--ink-3); font-size: var(--fs-xs); font-weight: var(--fw-medium); }
 .pager__link--next .pager__label { justify-content: flex-end; }
@@ -733,7 +755,6 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .reader.is-zen { grid-template-columns: minmax(0, 1fr); }
 .reader.is-zen .pane--nav, .reader.is-zen .pane--list { display: none; }
 .reader.is-zen .pane--article { display: flex; }
-.reader.is-zen .zen-exit { display: inline-flex; }
 .reader.is-zen .artbar { border-bottom-color: transparent; }
 .reader.is-zen .article { padding-top: var(--s12); }
 
@@ -801,10 +822,16 @@ dialog.palette { margin-top: 14dvh; }
 .shortcuts__row + .shortcuts__row { border-top: 1px solid var(--line); }
 .shortcuts dt { color: var(--ink-2); }
 .shortcuts dd { display: inline-flex; flex: none; }
+/* keys: "+" between keys held together, 「然后」 between keys pressed in turn, "/" between alternatives */
+.keys { display: inline-flex; align-items: center; gap: var(--s1); white-space: nowrap; }
+.keys__sep { color: var(--ink-3); font-size: var(--fs-xs); }
+.tip .keys__sep { color: color-mix(in srgb, var(--on-primary) 78%, transparent); }
 
 .toasts {
-  position: fixed; inset: auto auto calc(var(--s6) + env(safe-area-inset-bottom, 0px)) 50%; margin: 0; padding: 0; border: 0; background: none; overflow: visible;
-  z-index: var(--z-fallback); transform: translateX(-50%); display: grid; gap: var(--s2); width: max-content; max-width: calc(100% - 2rem);
+  /* centred on the column the action came from (Toasts.svelte sets both), not across the line between two panes */
+  --toast-x: 50%; --toast-max: calc(100% - 2rem);
+  position: fixed; inset: auto auto calc(var(--s6) + env(safe-area-inset-bottom, 0px)) var(--toast-x); margin: 0; padding: 0; border: 0; background: none; overflow: visible;
+  z-index: var(--z-fallback); transform: translateX(-50%); display: grid; gap: var(--s2); width: max-content; max-width: var(--toast-max);
 }
 .toast {
   /* a floating surface like a menu: 10px corners, its controls 4px in */
@@ -1027,7 +1054,6 @@ a.table__name:hover { text-decoration: underline; text-underline-offset: 0.2em; 
   .artbar__nav, .artbar__sep, .artbar__acts > :not(.zen-btn, .full-btn) { display: none; }
   .full-btn .act__label { display: none; }
   .article { padding: var(--s6) var(--s5) var(--s12); }
-  .article__title { font-size: var(--fs-xl); }
   .pager { display: none; }
   .mobile-actions {
     flex: none; display: grid; grid-template-columns: repeat(5, 1fr);
@@ -1038,7 +1064,6 @@ a.table__name:hover { text-decoration: underline; text-underline-offset: 0.2em; 
   .mact:active:not(:disabled) { background: var(--pressed); }
   .mact:disabled { opacity: 0.4; }
   .mact .icon { width: var(--icon-lg); height: var(--icon-lg); }
-  .listbar__count { display: none; }
   .entry { margin: 0; }
   .entry__link { border-radius: 0; padding-inline: var(--s3) var(--s4); }
 
@@ -1086,7 +1111,7 @@ a.table__name:hover { text-decoration: underline; text-underline-offset: 0.2em; 
   .srow--repo .srow__control { justify-content: flex-start; }
   .member { padding-inline: var(--s3); }
   .member--child { padding-left: calc(var(--s3) + 1rem + var(--s3)); }
-  .daygroup { padding-left: calc(var(--s3) + var(--dot-col) + var(--s2)); }
+  .pane--list { --text-col: calc(var(--s3) + var(--dot-col) + var(--s2)); }
   .entry__quick { right: var(--s3); }
   .toasts { bottom: calc(var(--s16) + env(safe-area-inset-bottom, 0px)); }
   .savebar.is-dirty { bottom: calc(var(--s3) + env(safe-area-inset-bottom, 0px)); }
@@ -1379,14 +1404,11 @@ html:has(.bulkbar) { scroll-padding-bottom: calc(2 * var(--control-h) + var(--s1
   .dd--filter { flex: 1 1 8rem; max-width: none; }
 }
 
-/* list header of a feed or folder: the name has a row to itself, tools share the second row with the status */
-/* two rows: each is as tall as its controls plus the bar's own padding once */
-.listbar--stack .listbar__row:first-child { min-height: calc(var(--control-h) + var(--s3)); padding-bottom: 0; }
-.listbar__row--tools { min-height: calc(var(--control-h) + var(--s3)); padding-top: var(--s1); }
-.listbar__status { flex: 1; min-width: 0; font-size: var(--fs-sm); }
-.listbar__status .status { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.listbar__status .status__dot { display: inline-block; margin-inline-end: var(--s15); vertical-align: 0.0625rem; }
-@media (width < 64em) {
-  .listbar__row--tools { padding-left: var(--s4); }
-}
+/* a feed or a folder: its name (any length, so never beside buttons) and its status open the list and scroll with it */
+.listhead { padding: var(--s4) var(--s4) var(--s1) var(--text-col); }
+.listhead__title { font-size: var(--fs-lg); font-weight: var(--fw-semibold); line-height: var(--lh-tight); overflow-wrap: anywhere; text-wrap: balance; }
+.listhead__title .listbar__count { margin-inline-start: var(--s2); font-weight: var(--fw-regular); }
+.listhead__status { margin-top: var(--s1); min-height: 1lh; font-size: var(--fs-sm); }
+.listhead__status .status { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.listhead__status .status__dot { display: inline-block; margin-inline-end: var(--s15); vertical-align: 0.0625rem; }
 
