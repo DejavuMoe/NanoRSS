@@ -46,7 +46,9 @@
     var href = a.getAttribute('href');
     if (!href || href.charAt(0) !== '/') return;
     ev.preventDefault();
-    var to = (win.ROUTES || {})[href];
+    // below 48em the product lays out the reader and settings differently, so the phone captures answer there
+    var phone = win.matchMedia('(width < 48em)').matches;
+    var to = ((phone ? win.ROUTES_PHONE : win.ROUTES) || {})[href];
     if (to) win.location.href = to + win.location.search.replace(/^\?/, '&').replace(/&state=[^&]*/, '');
   });
 })(document, window);

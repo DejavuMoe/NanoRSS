@@ -94,7 +94,7 @@
           "web/src/lib/model/entries.test.ts"
         ]
       },
-      "status": "needs-review"
+      "status": "approved"
     },
     {
       "id": "settings",
@@ -173,7 +173,7 @@
           "web/src/lib/model/feeds.test.ts"
         ]
       },
-      "status": "needs-review"
+      "status": "approved"
     },
     {
       "id": "auth",
