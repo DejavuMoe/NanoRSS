@@ -22,7 +22,7 @@
 
 - **单用户、零外部依赖**：SQLite（WAL）、静态 musl 二进制、distroless 镜像。CI 校验三项预算：
   - 镜像压缩后 ≤ 12 MiB；
-  - 抓取 120 个订阅、抽取全文和登录时峰值内存 ≤ 40 MiB；
+  - 抓取 120 个订阅、抽取全文和登录时峰值内存 ≤ 30 MiB；
   - 冷启动 ≤ 300 ms。
 - **安全抓取**：所有出站请求都经过同一个 `safehttp`：
   - 连接时校验 IP，防 SSRF 和 DNS rebinding；
@@ -241,7 +241,7 @@ flowchart LR
 | `KEK_FILE` | `/run/secrets/nanorss_kek` | 32 字节 KEK（原始字节或 base64） |
 | `TRUSTED_PROXIES` | 空 | 可信反向代理的 CIDR，逗号分隔；只有来自这些地址的 `X-Forwarded-For` 才被采信 |
 | `PASSWORD_HASH` | `standard` | 密码哈希强度（Argon2id）：`standard` 每次登录临时占用 7 MiB（OWASP 推荐的 m=7 MiB、t=5）；`strong` 占用 64 MiB，计算也更久。修改后在下次登录时生效 |
-| `FETCH_CONCURRENCY` / `FETCH_PER_HOST` | `8` / `2` | 全局 / 单主机抓取并发 |
+| `FETCH_CONCURRENCY` / `FETCH_PER_HOST` | `4` / `2` | 全局 / 单主机抓取并发 |
 | `FETCH_TIMEOUT` | `20s` | 单次请求超时 |
 | `FETCH_MAX_BODY` | `15MiB` | 解压后响应体上限 |
 | `FETCH_ALLOW_CIDRS` | 空 | 允许抓取的私网网段（默认拒绝所有私网目标） |
