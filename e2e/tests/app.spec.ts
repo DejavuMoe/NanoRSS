@@ -32,7 +32,8 @@ test('a feed is added by its address and its articles are listed', async () => {
   await page.locator('.empty .btn--primary').click();
   await page.locator('#add-url').fill(`${FEEDS}/a/feed.xml`);
   await page.locator('#add-url').press('Enter');
-  await expect(page.locator('input[name="candidate"]')).toHaveCount(1);
+  // one address found: the dialog shows it, with nothing to choose
+  await expect(page.locator('dialog[open] .choice--only')).toHaveCount(1);
   await page.locator('dialog[open] .dialog__foot .btn--primary').click();
   await expect(page.locator('dialog[open]')).toHaveCount(0);
   await page.goto('/all');
