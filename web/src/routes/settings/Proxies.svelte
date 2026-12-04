@@ -102,9 +102,10 @@
 </script>
 
 {#snippet pass()}<PassInput id="px-pass" autocomplete="new-password" disabled={clearing} bind:value={f.password} />{/snippet}
-<PageHead title={tr('代理')} desc={tr('为订阅抓取指定 SOCKS5 或 HTTP 代理。')}>
+<PageHead title={tr('代理')} desc={tr('为订阅抓取指定 SOCKS5 或 HTTP 代理')}>
   {#snippet actions()}
-    <button type="button" class="btn btn--primary" aria-expanded={editing === 0} onclick={() => openForm(null)}
+    <!-- while a form is open its own button commits it: one primary action on the screen -->
+    <button type="button" class="btn btn--primary" disabled={editing != null} onclick={() => openForm(null)}
       ><Icon id="plus" /><span class="btn__label">{tr('添加代理')}</span></button
     >
   {/snippet}
@@ -115,7 +116,7 @@
     <div class="group__card">
       <div class="group__body">
         <p class="form__legend">
-          <Rich text={tr('带 {mark} 的为必填项。')}><span aria-hidden="true">*</span></Rich>
+          <Rich text={tr('带 {mark} 的为必填项')}><span aria-hidden="true">*</span></Rich>
         </p>
         <div class="formgrid">
           <Field id="px-name" label={tr('名称')} req error={v.errors['px-name']}>
@@ -126,8 +127,8 @@
             <span class="field__hint" id="px-scheme-hint">{tr('socks5h 由代理解析 DNS，推荐')}</span>
             <Seg name="scheme" items={SCHEMES} bind:value={f.scheme} />
           </fieldset>
-          <Field id="px-host" label={tr('主机')} req error={v.errors['px-host']}>
-            <input class="input" id="px-host" required placeholder="warpsocks" bind:value={f.host} autocorrect="off" autocapitalize="none" spellcheck="false" />
+          <Field id="px-host" label={tr('主机')} hint={tr('例如 127.0.0.1 或容器名')} req error={v.errors['px-host']}>
+            <input class="input" id="px-host" required bind:value={f.host} autocorrect="off" autocapitalize="none" spellcheck="false" />
           </Field>
           <Field id="px-port" label={tr('端口')} req error={v.errors['px-port']}>
             <NumInput id="px-port" min="1" max="65535" required bind:value={f.port} />
@@ -157,7 +158,7 @@
         </div>
       </div>
       <div class="group__foot">
-        <p class="group__footnote">{tr('保存后可以在列表中测试连接。')}</p>
+        <p class="group__footnote">{tr('保存后可以在列表中测试连接')}</p>
         <div class="group__actions">
           <button type="button" class="btn" onclick={() => (editing = null)}>{tr('取消')}</button>
           <button class="btn btn--primary" aria-busy={saving.busy || undefined}>{editing ? tr('保存') : tr('添加代理')}</button>
@@ -166,25 +167,27 @@
     </div>
   </form>
 {/if}
+{#if data.proxies.length}
 <ul class="table">
   {#each data.proxies as p (p.id)}
     {@const t = tests[p.id]}
     <li class="table__row">
+      <!-- two lines: the name, then the address and what is known about it -->
       <div class="table__main">
         <div class="table__title">
           <span class="table__lead"><Icon id="globe" /></span><span class="table__name">{p.name}</span>{#if p.is_default}<span class="tag">{tr('默认')}</span>{/if}
         </div>
-        <div class="table__url table__indent">{p.scheme}://{p.username ? `${p.username}@` : ''}{p.host}:{p.port}</div>
-        <div class="table__sub table__indent">
-          {#if p.has_password}<span>{tr('已设置密码')}</span>{/if}
+        <div class="table__sub table__sub--line table__indent">
+          <span class="table__url">{p.scheme}://{p.username ? `${p.username}@` : ''}{p.host}:{p.port}</span>
           <span>{tr('{n} 个订阅使用', { n: p.feeds_using })}</span>
+          {#if p.has_password}<span>{tr('已设置密码')}</span>{/if}
           {#if t === 'running'}
             <span class="status"><span class="spinner" aria-hidden="true"></span>{tr('测试中…')}</span>
           {:else if t}
             <span class="status {t.ok ? 'status--ok' : 'status--danger'}"
-              ><span class="status__dot" aria-hidden="true"></span>{t.ok
-                ? tr('连接正常（HTTP {status}，{ms} ms）', { status: String(t.status), ms: t.elapsed_ms })
-                : t.error}</span
+              ><span class="status__dot" aria-hidden="true"></span><span class="status__text"
+                >{t.ok ? tr('连接正常（HTTP {status} · {ms} ms）', { status: String(t.status), ms: t.elapsed_ms }) : t.error}</span
+              ></span
             >
           {/if}
         </div>
@@ -208,7 +211,7 @@
             role="alert"
             title={tr('无法删除：代理正在使用')}
             body={p.is_default
-              ? tr('{n} 个订阅使用它，且它是默认代理。请先在订阅或「通用」中改用其他网络设置。', { n: p.feeds_using })
+              ? tr('{n} 个订阅使用它，且它是默认网络。请先在订阅或「通用」中改用其他网络设置。', { n: p.feeds_using })
               : tr('{n} 个订阅使用它。请先在订阅或「通用」中改用其他网络设置。', { n: p.feeds_using })}
           />
         </div>
@@ -216,4 +219,11 @@
     </li>
   {/each}
 </ul>
-<p class="page__note">{tr('代理不可用时，使用它的订阅会抓取失败，不会改用直连。默认代理在「通用」中设置。')}</p>
+{:else if editing == null}
+  <div class="empty empty--inline">
+    <Icon id="globe" cls="empty__icon" />
+    <p class="empty__title">{tr('还没有代理')}</p>
+    <p class="empty__body">{tr('添加代理后，可以在订阅的网络设置里选用它，或在「通用」中设为默认网络')}</p>
+  </div>
+{/if}
+<p class="page__note">{tr('代理不可用时，使用它的订阅会抓取失败，不会改用直连。默认网络在「通用」中设置。')}</p>

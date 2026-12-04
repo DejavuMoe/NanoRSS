@@ -3,6 +3,7 @@
   import { HELP } from '../lib/keyboard';
   import { shell } from '../lib/stores/shell.svelte';
   import IconButton from '../ui/IconButton.svelte';
+  import Keys from '../ui/Keys.svelte';
   import Modal from '../ui/Modal.svelte';
 </script>
 
@@ -15,12 +16,12 @@
     <div class="shortcuts-grid">
       {#each HELP as [group, rows] (group)}
         <div>
-          <h3 class="shortcuts__group">{tr(group)}</h3>
+          <h2 class="shortcuts__group">{tr(group)}</h2>
           <dl class="shortcuts">
             {#each rows as [keys, text] (text)}
               <div class="shortcuts__row">
                 <dt>{tr(text)}</dt>
-                <dd>{#each keys as k (k)}<kbd>{k}</kbd>{/each}</dd>
+                <dd><Keys {keys} /></dd>
               </div>
             {/each}
           </dl>

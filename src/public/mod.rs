@@ -85,11 +85,12 @@ impl Lang {
         }
     }
 
-    /// `[subscribe, pagination, older, untitled, empty]` chrome strings.
-    fn text(self) -> [&'static str; 5] {
+    /// `[subscribe, pagination, older, untitled, empty, formats]` chrome
+    /// strings; `formats` is the visible label in front of the feed formats.
+    fn text(self) -> [&'static str; 6] {
         match self {
             Self::ZhCn => {
-                ["订阅这个页面", "分页", "更早的文章", "（无标题）", "还没有文章。新文章抓取后会出现在这里。"]
+                ["订阅这个页面", "分页", "更早的文章", "（无标题）", "还没有文章。新文章抓取后会出现在这里。", "订阅"]
             }
             Self::En => [
                 "Subscribe to this page",
@@ -97,6 +98,7 @@ impl Lang {
                 "Older articles",
                 "(untitled)",
                 "No articles yet. New articles appear here after they\u{2019}re fetched.",
+                "Subscribe",
             ],
         }
     }
@@ -109,30 +111,32 @@ impl Lang {
         }
     }
 
-    /// Full date and time (UTC) of an entry's own page.
+    /// Full date and time of an entry's own page, in UTC and saying so.
     fn stamp(self, secs: i64) -> String {
         let (y, m, d) = civil(secs.div_euclid(86_400));
         let rem = secs.rem_euclid(86_400);
         let (hh, mm) = (rem / 3600, rem / 60 % 60);
         match self {
-            Self::ZhCn => format!("{y}年{m}月{d}日 {hh:02}:{mm:02}"),
-            Self::En => format!("{} {d}, {y}, {hh:02}:{mm:02}", EN_MONTHS[(m - 1) as usize]),
+            Self::ZhCn => format!("{y}年{m}月{d}日 {hh:02}:{mm:02} UTC"),
+            Self::En => format!("{} {d}, {y}, {hh:02}:{mm:02} UTC", EN_MONTHS[(m - 1) as usize]),
         }
     }
 
-    /// Day heading: the date, then the weekday in a `<span>`. The year only
-    /// appears when it is not `this_year`.
+    /// Day heading: the date, then in a `<span>` the weekday and the time
+    /// zone that cuts the days and states the times under them (UTC: the
+    /// instance has no zone of its own). The year only appears when it is not
+    /// `this_year`.
     fn day(self, (y, m, d): (i64, i64, i64), weekday: usize, this_year: i64) -> String {
         const ZH_DAYS: [&str; 7] = ["日", "一", "二", "三", "四", "五", "六"];
         const EN_DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
         match self {
             Self::ZhCn => {
                 let year = if y == this_year { String::new() } else { format!("{y}年") };
-                format!("{year}{m}月{d}日<span>星期{}</span>", ZH_DAYS[weekday])
+                format!("{year}{m}月{d}日<span>星期{} · UTC</span>", ZH_DAYS[weekday])
             }
             Self::En => {
                 let year = if y == this_year { String::new() } else { format!(", {y}") };
-                format!("{} {d}{year}<span>{}</span>", EN_MONTHS[(m - 1) as usize], EN_DAYS[weekday])
+                format!("{} {d}{year}<span>{} · UTC</span>", EN_MONTHS[(m - 1) as usize], EN_DAYS[weekday])
             }
         }
     }
@@ -285,9 +289,28 @@ const ICON_LOGO: &str = "<svg class=\"icon credit__mark\" viewBox=\"0 0 24 24\" 
 /// Attributes of every link that leaves NanoRSS: a new tab, no referrer.
 const OUT: &str = "target=\"_blank\" rel=\"noopener noreferrer nofollow\"";
 
+/// Characters that alone in a small square read as a control rather than a
+/// letter: a minus (一), an equals sign (二), a menu (三), a plus (十), a bar,
+/// a dot or a slash (丨 丶 丿), a hook (乙 亅 乚 乛).
+const SYMBOL_LIKE: &[char] = &['一', '二', '三', '十', '丨', '丶', '丿', '乙', '亅', '乚', '乛'];
+
 /// First letter or digit of a feed title, a quiet stand-in for a favicon.
+/// A character from [`SYMBOL_LIKE`] is skipped for the next one; a title with
+/// nothing else gets the neutral `#`.
 fn monogram(title: &str) -> String {
-    title.chars().find(|c| c.is_alphanumeric()).map_or_else(|| "#".to_owned(), |c| c.to_uppercase().collect())
+    title
+        .chars()
+        .find(|c| c.is_alphanumeric() && !SYMBOL_LIKE.contains(c))
+        .map_or_else(|| "#".to_owned(), |c| c.to_uppercase().collect())
+}
+
+/// From this width on (see [`title_width`]) an article title takes the
+/// smaller of its two sizes, so the text still starts on the first screen.
+const LONG_TITLE: usize = 120;
+
+/// Rough width of a title in Latin letters: wide (CJK) characters count twice.
+fn title_width(title: &str) -> usize {
+    title.chars().map(|c| if u32::from(c) >= 0x1100 { 2 } else { 1 }).sum()
 }
 
 /// Path segment of an entry's own page: `{sort_at}-{identity}`.
@@ -344,17 +367,25 @@ impl View<'_> {
         if !(c.publish_feeds || c.publish_opml) {
             return;
         }
-        let [subscribe, ..] = self.lang.text();
-        let _ = write!(out, "<nav class=\"pub__formats\" aria-label=\"{subscribe}\">{ICON_RSS}");
+        let [subscribe, .., label] = self.lang.text();
+        // The label and the feed icon name the whole group; the formats follow, set apart by dots.
+        let _ = write!(
+            out,
+            "<nav class=\"pub__formats\" aria-label=\"{subscribe}\">\
+             <span class=\"pub__formats-label\">{ICON_RSS}{label}</span>"
+        );
+        let mut links = Vec::with_capacity(4);
         if c.publish_feeds {
-            let _ = write!(
-                out,
-                "<a href=\"{home}/feed.xml\">RSS</a><a href=\"{home}/feed.atom\">Atom</a>\
-                 <a href=\"{home}/feed.json\">JSON Feed</a>"
-            );
+            links.extend([("feed.xml", "RSS"), ("feed.atom", "Atom"), ("feed.json", "JSON Feed")]);
         }
         if c.publish_opml {
-            let _ = write!(out, "<a href=\"{home}/subscriptions.opml\">OPML</a>");
+            links.push(("subscriptions.opml", "OPML"));
+        }
+        for (i, (file, name)) in links.into_iter().enumerate() {
+            if i > 0 {
+                out.push_str("<span class=\"pub__sep\" aria-hidden=\"true\">·</span>");
+            }
+            let _ = write!(out, "<a href=\"{home}/{file}\">{name}</a>");
         }
         out.push_str("</nav>\n");
     }
@@ -370,13 +401,14 @@ impl View<'_> {
     }
 }
 
-/// The page: a header row, then entries grouped by (UTC) day, each with its
-/// time in a column of its own. Only the chrome follows `v.lang`.
+/// The page: a header row, then entries grouped by UTC day (the heading says
+/// so), each with its time in a column of its own. Only the chrome follows
+/// `v.lang`.
 pub fn html(v: &View<'_>) -> String {
     let c = &v.collection.settings;
     let title = escape(c.title.as_str());
     let home = v.home();
-    let [_, pagination, older, untitled, empty] = v.lang.text();
+    let [_, pagination, older, untitled, empty, _] = v.lang.text();
     let mut out = String::with_capacity(16 * 1024);
     v.open(&mut out, &title);
     out.push_str("<header class=\"pub__head\">\n<div class=\"pub__brand\">\n");
@@ -496,7 +528,7 @@ pub fn entry_html(v: &View<'_>, e: &PublicEntry, newer: Option<&PublicEntry>, ol
     let c = &v.collection.settings;
     let name = escape(c.title.as_str());
     let home = v.home();
-    let [.., untitled, _] = v.lang.text();
+    let [_, _, _, untitled, ..] = v.lang.text();
     let [nav_label, prev_label, next_label, none_label] = v.lang.entry_text();
     let blank = e.title.trim().is_empty();
     let et = if blank { untitled.into() } else { escape(e.title.as_str()) };
@@ -514,6 +546,8 @@ pub fn entry_html(v: &View<'_>, e: &PublicEntry, newer: Option<&PublicEntry>, ol
     out.push_str("</p>\n");
     out.push_str(if blank {
         "<h1 class=\"entry__title entry__title--none\">"
+    } else if title_width(&e.title) >= LONG_TITLE {
+        "<h1 class=\"entry__title entry__title--long\" dir=\"auto\">"
     } else {
         "<h1 class=\"entry__title\" dir=\"auto\">"
     });

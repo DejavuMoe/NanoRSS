@@ -1,5 +1,6 @@
 use super::*;
 use crate::store::collections::Settings;
+use proptest::prelude::*;
 
 fn collection(show: ShowContent, hide_source_urls: bool) -> Collection {
     Collection {
@@ -221,13 +222,13 @@ fn html_chrome_follows_language_content_does_not() {
     let zh = html(&View { next: next.clone(), ..view(&c, &e) });
     assert!(zh.contains("<html lang=\"zh-CN\">"));
     // 2023-11-14 22:15 UTC was a Tuesday; 1_699_999_000 is the same day.
-    assert!(zh.contains(">2023年11月14日<span>星期二</span></h2>"), "{zh}");
+    assert!(zh.contains(">2023年11月14日<span>星期二 · UTC</span></h2>"), "{zh}");
     assert_eq!(zh.matches("class=\"day\"").count(), 1, "one day, one group");
     assert!(zh.contains(">22:15</time>") && zh.contains(">21:56</time>"));
     assert!(zh.contains("aria-label=\"订阅这个页面\"") && zh.contains("更早的文章</a>"));
     let en = html(&View { next, lang: Lang::En, ..view(&c, &e) });
     assert!(en.contains("<html lang=\"en\">"));
-    assert!(en.contains(">November 14, 2023<span>Tuesday</span></h2>"), "{en}");
+    assert!(en.contains(">November 14, 2023<span>Tuesday · UTC</span></h2>"), "{en}");
     assert!(en.contains("aria-label=\"Subscribe to this page\"") && en.contains("Older articles</a>"));
     // The owner's and feeds' own text is never translated.
     for page in [&zh, &en] {
@@ -258,7 +259,7 @@ fn days_group_entries() {
     e[1].sort_at = 1_700_000_100 - 2 * 86_400;
     let page = html(&View { lang: Lang::En, ..view(&c, &e) });
     assert_eq!(page.matches("<section class=\"day\"").count(), 2);
-    assert!(page.contains(">November 12, 2023<span>Sunday</span></h2>"));
+    assert!(page.contains(">November 12, 2023<span>Sunday · UTC</span></h2>"));
     assert_eq!(page.matches("</section>").count(), 2, "every group is closed");
 }
 
@@ -300,7 +301,7 @@ fn entry_page() {
     assert!(page.contains(
         "<h1 class=\"entry__title\" dir=\"auto\"><a href=\"https://example.com/a?x=1&amp;y=2\" target=\"_blank\""
     ));
-    assert!(page.contains("<time datetime=\"2023-11-14T22:15:00Z\">2023年11月14日 22:15</time>"));
+    assert!(page.contains("<time datetime=\"2023-11-14T22:15:00Z\">2023年11月14日 22:15 UTC</time>"));
     assert!(page.contains(">example.com<svg"), "host of the original");
     assert!(page.contains("<div class=\"prose\" dir=\"auto\"><p>Full <em>content</em></p></div>"));
     // Newest entry: nothing before it, the older one after it.
@@ -316,10 +317,107 @@ fn entry_page() {
     assert!(page.contains("<h1 class=\"entry__title\" dir=\"auto\">Second</h1>"));
     assert!(!page.contains("class=\"prose\""), "nothing to show");
     assert!(page.contains("Next<svg") && page.contains(">No more</span>"));
-    assert!(page.contains(">November 14, 2023, 21:56</time>"));
+    assert!(page.contains(">November 14, 2023, 21:56 UTC</time>"));
 
     let c = collection(ShowContent::Summary, true);
     let page = entry_html(&view(&c, &[]), &e[0], None, None);
     assert!(page.contains("<div class=\"prose\" dir=\"auto\"><p>Plain summary &lt;b&gt;not bold&lt;/b&gt;</p></div>"));
     assert!(!page.contains("href=\"https://example.com/\""), "source site hidden");
+}
+
+// UI audit 2026-12, A4: the page's times are UTC and said nothing about it. For any two entries, they share
+// a day group exactly when they fall on the same UTC day, every heading says UTC, and each row's time is the
+// UTC time of its entry.
+proptest! {
+    #[test]
+    fn days_are_utc_days_and_say_so(a in 0i64..4_102_444_800, gap in 0i64..3 * 86_400) {
+        let c = collection(ShowContent::Title, true);
+        let mut e = entries();
+        e[0].sort_at = a;
+        e[1].sort_at = a - gap;
+        let page = html(&view(&c, &e));
+        let same_day = a.div_euclid(86_400) == (a - gap).div_euclid(86_400);
+        let groups = page.matches("<section class=\"day\"").count();
+        prop_assert_eq!(groups, if same_day { 1 } else { 2 });
+        prop_assert_eq!(page.matches(" · UTC</span></h2>").count(), groups);
+        for at in [a, a - gap] {
+            let time = format!(">{}</time>", &rfc3339(at)[11..16]);
+            prop_assert!(page.contains(&time), "{}", time);
+        }
+    }
+}
+
+#[test]
+fn entry_time_says_utc() {
+    let c = collection(ShowContent::Full, false);
+    let mut e = entries();
+    // 23:59 UTC on 2023-11-14 is a different date in most of Asia: the page must say which clock it reads.
+    e[0].published_at = Some(1_700_006_340);
+    let page = entry_html(&view(&c, &[]), &e[0], None, None);
+    assert!(page.contains("<time datetime=\"2023-11-14T23:59:00Z\">2023年11月14日 23:59 UTC</time>"), "{page}");
+}
+
+// UI audit 2026-12, R11: a monogram of 「一」 looked like a minus or a collapse button. For any title, the
+// monogram is never a symbol-like character, and it is the first letter or digit of the title that is not one.
+proptest! {
+    #[test]
+    fn monogram_skips_symbol_like_characters(
+        title in prop::collection::vec(
+            prop_oneof![
+                prop::sample::select(SYMBOL_LIKE.to_vec()),
+                prop::sample::select(vec!['日', '报', 'a', 'Z', '7', ' ', '-', '·', '#']),
+                any::<char>(),
+            ],
+            0..12,
+        )
+    ) {
+        let title: String = title.into_iter().collect();
+        let m = monogram(&title);
+        prop_assert!(!m.is_empty());
+        prop_assert!(!m.chars().any(|c| SYMBOL_LIKE.contains(&c)), "{:?} -> {:?}", title, m);
+        let want = title
+            .chars()
+            .find(|c| c.is_alphanumeric() && !SYMBOL_LIKE.contains(c))
+            .map_or_else(|| "#".to_owned(), |c| c.to_uppercase().collect());
+        prop_assert_eq!(m, want);
+    }
+}
+
+#[test]
+fn monogram_examples() {
+    assert_eq!(monogram("一天一个设计"), "天");
+    assert_eq!(monogram("三十而立"), "而");
+    assert_eq!(monogram("一二三"), "#");
+    assert_eq!(monogram("  example"), "E");
+    assert_eq!(monogram("少数派"), "少");
+}
+
+// UI audit 2026-12, A9: a long article title took seven lines at 30px. A long title gets the smaller size;
+// a short one, Latin or CJK, does not.
+#[test]
+fn long_entry_titles_step_down() {
+    let c = collection(ShowContent::Full, false);
+    let mut e = entries();
+    let title = |e: &PublicEntry| entry_html(&view(&c, &[]), e, None, None);
+    e[0].title = "短标题".into();
+    assert!(title(&e[0]).contains("<h1 class=\"entry__title\" dir=\"auto\">"));
+    e[0].title = "很".repeat(59);
+    assert!(title(&e[0]).contains("<h1 class=\"entry__title\" dir=\"auto\">"), "118 wide is not long");
+    e[0].title = "很".repeat(60);
+    assert!(title(&e[0]).contains("<h1 class=\"entry__title entry__title--long\" dir=\"auto\">"));
+    e[0].title = "word ".repeat(24);
+    assert!(title(&e[0]).contains("entry__title--long"), "120 Latin letters are long");
+}
+
+// UI audit 2026-12, A8: the feed icon stood in front of the first format only. The group has one label, and
+// the formats are set apart by dots.
+#[test]
+fn feed_formats_have_one_label() {
+    let (c, e) = (collection(ShowContent::Summary, true), entries());
+    let zh = html(&view(&c, &e));
+    assert!(zh.contains("<span class=\"pub__formats-label\"><svg class=\"icon\""));
+    assert!(zh.contains("</svg>订阅</span><a href=\"https://rss.example.org/p/my-reads/feed.xml\">RSS</a>"));
+    assert_eq!(zh.matches("class=\"pub__sep\"").count(), 3, "four formats, three dots");
+    let en = html(&View { lang: Lang::En, ..view(&c, &e) });
+    assert!(en.contains("</svg>Subscribe</span>"));
 }

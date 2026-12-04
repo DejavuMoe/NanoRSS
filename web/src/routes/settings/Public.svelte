@@ -5,7 +5,7 @@
   import { onMount } from 'svelte';
   import { api } from '../../lib/api/client';
   import type { Collection, Feed } from '../../lib/api/types';
-  import { errorText } from '../../lib/errors';
+  import { errorDetail, errorText } from '../../lib/errors';
   import { tr } from '../../lib/i18n.svelte';
   import { createLoad } from '../../lib/model/load.ts';
   import { NEW_PAGE, publicForm, revivedPage, samePage, type PublicForm } from '../../lib/model/public.ts';
@@ -147,12 +147,12 @@
   >
 {/snippet}
 
-<PageHead title={tr('公开页面')} desc={tr('把选中的订阅和文件夹汇总到一个只读页面，同时提供 RSS、Atom 和 JSON Feed。访问不需要登录。')}>
+<PageHead title={tr('公开页面')} desc={tr('把选中的订阅和文件夹汇总到一个只读页面，同时输出 RSS、Atom 和 JSON Feed。访问不需要登录。')}>
   {#snippet actions()}
     {#if live}
-      <a class="btn" href={home} target="_blank" rel="noopener noreferrer"><Icon id="external" /><span class="btn__label">{tr('打开公开页')}</span></a>
+      <a class="btn" href={home} target="_blank" rel="noopener noreferrer"><Icon id="external" /><span class="btn__label">{tr('打开公开页面')}</span></a>
     {:else}
-      <button type="button" class="btn" disabled><Icon id="external" /><span class="btn__label">{tr('打开公开页')}</span></button>
+      <button type="button" class="btn" disabled><Icon id="external" /><span class="btn__label">{tr('打开公开页面')}</span></button>
     {/if}
   {/snippet}
 </PageHead>
@@ -168,11 +168,11 @@
   {@render skeletons(tr('发布'), [0, 1, 2, 3])}
   {@render skeletons(tr('公开的订阅'), [0, 1, 2, 3, 4])}
 {:else if read.state.is === 'failed'}
-  <Failure title={tr('无法加载公开页面的设置')} body={errorText(read.state.error)} retry={load} />
+  <Failure title={tr('无法加载公开页面的设置')} body={errorText(read.state.error)} detail={errorDetail(read.state.error)} retry={load} />
 {:else}
 <div class="settings__set" bind:this={root} use:v.attach>
   <Group title={tr('发布')}>
-    <SwitchRow label={tr('公开这个页面')} hint={tr('关闭后，公开地址和订阅源都返回 404')} bind:checked={c.enabled} />
+    <SwitchRow label={tr('公开这个页面')} hint={tr('关闭后，页面和 RSS 输出都返回 404')} bind:checked={c.enabled} />
     <div class="srow srow--stack">
       <Field id="slug" label={tr('地址')} hint={tr('3–64 个小写字母、数字或连字符')} error={v.errors.slug}>
         <div class="slug">
@@ -191,11 +191,10 @@
               bind:value={c.slug}
             /></span
           >
-          {#if col}
-            <Confirm key="rotate" cls="btn" confirm={tr('更换地址')} note={tr('旧链接会立即失效')} big run={rotate}
-              ><Icon id="refresh" /><span class="btn__label">{tr('随机地址')}</span></Confirm
-            >
-          {/if}
+          <!-- always there, so the address box has one width; before the page is created there is nothing to replace -->
+          <Confirm key="rotate" cls="btn" confirm={tr('确认更换')} note={tr('旧链接会立即失效')} big disabled={!col} run={rotate}
+            ><Icon id="refresh" /><span class="btn__label">{tr('随机地址')}</span></Confirm
+          >
         </div>
       </Field>
     </div>
@@ -231,6 +230,9 @@
   </Group>
   <Group title={tr('公开的订阅')} desc={tr('选中文件夹会包含其中现有及以后加入的订阅。非公开的 GitHub 仓库不会出现在公开页面。')}>
     {#snippet badge()}<span class="group__count">{tr('已选 {n} 个订阅', { n: nFeeds })}</span>{/snippet}
+    {#if !data.feeds.length && !data.folders.length}
+      <div class="srow"><span class="srow__hint">{tr('还没有订阅。添加订阅后，可以在这里选择要公开的订阅和文件夹。')}</span></div>
+    {:else}
     <div class="members">
       {#each data.folders as fo (fo.id)}
         {@const on = c.folder_ids.includes(fo.id)}
@@ -238,7 +240,7 @@
           ><input type="checkbox" class="box" checked={on} onchange={(ev) => toggle('folder_ids', fo.id, ev.currentTarget.checked)} /><Icon
             id="folder"
             cls="member__icon"
-          /><span class="member__name">{fo.name}</span><span class="member__note">{tr('{n} 个订阅', { n: data.feedsIn(fo.id).length })}</span></label
+          /><span class="member__name" dir="auto">{fo.name}</span><span class="member__note">{tr('{n} 个订阅', { n: data.feedsIn(fo.id).length })}</span></label
         >
         {#each data.feedsIn(fo.id) as f (f.id)}{@render member(f, on)}{/each}
       {/each}
@@ -258,6 +260,7 @@
         {#each data.feedsIn(null) as f (f.id)}{@render member(f, false)}{/each}
       {/if}
     </div>
+    {/if}
   </Group>
   <Group title={tr('页面信息')} pad>
     <div class="formstack">
@@ -282,15 +285,15 @@
         bind:value={c.show_content}
       />
     </Srow>
-    <Srow id="max-items" label={tr('最多输出')} hint={tr('更早的文章不会出现在页面和订阅源中')} error={v.errors['max-items']}>
+    <Srow id="max-items" label={tr('最多输出')} hint={tr('更早的文章不会出现在页面和 RSS 输出中')} error={v.errors['max-items']}>
       <NumInput id="max-items" unit={tr('篇')} min="1" max="500" required bind:value={c.max_items} />
     </Srow>
-    <SwitchRow label={tr('提供订阅源')} hint={tr('关闭后，RSS、Atom 和 JSON Feed 地址返回 404，页面上也不再列出它们')} bind:checked={c.publish_feeds} />
+    <SwitchRow label={tr('提供 RSS 输出')} hint={tr('关闭后，RSS、Atom 和 JSON Feed 地址返回 404，页面上也不再列出它们')} bind:checked={c.publish_feeds} />
     <SwitchRow label={tr('隐藏来源网站与订阅地址')} hint={tr('只显示订阅名称')} bind:checked={c.hide_source_urls} />
     <SwitchRow label={tr('禁止搜索引擎索引')} bind:checked={c.noindex} />
     <SwitchRow label={tr('公开 OPML')} hint={tr('会暴露所选订阅的地址')} bind:checked={c.publish_opml} />
   </Group>
 </div>
-<p class="page__note">{tr('不会公开阅读状态、星标、错误信息或代理配置。')}</p>
+<p class="page__note">{tr('不会公开阅读状态、星标、错误信息或代理配置')}</p>
 <Savebar {dirty} busy={saving.busy} ondiscard={discard} onsave={save} bind:text={saveText} />
 {/if}

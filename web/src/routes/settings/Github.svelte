@@ -73,7 +73,7 @@
   }
 </script>
 
-<PageHead title="GitHub" desc={tr('订阅仓库的 Releases、Commits 或 Tags。')}>
+<PageHead title="GitHub" desc={tr('订阅仓库的 Releases、Commits 或 Tags')}>
   {#snippet actions()}
     <button type="button" class="btn btn--primary" onclick={() => shell.open('add')}
       ><Icon id="plus" /><span class="btn__label">{tr('订阅仓库')}</span></button
@@ -101,7 +101,7 @@
     {#if token.rate}
       <ValueRow
         label={tr('API 额度')}
-        value={tr('{remaining} / {limit}，{time}重置', { remaining: token.rate.remaining, limit: token.rate.limit, time: relative(token.rate.reset_at) })}
+        value={tr('{remaining} / {limit} · {time}重置', { remaining: token.rate.remaining, limit: token.rate.limit, time: relative(token.rate.reset_at) })}
       />
     {/if}
   {:else if token}
@@ -127,7 +127,7 @@
   </form>
   {/if}
 </Group>
-<Group title={tr('已订阅仓库')} note={tr('编辑或退订请到「订阅」分区。')}>
+<Group title={tr('已订阅仓库')} note={tr('编辑或退订请到「订阅」分区')}>
   {#each repos as r (r.name)}
     <div class="srow srow--repo">
       <div class="srow__text">
@@ -143,6 +143,6 @@
       </div>
     </div>
   {:else}
-    <div class="srow"><span class="srow__hint">{tr('还没有订阅 GitHub 仓库。')}</span></div>
+    <div class="srow"><span class="srow__hint">{tr('还没有订阅 GitHub 仓库')}</span></div>
   {/each}
 </Group>

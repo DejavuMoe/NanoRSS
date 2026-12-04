@@ -47,7 +47,7 @@
   <div class="group__card">
     <div class="group__body">
       {#if changed}<Notice kind="ok" role="status" body={tr('密码已修改，其他会话已退出')} />{/if}
-      <div class="formstack formstack--narrow">
+      <div class="formstack">
         <input type="text" id="a-user" name="username" autocomplete="username" value={session.username ?? ''} hidden readonly />
         <Field id="a-cur" label={tr('当前密码')} error={v.errors['a-cur']}>
           <PassInput id="a-cur" name="current_password" autocomplete="current-password" required bind:value={current} />
@@ -58,7 +58,7 @@
       </div>
     </div>
     <div class="group__foot">
-      <p class="group__footnote">{tr('修改后，其他设备上的登录会退出。')}</p>
+      <p class="group__footnote">{tr('修改后，其他设备上的登录会退出')}</p>
       <div class="group__actions">
         <button class="btn btn--primary" aria-busy={saving.busy || undefined}>{tr('修改密码')}</button>
       </div>

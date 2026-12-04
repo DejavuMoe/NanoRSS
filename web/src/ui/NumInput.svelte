@@ -7,10 +7,12 @@
     min,
     max,
     required = false,
-  }: { id: string; value?: number | null; unit?: string; min: number | string; max: number | string; required?: boolean } = $props();
+    disabled = false,
+  }: { id: string; value?: number | null; unit?: string; min: number | string; max: number | string; required?: boolean; disabled?: boolean } =
+    $props();
 </script>
 
-<span class="num"
+<span class="num" class:is-disabled={disabled}
   ><input
     class="num__input"
     {id}
@@ -22,5 +24,6 @@
     {min}
     {max}
     {required}
+    {disabled}
   />{#if unit}<span class="num__unit" id="{id}-unit">{unit}</span>{/if}</span
 >

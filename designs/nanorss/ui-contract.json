@@ -7,198 +7,253 @@
   },
   "content": {
     "defaultProfile": "operational-strict",
-    "inventory": "content-inventory.json",
-    "approvedCopySources": []
+    "inventory": null,
+    "approvedCopySources": [
+      "web/public/i18n/en.json (msgid table: every visible string is a production string)"
+    ]
   },
   "designSources": null,
   "surfaces": [
     {
-      "id": "nanorss-app",
+      "id": "reader",
       "contentProfile": "operational-strict",
       "prototype": {
         "entry": "index.html",
         "assetPath": "index.html",
         "files": [
-          "app.css",
-          "app.js",
-          "fixtures.js",
-          "i18n.js",
           "index.html",
+          "styles/tokens.css",
+          "styles/app.css",
           "styles/params.js",
-          "styles/tokens.css"
+          "app.js",
+          "routes.js"
         ],
         "states": [
-          "reader",
-          "reader-list",
+          "reader-empty-nofeeds",
+          "reader-empty-nofeeds-phone",
+          "dialog-add-ready",
+          "dialog-add-error",
+          "dialog-add-github",
+          "dialog-add-searching",
+          "dialog-add-found",
+          "reader-unread",
+          "reader-article",
+          "reader-article-loading",
+          "reader-article-error",
+          "reader-article-fulltext-failed",
+          "reader-zen",
+          "reader-list-loading",
+          "reader-all",
+          "reader-list-end",
+          "reader-list-error",
+          "reader-starred-empty",
+          "reader-markall-armed",
+          "reader-feed",
+          "reader-folder",
+          "reader-article-enclosure",
+          "reader-worst",
+          "reader-worst-counts",
           "reader-feed-error",
           "reader-feed-paused",
-          "reader-mark-all",
-          "reader-caught-up",
-          "reader-first-run",
-          "reader-loading",
-          "reader-error",
-          "reader-nav-open",
-          "reader-help",
-          "reader-focus",
-          "reader-command",
-          "reader-fulltext",
-          "reader-fulltext-error",
-          "reader-more",
-          "reader-more-error",
-          "reader-entry-loading",
-          "reader-entry-error",
-          "add",
-          "add-found",
-          "add-github",
-          "add-failed",
-          "settings",
-          "settings-feeds",
-          "settings-feeds-errors",
-          "settings-feed-edit",
-          "settings-feed-edit-403",
-          "settings-feed-edit-proxy-dns",
-          "settings-feed-test-403",
-          "settings-feed-test-ok",
-          "settings-feed-unsub",
-          "settings-feed-unsub-failed",
-          "settings-feeds-bulk",
-          "settings-feeds-bulk-all",
-          "settings-feeds-bulk-unsub",
-          "settings-feeds-folder",
-          "settings-folders",
-          "settings-folders-empty",
-          "settings-folder-delete",
-          "settings-folder-rename",
-          "settings-folder-rename-empty",
-          "settings-github",
-          "settings-github-error",
-          "settings-public",
-          "settings-public-loading",
-          "settings-public-error",
-          "settings-public-dirty",
-          "settings-public-off",
-          "settings-proxies",
-          "settings-proxy-edit",
-          "settings-proxy-edit-clear",
-          "settings-opml",
-          "settings-opml-drag",
-          "settings-opml-done",
-          "settings-opml-invalid",
-          "settings-general",
-          "settings-general-menu",
-          "settings-general-status-error",
-          "settings-general-unsaved",
-          "settings-unsaved-elsewhere",
-          "settings-index-unsaved",
-          "settings-account",
-          "settings-account-invalid",
-          "login",
-          "login-limited",
-          "setup"
+          "reader-toast-offline",
+          "dialog-palette",
+          "dialog-palette-empty",
+          "dialog-help",
+          "reader-unread-phone",
+          "reader-drawer-phone",
+          "reader-article-phone"
         ],
         "stableIds": [
-          "reader",
-          "help",
-          "command-palette",
-          "add-subscription",
-          "settings-index",
-          "settings-feeds",
-          "settings-folders",
-          "settings-github",
-          "settings-public",
-          "settings-proxies",
-          "settings-opml",
-          "settings-general",
-          "settings-account",
-          "login",
-          "setup"
+          "reader"
         ]
       },
       "production": {
-        "routeOrWindow": "/unread, /all, /starred, /feed/:id, /folder/:id, ?entry=:id, /settings, /settings/:section, login/setup gates",
+        "routeOrWindow": "/unread /all /starred /feed/:id /folder/:id ?entry= ?view=",
         "files": [
-          "web/index.html",
-          "web/public/i18n/en.json",
-          "web/src/App.svelte",
-          "web/src/main.ts",
-          "web/src/lib/",
-          "web/src/reader/",
-          "web/src/routes/",
-          "web/src/dialogs/",
-          "web/src/ui/",
-          "web/src/styles/tokens.css",
-          "web/src/styles/app.css"
+          "web/src/routes/Reader.svelte",
+          "web/src/reader/Sidebar.svelte",
+          "web/src/reader/ListPane.svelte",
+          "web/src/reader/Article.svelte",
+          "web/src/dialogs/AddDialog.svelte",
+          "web/src/dialogs/Palette.svelte",
+          "web/src/dialogs/HelpDialog.svelte",
+          "web/src/ui/Toasts.svelte"
         ],
         "interfaces": [
-          "/api/v1/auth/*",
-          "/api/v1/counters",
-          "/api/v1/folders*",
-          "/api/v1/feeds*",
-          "/api/v1/entries*",
-          "/api/v1/proxies*",
-          "/api/v1/github/*",
-          "/api/v1/collections*",
-          "/api/v1/settings",
-          "/api/v1/opml/*",
-          "/api/v1/system/*",
-          "/api/v1/feeds/bulk*",
-          "/api/v1/feeds/{id}/icon",
-          "/api/v1/entries/{id}/fulltext"
+          "GET /api/v1/entries",
+          "GET /api/v1/entries/{id}",
+          "PATCH /api/v1/entries/{id}",
+          "POST /api/v1/entries/mark-read",
+          "POST /api/v1/entries/{id}/fulltext",
+          "POST /api/v1/feeds/discover",
+          "POST /api/v1/feeds",
+          "GET /api/v1/counters"
         ],
         "tests": [
-          "pnpm check (svelte-check, no warnings)",
-          "pnpm test (state models in web/src/lib/model, stylesheet rules in web/src/styles/tokens.test.ts)",
-          "pnpm build + bundle budget (CI)",
-          "src/web/api_tests.rs (feed address, bulk, site icons, full text, publish_feeds, folder order)",
-          "e2e/tests/app.spec.ts (Playwright in Chromium, Firefox and WebKit, on demand)"
+          "e2e/tests/app.spec.ts",
+          "web/src/lib/model/entries.test.ts"
         ]
       },
-      "status": "implemented"
+      "status": "needs-review"
     },
     {
-      "id": "public-page",
+      "id": "settings",
       "contentProfile": "operational-strict",
       "prototype": {
-        "entry": "public.html",
-        "assetPath": "public.html",
+        "entry": "settings.html",
+        "assetPath": "settings.html",
         "files": [
-          "public.css",
-          "public.html",
+          "settings.html",
+          "styles/tokens.css",
+          "styles/app.css",
           "styles/params.js",
-          "styles/tokens.css"
+          "app.js",
+          "routes.js"
         ],
         "states": [
-          "public",
-          "public-en",
-          "public-empty",
-          "public-nolinks",
-          "public-entry",
-          "public-entry-first",
-          "public-entry-en"
+          "settings-feeds-empty",
+          "settings-folders-empty",
+          "settings-proxies-empty",
+          "settings-public-empty",
+          "settings-feeds",
+          "settings-feeds-editor",
+          "settings-feeds-bulk",
+          "settings-feeds-worst",
+          "settings-feeds-problems",
+          "settings-feeds-editor-error",
+          "settings-feeds-editor-paused",
+          "settings-feeds-editor-github",
+          "settings-feeds-editor-unsub-armed",
+          "settings-folders",
+          "settings-folders-renaming",
+          "settings-folders-delete-armed",
+          "settings-github",
+          "settings-github-token",
+          "settings-opml",
+          "settings-public",
+          "settings-proxies",
+          "settings-proxies-add",
+          "settings-proxies-add-errors",
+          "settings-general",
+          "settings-general-warnings",
+          "settings-general-dirty",
+          "settings-account",
+          "settings-loading",
+          "settings-error",
+          "settings-index-phone",
+          "settings-feeds-phone",
+          "settings-general-phone",
+          "settings-public-live",
+          "settings-public-dirty"
         ],
         "stableIds": [
-          "public-page"
+          "settings"
         ]
       },
       "production": {
-        "routeOrWindow": "/p/{slug}, /p/{slug}/{sort_at}-{id}",
+        "routeOrWindow": "/settings /settings/{feeds,folders,github,opml,public,proxies,general,account}",
+        "files": [
+          "web/src/routes/Settings.svelte",
+          "web/src/routes/settings/*.svelte"
+        ],
+        "interfaces": [
+          "/api/v1/feeds*",
+          "/api/v1/folders*",
+          "/api/v1/github/*",
+          "/api/v1/opml/*",
+          "/api/v1/collections*",
+          "/api/v1/proxies*",
+          "/api/v1/settings",
+          "/api/v1/system/*",
+          "/api/v1/auth/password",
+          "/api/v1/auth/logout"
+        ],
+        "tests": [
+          "e2e/tests/app.spec.ts",
+          "web/src/lib/model/feeds.test.ts"
+        ]
+      },
+      "status": "needs-review"
+    },
+    {
+      "id": "auth",
+      "contentProfile": "operational-strict",
+      "prototype": {
+        "entry": "auth.html",
+        "assetPath": "auth.html",
+        "files": [
+          "auth.html",
+          "styles/tokens.css",
+          "styles/app.css",
+          "styles/params.js",
+          "app.js",
+          "routes.js"
+        ],
+        "states": [
+          "setup-ready",
+          "setup-error-token",
+          "setup-error-password",
+          "login-ready",
+          "login-error",
+          "login-ratelimited",
+          "login-ready-phone",
+          "boot-failed"
+        ],
+        "stableIds": [
+          "auth"
+        ]
+      },
+      "production": {
+        "routeOrWindow": "any path while signed out or before setup; startup failure",
+        "files": [
+          "web/src/App.svelte",
+          "web/src/routes/Setup.svelte",
+          "web/src/routes/Login.svelte"
+        ],
+        "interfaces": [
+          "GET /api/v1/auth/state",
+          "POST /api/v1/auth/setup",
+          "POST /api/v1/auth/login"
+        ],
+        "tests": [
+          "e2e/tests/app.spec.ts"
+        ]
+      },
+      "status": "needs-review"
+    },
+    {
+      "id": "public",
+      "contentProfile": "operational-strict",
+      "prototype": {
+        "entry": "public-page.html",
+        "assetPath": "public-page.html",
+        "files": [
+          "public-page.html",
+          "public-entry.html",
+          "styles/public.css"
+        ],
+        "states": [
+          "default"
+        ],
+        "stableIds": [
+          "public"
+        ]
+      },
+      "production": {
+        "routeOrWindow": "/p/{slug}, /p/{slug}/{entry}",
         "files": [
           "src/public/mod.rs",
-          "src/public/style.css",
-          "src/web/public.rs"
+          "src/public/style.css"
         ],
         "interfaces": [
           "GET /p/{slug}",
-          "GET /p/{slug}/{file}",
-          "GET /p/{slug}/{sort_at}-{id}"
+          "GET /p/{slug}/{file}"
         ],
         "tests": [
-          "src/public/tests.rs",
-          "src/web/public.rs (html_varies_by_language)",
-          "src/web/api_tests.rs (public_entry_pages)"
+          "src/public/tests.rs"
         ]
       },
-      "status": "implemented"
+      "status": "needs-review"
     }
   ]
 }
