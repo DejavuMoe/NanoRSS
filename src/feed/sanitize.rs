@@ -82,7 +82,7 @@ const TAG_ATTRIBUTES: &[(&str, &[&str])] = &[
 pub fn html(input: &str, base: &Url) -> String {
     let tag_attributes: HashMap<&str, HashSet<&str>> =
         TAG_ATTRIBUTES.iter().map(|(tag, attrs)| (*tag, attrs.iter().copied().collect())).collect();
-    Builder::empty()
+    let out = Builder::empty()
         .tags(TAGS.iter().copied().collect())
         .clean_content_tags(DROP_WITH_CONTENT.iter().copied().collect())
         .tag_attributes(tag_attributes)
@@ -99,8 +99,17 @@ pub fn html(input: &str, base: &Url) -> String {
         })
         .strip_comments(true)
         .clean(input)
-        .to_string()
+        .to_string();
+    if out.contains(IMG_SET_SWAPPED) { out.replace(IMG_SET_SWAPPED, IMG_SET) } else { out }
 }
+
+/// How every image ends: the two attributes `html` sets on it, in one order.
+const IMG_SET: &str = r#" loading="lazy" referrerpolicy="no-referrer">"#;
+/// The other order. ammonia appends the attributes it sets in the order of a `HashMap` that each `Builder` seeds
+/// anew, so the same image came out either way. The content hash then changed at random, and an entry was rewritten
+/// as updated whenever its feed changed. Only the end of a start tag can match: in text `>` is written `&gt;`, in an
+/// attribute value `"` is `&quot;`. Swapping two attributes changes nothing else.
+const IMG_SET_SWAPPED: &str = r#" referrerpolicy="no-referrer" loading="lazy">"#;
 
 /// Escape plain text for embedding in HTML, keeping paragraph breaks.
 pub fn text_to_html(text: &str) -> String {
@@ -237,6 +246,20 @@ mod tests {
     }
 
     #[test]
+    fn an_image_comes_out_the_same_every_time() {
+        let input = r#"<p><img src="/a.png" alt="a"> and <img src="/b.png"></p>"#;
+        let first = html(input, &base());
+        assert_eq!(first.matches(r#" loading="lazy" referrerpolicy="no-referrer">"#).count(), 2, "{first}");
+        // Every call seeds ammonia's map anew; the order was a coin toss each time.
+        for _ in 0..64 {
+            assert_eq!(html(input, &base()), first);
+        }
+        // The same words in text are text, and stay as they were written.
+        let text = html(r#"<pre>&lt;img referrerpolicy="no-referrer" loading="lazy"&gt;</pre>"#, &base());
+        assert!(text.contains(r#"referrerpolicy="no-referrer" loading="lazy"&gt;"#), "{text}");
+    }
+
+    #[test]
     fn plain_text() {
         assert_eq!(
             text("<p>Hello&nbsp;<b>world</b> &amp; <i>more</i></p><script>x</script>", 100),
@@ -281,6 +304,20 @@ mod tests {
                 proptest::prop_assert!(!out.contains(bad), "{} in {}", bad, out);
             }
             proptest::prop_assert!(!out.split('<').any(|tag| tag.split_whitespace().skip(1).any(|a| a.starts_with("on"))), "{}", out);
+        }
+
+        /// The output depends on the input alone, or the content hash of an unchanged entry changes and the entry
+        /// is rewritten as updated.
+        #[test]
+        fn the_same_input_gives_the_same_output(tokens in proptest::collection::vec(proptest::sample::select(vec![
+            "<img src=/a.png>", "<img src=\"https://x.example/b.png\" alt=\"b\" loading=eager referrerpolicy=origin>",
+            "<a href=/x>", "</a>", "<p>", "</p>", "<pre>", "</pre>", "text", "\"quoted\"", ">",
+            " referrerpolicy=\"no-referrer\" loading=\"lazy\">", "<picture><source src=/c.webp></picture>",
+            "<video src=/v.mp4 controls>", "</video>",
+        ]), 0..24)) {
+            let base = Url::parse("https://blog.example/feed.xml").unwrap();
+            let input = tokens.concat();
+            proptest::prop_assert_eq!(html(&input, &base), html(&input, &base));
         }
     }
 }

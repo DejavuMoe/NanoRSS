@@ -413,7 +413,8 @@ safehttp.get(url, proxy, {If-None-Match, If-Modified-Since})
 - 允许：`p br hr h1-h6 blockquote pre code em strong b i u s sub sup small ul ol li dl dt dd a img figure figcaption table thead tbody tfoot tr th td caption picture source video audio details summary abbr cite q time mark del ins`。
 - 属性：`a[href title]`、`img[src alt title width height]`、`source[src srcset type media]`（v0.1 先去除 `srcset`）、`video/audio[src controls poster]`、`td/th[colspan rowspan]`、`time[datetime]`。
 - URL scheme 仅 `http`/`https`（`mailto` 仅限 `a`）；相对 URL 先解析为绝对。
-- `a` 强制 `rel="noopener noreferrer nofollow"`、`target="_blank"`；`img` 加 `loading="lazy" referrerpolicy="no-referrer"`。
+- `a` 强制 `rel="noopener noreferrer nofollow"`、`target="_blank"`；`img` 加 `loading="lazy" referrerpolicy="no-referrer"`，顺序固定。
+- 同一输入的输出必须完全相同：`content_hash`（§4.3）据此判断条目是否更新。ammonia 按每次新建的 `HashMap` 的顺序追加属性，两个属性的先后会随调用变化，所以输出统一成上面的顺序（v0.2.3 之前，带图片的条目在订阅更新时有一半概率被误判为已更新并重写）。
 - 移除：script/style/iframe/object/embed/form/svg/math、所有 `on*`、`style`、`class`、`id`、`data-*`。
 - 输入上限：单条正文 1 MiB，超出截断为纯文本摘要。
 

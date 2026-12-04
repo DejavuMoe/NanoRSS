@@ -22,6 +22,9 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 - `FETCH_CONCURRENCY` defaults to 4 instead of 8. Feeds are parsed one at a time, so more concurrent downloads only left more bodies waiting in memory; a full refresh takes as long as before.
 - `PASSWORD_HASH=standard` now uses Argon2id with 7 MiB and 5 passes (OWASP's lowest-memory equivalent of the former 19 MiB and 2 passes). An existing password is rehashed at the next sign-in.
 
+**Fixed**
+- When a feed changed, about half of its entries with images were counted as updated and rewritten although nothing in them had changed: the sanitiser wrote the two attributes it adds to an image in a random order. The order is fixed now, so the same entry always sanitises to the same HTML.
+
 **Development**
 - The browser tests (Chromium, Firefox, WebKit) are a required check: every test starts its own instance, so they run in parallel, one job per engine. The load test (`mise run load`) fails above 30 MiB peak memory or 300 ms cold start; see `e2e/README.md`.
 
@@ -40,6 +43,9 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 **变更**
 - `FETCH_CONCURRENCY` 默认值由 8 改为 4。订阅一次只解析一个，更多并发下载只是让更多正文在内存里排队；全部刷新的耗时与之前相同。
 - `PASSWORD_HASH=standard` 改用 7 MiB、5 轮的 Argon2id（OWASP 推荐的等价配置中内存最小的一个，原为 19 MiB、2 轮）。已有密码在下次登录时重新哈希。
+
+**修复**
+- 订阅有更新时，其中约一半带图片的条目会被算作「已更新」并重写，实际内容并没有变：清洗程序给图片加的两个属性顺序是随机的。现在顺序固定，同一条目每次清洗得到的 HTML 都相同。
 
 **开发**
 - 浏览器测试（Chromium、Firefox、WebKit）成为必需检查：每个测试启动自己的实例，因此可以并行，每个引擎一个作业。负载测试（`mise run load`）在峰值内存超过 30 MiB 或冷启动超过 300 ms 时失败，见 `e2e/README.md`。
