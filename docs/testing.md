@@ -12,7 +12,7 @@
 | 性质测试 | 各测试模块中的 `proptest!` | `cargo test` | 对任意输入成立的不变量，见下文 |
 | 规模测试 | `src/store/scale_tests.rs`（`#[ignore]`） | CI `scale` 作业 | 500 订阅 / 50 万条目下时间线 p95 < 50 ms |
 | 镜像 | `.github/workflows/ci.yml` 的 `image` 作业 | CI | 镜像体积、加固容器冒烟 |
-| 负载与内存 | `e2e/load/memory.ts` | `mise run load`、CI `load` 作业 | 约一分钟内走完一天的用法（初始化、导入 120 个订阅经 SOCKS5h 代理抓取、网站图标、阅读、手动与自动全文、公开页、第二轮更新、导出、重新登录），全程读 `/proc`：峰值常驻内存（VmHWM）≤ 40 MiB（目标 30 MiB）、冷启动 ≤ 300 ms（`docs/design.md` §1.3） |
+| 负载与内存 | `e2e/load/memory.ts` | `mise run load`、CI `load` 作业 | 约一分钟内走完一天的用法（初始化、导入 120 个订阅经 SOCKS5h 代理抓取、网站图标、阅读、手动与自动全文、公开页、第二轮更新、导出、重新登录），全程读 `/proc`：峰值常驻内存（VmHWM）≤ 30 MiB、冷启动 ≤ 300 ms（`docs/design.md` §1.3） |
 | 前端 | `web/` | `pnpm check`、CI `web` 作业 | 类型检查与包体预算 |
 | 前端状态模型 | `web/src/lib/model/*.test.ts` | `pnpm test`（`node --test`，无额外依赖）、CI `web` 作业 | 列表 / 文章 / 全文 / 启动阶段 / 页面数据读取的状态迁移与竞态：过期响应不覆盖新状态、乐观更新失败回滚；订阅页的筛选、分组、选择修剪和编辑表单（保存、测试抓取、重新订阅各发送什么）；通用页表单与设置互转；未保存的设置在分区之间保留、回来时去掉已被删除的引用；公开页面表单的改动判断；代理表单保存时密码的三种发送方式 |
 | 样式约束 | `web/src/styles/tokens.test.ts` | `pnpm test`、CI `web` 作业 | 两段暗色调色板完全相同；`app.css` 不出现原始颜色、字重和层级字面值，也不引用未定义的令牌 |

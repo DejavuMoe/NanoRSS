@@ -112,7 +112,7 @@ impl Config {
                 .filter(|n| (1..=max).contains(n))
                 .with_context(|| format!("NANORSS_{name} must be a number between 1 and {max}, got `{v}`"))
         };
-        let concurrency = count("FETCH_CONCURRENCY", 8, 64)?;
+        let concurrency = count("FETCH_CONCURRENCY", 4, 64)?;
         let per_host = count("FETCH_PER_HOST", 2, 16)?;
         let fetch = FetchConfig { timeout, max_body, allow_cidrs, extra_ports, concurrency, per_host };
 
@@ -274,7 +274,7 @@ mod tests {
         assert_eq!(c.fetch.max_body, 15 << 20);
         assert_eq!(c.fetch.policy().allow_ports, vec![80, 443]);
         assert!(c.fetch.policy().allow_cidrs.is_empty());
-        assert_eq!((c.fetch.concurrency, c.fetch.per_host), (8, 2));
+        assert_eq!((c.fetch.concurrency, c.fetch.per_host), (4, 2));
         assert!(!c.kek_file_explicit && c.trusted_proxies.is_empty());
 
         let c = cfg(&[
