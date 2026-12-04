@@ -15,7 +15,7 @@ argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "pa
 axum = "0.8.9"
 base64 = "0.23.1"
 # Readability-style article extraction for the full-text feature (docs/design.md §5.7). Shares html5ever with ammonia.
-dom_smoothie = { version = "0.19.0", default-features = false }
+dom_smoothie = { version = "0.20.0", default-features = false }
 feed-rs = "3.1"
 httpdate = "1.0.3"
 mime_guess = "2.0.5"
