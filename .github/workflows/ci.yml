@@ -1,8 +1,8 @@
 # Parallel CI. Critical path: build (matrix, builds the SPA itself) -> image,
 # load and e2e (three engines) side by side -> publish -> release (tags). web,
 # fmt, clippy, test, scale and deny run alongside and gate publish directly.
-# Pull requests link with the faster `ci` profile; master and tags ship the
-# fully optimised `release` profile, and every check runs on that binary.
+# Every build, pull requests included, uses the `release` profile: the load
+# budgets, browser tests and image size measure the binary that ships.
 # Third-party actions are pinned by commit SHA; Dependabot keeps them fresh.
 name: CI
 
@@ -209,7 +209,9 @@ jobs:
           - { arch: amd64, target: x86_64-unknown-linux-musl }
           - { arch: arm64, target: aarch64-unknown-linux-musl }
     env:
-      PROFILE: ${{ github.event_name == 'pull_request' && 'ci' || 'release' }}
+      # The `ci` profile's larger binary maps a MiB more: the memory budget
+      # would judge pull requests on a binary nobody runs.
+      PROFILE: release
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -248,32 +250,6 @@ jobs:
           path: dist/nanorss
           retention-days: 7
           if-no-files-found: error
-
-  # master only, off the critical path: keeps the dependency cache for the
-  # pull-request `ci` profile warm so PR builds only compile this crate.
-  warm-pr-cache:
-    name: warm PR cache (${{ matrix.arch }})
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { arch: amd64, target: x86_64-unknown-linux-musl }
-          - { arch: arm64, target: aarch64-unknown-linux-musl }
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
-        with:
-          install_args: rust zig aqua:rust-cross/cargo-zigbuild node pnpm
-          cache_key_prefix: mise-cross
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: ${{ matrix.target }}-ci
-      - run: cargo zigbuild --profile ci --locked --target ${{ matrix.target }}
 
   image:
     needs: build
