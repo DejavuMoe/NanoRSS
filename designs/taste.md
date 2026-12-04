@@ -16,6 +16,8 @@ one.
 
 | Date | Product and screen | Chosen | Rejected | Reason, as they said it |
 |---|---|---|---|---|
+| 2026-12-04 | NanoRSS, settings on a phone | The index's back link in the same place and look as a section's (「< 设置」); the large title on the cards' edge | A small grey 「返回阅读」 at an indent of its own, over a title at another | 「这个返回阅读这个布局很诡异啊 和下面的不协调」 (seen on a prototype link that showed the phone index at desktop width); approved the aligned version: 「批准可以实施」 |
+| 2026-12-04 | NanoRSS, reader sidebar | Theme and settings as icon buttons in the sidebar head, beside add; no credit in the reader sidebar | A pinned foot holding 设置, the theme button and Powered by | 「这两个图标和 版权图标放这里有点奇怪 用户要滚到最下面才能看到 这不对」; picked 「设置和主题移到顶部」 over 「只撤掉署名」 |
 | 2026-12-04 | NanoRSS, article view | A lighter article title (one size down, semibold) | 30px bold title, up to 7 lines | 「标题太重了」 |
 | 2026-12-04 | NanoRSS, reader list | Summary-less rows must not leave an empty band | Uniform rows with ~50px of blank space | 「没有摘要有点太空了」 |
 | 2026-12-04 | NanoRSS, reader list | Read / unread shown by filled / hollow dot and title tone | — | 「可以」 |

@@ -46,5 +46,8 @@ node designs/nanorss/capture/build.mjs
 - 悬停、焦点环、按下态、动画中间帧不在静态抓取里；对话框在原型中由 `showModal()` 打开，初始焦点落在第一个可聚焦元素
   （生产落在输入框）。逐对比较里剩下的 0.01–1.2% 差异全部来自这一点。
 - 相对时间（「1分钟前」「今天 00:31」）以抓取时刻为准。
-- 原型里的链接只在目标地址也被抓取过时才跳转（`routes.js`）。
+- 原型里的链接只在目标地址也被抓取过时才跳转（`routes.js`）：优先跳到以该地址命名的状态（`/settings/feeds` →
+  `settings-feeds`）；宽度 < 48em 时只跳到 `-phone` 状态，宽屏只跳到宽屏状态，免得出现产品里不存在的混合布局；
+  宽屏的 `/settings` 和产品一样打开第一个分区。只重写 `routes.js`（不动页面和样式）：
+  `node designs/nanorss/capture/build.mjs --routes-only`。
 - 公开页面按 `prefers-color-scheme` 切换暗色，`?theme=` 对它无效。

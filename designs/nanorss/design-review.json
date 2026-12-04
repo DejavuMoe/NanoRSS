@@ -3,13 +3,13 @@
   "assets": [
     {
       "path": "index.html",
-      "status": "needs-review",
-      "approvalEvidence": null
+      "status": "approved",
+      "approvalEvidence": "User in chat, 2026-12-04: 「批准可以实施 完成推送发版」, after reviewing round 15 on the local harness: theme and settings move to the reader sidebar head, no credit in the reader sidebar, the phone settings index's back link matches the section bar's; prototype links follow the width"
     },
     {
       "path": "settings.html",
-      "status": "needs-review",
-      "approvalEvidence": null
+      "status": "approved",
+      "approvalEvidence": "User in chat, 2026-12-04: 「批准可以实施 完成推送发版」, after reviewing round 15 on the local harness: theme and settings move to the reader sidebar head, no credit in the reader sidebar, the phone settings index's back link matches the section bar's; prototype links follow the width"
     },
     {
       "path": "auth.html",
