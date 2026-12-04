@@ -136,11 +136,16 @@ pub struct Request {
     /// Sent instead of the default `User-Agent`. Unlike `headers` it is kept
     /// across origins: it says who is asking and is no secret.
     pub user_agent: Option<HeaderValue>,
+    /// A tighter body limit than [`Options::max_body`] for this request: what the caller will look at, so a large
+    /// answer is never held in memory in full.
+    pub max_body: Option<usize>,
+    /// Keep the first `max_body` bytes instead of failing when the body is longer.
+    pub truncate: bool,
 }
 
 impl Request {
     pub fn get(url: Url) -> Self {
-        Self { url, headers: HeaderMap::new(), user_agent: None }
+        Self { url, headers: HeaderMap::new(), user_agent: None, max_body: None, truncate: false }
     }
 
     /// Use this `User-Agent`. `None`, or a value no header can carry, keeps
@@ -149,6 +154,19 @@ impl Request {
         if let Some(value) = ua.and_then(|u| HeaderValue::from_str(u).ok()) {
             self.user_agent = Some(value);
         }
+        self
+    }
+
+    /// Fail once the body is longer than `limit` bytes.
+    pub fn with_max_body(mut self, limit: usize) -> Self {
+        self.max_body = Some(limit);
+        self
+    }
+
+    /// Read at most `limit` bytes of the body and stop there.
+    pub fn truncated_at(mut self, limit: usize) -> Self {
+        self.max_body = Some(limit);
+        self.truncate = true;
         self
     }
 }
@@ -254,6 +272,7 @@ impl SafeHttp {
         let mut extra = req.headers;
         // A `User-Agent` on the request replaces the client's default one.
         let user_agent = req.user_agent;
+        let limit = req.max_body.map_or(self.opts.max_body, |l| l.min(self.opts.max_body));
         if let Some(ua) = &user_agent {
             extra.insert(header::USER_AGENT, ua.clone());
         }
@@ -294,7 +313,7 @@ impl SafeHttp {
                 continue;
             }
             let headers = resp.headers().clone();
-            let body = read_capped(resp, self.opts.max_body).await?;
+            let body = read_capped(resp, limit, req.truncate).await?;
             return Ok(Fetched { status, headers, url, permanent_redirect: hops > 0 && permanent, body });
         }
     }
@@ -330,16 +349,22 @@ fn build_client(
     builder.build().map_err(|e| Error::Http(error_chain(&e)))
 }
 
-async fn read_capped(mut resp: reqwest::Response, limit: usize) -> Result<Vec<u8>, Error> {
+/// The body, at most `limit` bytes: longer is an error, or with `truncate` the first `limit` bytes.
+async fn read_capped(mut resp: reqwest::Response, limit: usize, truncate: bool) -> Result<Vec<u8>, Error> {
     let too_large = Error::BodyTooLarge { limit };
     let declared = resp.content_length().unwrap_or(0);
-    if declared > limit as u64 {
+    if declared > limit as u64 && !truncate {
         return Err(too_large);
     }
-    let mut body = Vec::with_capacity(declared as usize);
+    let mut body = Vec::with_capacity(declared.min(limit as u64) as usize);
     while let Some(chunk) = resp.chunk().await.map_err(classify)? {
-        if body.len() + chunk.len() > limit {
-            return Err(too_large);
+        let room = limit - body.len();
+        if chunk.len() > room {
+            if !truncate {
+                return Err(too_large);
+            }
+            body.extend_from_slice(&chunk[..room]);
+            break;
         }
         body.extend_from_slice(&chunk);
     }

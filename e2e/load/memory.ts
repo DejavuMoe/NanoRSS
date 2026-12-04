@@ -8,6 +8,7 @@
 // Environment (all optional):
 //   NANORSS_BIN        binary to run (default target/debug/nanorss)
 //   LOAD_FEEDS         feeds to subscribe (default 120)
+//   LOAD_HOSTS         hosts they are spread over (default 40; at most two fetches run per host)
 //   LOAD_PROXY         socks5h (default) | socks5 | none
 //   LOAD_CPUS          pin the server to these CPUs, e.g. 0-3 (the runtime sizes its thread pool by them)
 //   LOAD_BROTLI        0: the origin never answers in brotli (gzip instead)
@@ -15,7 +16,7 @@
 //   BUDGET_PEAK_MIB    fail if the peak resident set (VmHWM) is above this
 //   BUDGET_STEADY_MIB  fail if the resident set after the run has settled is above this
 //   BUDGET_START_MS    fail if /healthz took longer than this to answer after spawn
-import { writeFileSync } from 'node:fs';
+import { appendFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { feedShape, startOrigin, startSocks5 } from '../lib/origin.ts';
 import { Api, type MemorySample, readMemory, startInstance, watchMemory } from '../lib/instance.ts';
@@ -24,6 +25,7 @@ const env = process.env;
 const bin = path.resolve(env.NANORSS_BIN ?? path.join(import.meta.dirname, '../../target/debug/nanorss'));
 const FEEDS = Number(env.LOAD_FEEDS ?? 120);
 const PROXY = env.LOAD_PROXY ?? 'socks5h';
+const HOSTS = Number(env.LOAD_HOSTS ?? 40);
 const FOLDERS = 6;
 const USER = 'load';
 const PASSWORD = 'correct horse battery staple';
@@ -55,7 +57,7 @@ interface EntryPage {
   next_cursor: string | null;
 }
 
-const origin = await startOrigin({ brotli: env.LOAD_BROTLI !== '0' });
+const origin = await startOrigin({ brotli: env.LOAD_BROTLI !== '0', hosts: HOSTS });
 const proxy = PROXY === 'none' ? null : await startSocks5();
 const app = await startInstance({ bin, allowPorts: [origin.port], cpus: env.LOAD_CPUS });
 const watch = watchMemory(app.pid);
@@ -188,13 +190,14 @@ try {
     });
     let html = await api.page(`/p/${col.slug}`);
     for (const file of ['feed.xml', 'feed.atom', 'feed.json']) await api.page(`/p/${col.slug}/${file}`);
-    const older = new RegExp(`href="/p/${col.slug}\\?before=([^"]+)"`);
+    // the links are absolute, made from the base address
+    const older = new RegExp(`href="[^"]*/p/${col.slug}\\?before=([^"]+)"`);
     let pages = 1;
     for (let next = older.exec(html)?.[1]; next && pages < 5; pages++) {
       html = await api.page(`/p/${col.slug}?before=${next}`);
       next = older.exec(html)?.[1];
     }
-    const article = new RegExp(`href="/p/${col.slug}/(\\d+-[^"/?]+)"`).exec(html)?.[1];
+    const article = new RegExp(`href="[^"]*/p/${col.slug}/(\\d+-[^"/?]+)"`).exec(html)?.[1];
     if (article) await api.page(`/p/${col.slug}/${article}`);
     return `${pages} list pages, 3 feeds, ${article ? 1 : 0} article page`;
   });
@@ -253,6 +256,7 @@ const result = {
   binary: bin,
   cpus: env.LOAD_CPUS ?? null,
   feeds: FEEDS,
+  hosts: HOSTS,
   proxy: PROXY,
   entries: entries.length,
   peak_kib: final.hwm,
@@ -269,6 +273,23 @@ const result = {
   error: failure ? String(failure instanceof Error ? failure.message : failure) : null,
 };
 if (env.LOAD_OUT) writeFileSync(env.LOAD_OUT, `${JSON.stringify(result, null, 2)}\n`);
+if (env.GITHUB_STEP_SUMMARY) {
+  const rows = phases.map((p) => `| ${p.name} | ${p.ms} | ${mib(p.rss)} | ${mib(p.hwm)} | ${p.threads} | ${p.note} |`);
+  const verdicts = budgets
+    .filter(([, , max]) => max !== undefined)
+    .map(([name, value, max]) => `${value <= (max ?? 0) ? '✅' : '❌'} ${name} **${value.toFixed(1)}** (budget ${max})`);
+  const md = [
+    `### Load run: ${FEEDS} feeds over ${PROXY}, ${entries.length} entries`,
+    '',
+    verdicts.join(' · '),
+    '',
+    '| phase | ms | RSS MiB | peak MiB | threads | |',
+    '|---|---:|---:|---:|---:|---|',
+    ...rows,
+    '',
+  ];
+  appendFileSync(env.GITHUB_STEP_SUMMARY, `${md.join('\n')}\n`);
+}
 
 console.log(
   `\npeak ${mib(final.hwm)} MiB · settled ${mib(final.rss)} MiB (anon ${mib(final.anon)}, file ${mib(final.file)}) · ` +

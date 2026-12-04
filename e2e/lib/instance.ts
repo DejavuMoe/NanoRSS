@@ -49,6 +49,7 @@ export async function startInstance(o: StartOptions): Promise<Instance> {
     NANORSS_DATA_DIR: dataDir,
     NANORSS_BASE_URL: base,
     NANORSS_LISTEN: `127.0.0.1:${port}`,
+    NANORSS_LOG: 'info',
     NANORSS_LOG_FORMAT: 'json',
     // the made-up web is on this machine, which the fetcher refuses unless told otherwise
     NANORSS_FETCH_ALLOW_CIDRS: '127.0.0.0/8',

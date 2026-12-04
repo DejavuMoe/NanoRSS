@@ -1,4 +1,4 @@
-// A made-up web for the browser tests and the load run, all on 127.0.0.1: feeds in RSS, Atom and JSON Feed, the
+// A made-up web for the browser tests and the load run, all on loopback: feeds in RSS, Atom and JSON Feed, the
 // sites they belong to, favicons and article pages, plus a SOCKS5 proxy. Deterministic: a feed index and a round
 // always give the same bytes, so two runs can be compared. Nothing here reaches the internet.
 import { createHash } from 'node:crypto';
@@ -51,7 +51,10 @@ export interface FeedShape {
   large: boolean;
   /** How the origin compresses this feed's responses when the client accepts it. */
   encoding: Encoding;
-  /** Article pages of about 1 MiB, for full-text extraction at its limits. */
+  /**
+   * Article pages of about 1 MiB the way heavy sites make them: an inline JSON data blob, hundreds of inline SVG
+   * icons and a big stylesheet around an ordinary article with a long comment thread.
+   */
   largePages: boolean;
 }
 
@@ -73,6 +76,7 @@ export function feedShape(n: number): FeedShape {
 export const changes = (n: number, round: number): boolean => round > 0 && (n + round) % 3 === 0;
 
 const HOUR = 3_600_000;
+const FIXED = { a: ['Local First Weekly', 12], b: ['Quiet Tools', 30] } as const;
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
   'base64',
@@ -90,6 +94,8 @@ export interface OriginStats {
 export interface Origin {
   port: number;
   url: string;
+  /** Address of a small fixed feed for the browser tests: `a` (Local First Weekly, 12) or `b` (Quiet Tools, 30). */
+  fixed(key: 'a' | 'b'): string;
   /** Feed document URL of feed `n`. */
   feedUrl(n: number): string;
   /** OPML of feeds 0..count-1 in `folders` folders (every tenth feed without one). */
@@ -103,15 +109,24 @@ export interface Origin {
 export interface OriginOptions {
   /** Answer brotli-shaped feeds in brotli when the client accepts it (default); gzip otherwise. */
   brotli?: boolean;
+  /**
+   * Spread the numbered feeds over this many hosts, 127.0.1.1 and up (Linux answers on all of 127/8), as real feeds
+   * are: NanoRSS fetches at most two at a time from one host. Default 1: everything on 127.0.0.1.
+   */
+  hosts?: number;
 }
 
 export async function startOrigin(options: OriginOptions = {}): Promise<Origin> {
   const brotli = options.brotli ?? true;
+  const hosts = Math.max(1, options.hosts ?? 1);
   const started = Date.now();
   let round = 0;
   const stats: OriginStats = { feeds: 0, notModified: 0, pages: 0, sites: 0, icons: 0, bytes: 0 };
   const cache = new Map<string, { body: Buffer; used: Encoding; etag: string }>();
   let url = '';
+  let port = 0;
+  /** Scheme, host and port that feed `n` and its site are on. */
+  const base = (n: number): string => (hosts > 1 ? `http://127.0.1.${1 + (n % hosts)}:${port}` : url);
 
   /** How many new articles feed `n` has published by the current round. */
   const published = (n: number): number => {
@@ -120,7 +135,7 @@ export async function startOrigin(options: OriginOptions = {}): Promise<Origin> 
     return k;
   };
 
-  const site = (n: number): string => `${url}/site/${n}/`;
+  const site = (n: number): string => `${base(n)}/site/${n}/`;
 
   function itemHtml(n: number, k: number, shape: FeedShape): string {
     const r = random(n * 100_003 + k);
@@ -129,13 +144,13 @@ export async function startOrigin(options: OriginOptions = {}): Promise<Origin> 
     let html = '';
     for (let p = 0; p < paras; p++) {
       html += paragraph(r, site(n));
-      if (p % 4 === 1) html += `<p><img src="${url}/img/${n}-${k}-${p}.png" width="640" height="360" alt="${words(r, 2)}"></p>`;
+      if (p % 4 === 1) html += `<p><img src="${base(n)}/img/${n}-${k}-${p}.png" width="640" height="360" alt="${words(r, 2)}"></p>`;
       if (p % 6 === 2) html += `<pre><code>fn main() {\n    println!("${words(r, 3)}");\n}</code></pre>`;
       if (p % 7 === 3) html += `<ul><li>${words(r, 6)}</li><li>${words(r, 8)}</li><li>${words(r, 5)}</li></ul>`;
     }
     // what the sanitizer has to take out
     if (k % 5 === 0) {
-      html += `<script>alert(${k})</script><iframe src="${url}/x"></iframe><p style="color:red" onclick="x()">${words(r, 4)}</p>`;
+      html += `<script>alert(${k})</script><iframe src="${base(n)}/x"></iframe><p style="color:red" onclick="x()">${words(r, 4)}</p>`;
     }
     return html;
   }
@@ -153,7 +168,7 @@ export async function startOrigin(options: OriginOptions = {}): Promise<Origin> 
         version: 'https://jsonfeed.org/version/1.1',
         title: shape.title,
         home_page_url: site(n),
-        feed_url: `${url}/feed/${n}`,
+        feed_url: `${base(n)}/feed/${n}`,
         items: items.map((i) => ({
           id: `feed-${n}-${i.k}`,
           url: i.link,
@@ -189,20 +204,38 @@ export async function startOrigin(options: OriginOptions = {}): Promise<Origin> 
     const shape = feedShape(n);
     const r = random(n * 7919 + k);
     const nav = Array.from({ length: 30 }, (_, i) => `<li><a href="${site(n)}c/${i}">${words(r, 2)}</a></li>`).join('');
-    const body = Array.from({ length: shape.largePages ? 900 : 8 + Math.floor(r() * 25) }, () =>
+    const body = Array.from({ length: shape.largePages ? 40 : 8 + Math.floor(r() * 25) }, () =>
       paragraph(r, site(n)),
     ).join('');
     const comments = Array.from(
-      { length: shape.largePages ? 1500 : 15 },
+      { length: shape.largePages ? 200 : 15 },
       (_, i) => `<div class="comment"><span class="who">user${i}</span><p>${words(r, 12)}</p></div>`,
     ).join('');
+    const heavy = shape.largePages
+      ? `<script id="__DATA__" type="application/json">${JSON.stringify({ props: Array.from({ length: 3000 }, (_, i) => ({ id: i, text: words(r, 20) })) })}</script>` +
+        `<style>${'.c{display:flex;gap:4px}'.repeat(4000)}</style>` +
+        Array.from({ length: 300 }, () => `<svg viewBox="0 0 24 24" width="24" height="24"><path d="${'M12 2 L22 22 L2 22 Z '.repeat(20)}"/></svg>`).join('')
+      : '';
     return (
       `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${escapeXml(`${shape.title} #${k}`)}</title>` +
       `<style>${'.x{color:#333;margin:0 auto}'.repeat(150)}</style><script>${'var a=[1,2,3];'.repeat(400)}</script></head>` +
-      `<body><header><nav><ul>${nav}</ul></nav></header><main><article><h1>${escapeXml(`${shape.title} #${k}`)}</h1>` +
+      `<body>${heavy}<header><nav><ul>${nav}</ul></nav></header><main><article><h1>${escapeXml(`${shape.title} #${k}`)}</h1>` +
       `${itemHtml(n, k, shape)}${body}</article></main><aside><h2>Related</h2><ul>${nav}</ul></aside>` +
       `<section id="comments">${comments}</section><footer>${words(r, 20)}</footer></body></html>`
     );
+  }
+
+  /** The browser tests' feeds: `count` articles, the newest first, each long enough to scroll. */
+  function fixedFeed(key: 'a' | 'b'): string {
+    const [title, count] = FIXED[key];
+    const items = Array.from({ length: count }, (_, i) => {
+      const body = `<p>Article ${i + 1} of ${title}, first paragraph.</p>${'<p>Synthetic text to give the article some height. </p>'.repeat(40)}`;
+      return (
+        `<item><title>${title} ${i + 1}</title><link>${url}/fixed/${key}/${i + 1}</link><guid>${key}-${i + 1}</guid>` +
+        `<pubDate>${new Date(started - (i + 1) * HOUR).toUTCString()}</pubDate><description><![CDATA[${body}]]></description></item>`
+      );
+    });
+    return `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>${title}</title><link>${url}/fixed/${key}/</link><description>Synthetic</description>${items.join('')}</channel></rss>`;
   }
 
   function sitePage(n: number): string {
@@ -224,10 +257,14 @@ export async function startOrigin(options: OriginOptions = {}): Promise<Origin> 
     return [body, 'identity'];
   }
 
-  const server = http.createServer((req, res) => {
+  const handle = (req: http.IncomingMessage, res: http.ServerResponse): void => {
     const path = (req.url ?? '/').split('?')[0];
     const accept = String(req.headers['accept-encoding'] ?? '');
     let m: RegExpExecArray | null;
+    if ((m = /^\/fixed\/([ab])\/feed\.xml$/.exec(path))) {
+      res.writeHead(200, { 'Content-Type': 'application/rss+xml; charset=utf-8' }).end(fixedFeed(m[1] as 'a' | 'b'));
+      return;
+    }
     let type = 'text/html; charset=utf-8';
     let make: (() => string | Buffer) | null = null;
     let enc: Encoding = 'identity';
@@ -276,19 +313,26 @@ export async function startOrigin(options: OriginOptions = {}): Promise<Origin> 
     const headers: http.OutgoingHttpHeaders = { 'Content-Type': type, 'Content-Length': hit.body.length, ETag: hit.etag };
     if (hit.used !== 'identity') headers['Content-Encoding'] = hit.used;
     res.writeHead(200, { ...headers, Vary: 'Accept-Encoding' }).end(hit.body);
-  });
-  await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
-  const port = (server.address() as AddressInfo).port;
+  };
+  const listen = (host: string, on: number): Promise<http.Server> =>
+    new Promise((ok, fail) => {
+      const server = http.createServer(handle).once('error', fail);
+      server.listen(on, host, () => ok(server));
+    });
+  const servers = [await listen('127.0.0.1', 0)];
+  port = (servers[0].address() as AddressInfo).port;
   url = `http://127.0.0.1:${port}`;
+  if (hosts > 1) for (let h = 1; h <= hosts; h++) servers.push(await listen(`127.0.1.${h}`, port));
 
   return {
     port,
     url,
     stats,
-    feedUrl: (n) => `${url}/feed/${n}`,
+    feedUrl: (n) => `${base(n)}/feed/${n}`,
+    fixed: (key) => `${url}/fixed/${key}/feed.xml`,
     opml(count, folders) {
       const outline = (n: number): string =>
-        `<outline type="rss" text="${escapeXml(feedShape(n).title)}" xmlUrl="${url}/feed/${n}" htmlUrl="${site(n)}"/>`;
+        `<outline type="rss" text="${escapeXml(feedShape(n).title)}" xmlUrl="${base(n)}/feed/${n}" htmlUrl="${site(n)}"/>`;
       const all = Array.from({ length: count }, (_, n) => n);
       const groups = Array.from({ length: folders }, (_, f) => {
         const members = all.filter((n) => n % 10 !== 9 && n % folders === f).map(outline).join('');
@@ -301,7 +345,9 @@ export async function startOrigin(options: OriginOptions = {}): Promise<Origin> 
       round++;
       cache.clear();
     },
-    close: () => new Promise<void>((ok) => server.close(() => ok())),
+    close: async () => {
+      await Promise.all(servers.map((s) => new Promise<void>((ok) => s.close(() => ok()))));
+    },
   };
 }
 

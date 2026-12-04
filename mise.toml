@@ -47,12 +47,21 @@ depends = ["web-install"]
 run = "pnpm -C web test"
 
 [tasks.e2e]
-description = "Browser tests against the debug binary (Linux; see e2e/README.md). Usage: mise run e2e -- --project=chromium"
+description = "Browser tests against the debug binary, in parallel (Linux; see e2e/README.md). Usage: mise run e2e -- --project=chromium"
 depends = ["web-build"]
 run = [
   "cargo build --locked",
   "pnpm -C e2e install --frozen-lockfile",
   "pnpm -C e2e exec playwright test",
+]
+
+[tasks.load]
+description = "Load and memory run against the budgets, on the static binary CI measures (Linux x86_64; see e2e/README.md)"
+depends = ["web-build"]
+env = { NANORSS_BIN = "target/x86_64-unknown-linux-musl/ci/nanorss", BUDGET_PEAK_MIB = "40", BUDGET_START_MS = "300" }
+run = [
+  "cargo zigbuild --profile ci --locked --target x86_64-unknown-linux-musl",
+  "node e2e/load/memory.ts",
 ]
 
 [tasks.lint]

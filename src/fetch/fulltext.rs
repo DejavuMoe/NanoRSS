@@ -32,9 +32,11 @@ pub fn extract(page: &[u8], url: &Url) -> Result<String, Failure> {
     if page.len() > MAX_PAGE {
         return Err(Failure("the page is too large".into()));
     }
-    let html = String::from_utf8_lossy(page);
-    let config = dom_smoothie::Config { max_elements_to_parse: MAX_ELEMENTS, ..Default::default() };
-    let article = dom_smoothie::Readability::new(html.as_ref(), Some(url.as_str()), Some(config))
+    let html = strip_inert(&String::from_utf8_lossy(page));
+    // The metadata (JSON-LD among it) is never used, only the article.
+    let config =
+        dom_smoothie::Config { max_elements_to_parse: MAX_ELEMENTS, disable_json_ld: true, ..Default::default() };
+    let article = dom_smoothie::Readability::new(html.as_str(), Some(url.as_str()), Some(config))
         .and_then(|mut r| r.parse())
         .map_err(|_| Failure("no article text was found on the page".into()))?;
     if article.text_content.trim().chars().count() < MIN_CHARS {
@@ -45,6 +47,65 @@ pub fn extract(page: &[u8], url: &Url) -> Result<String, Failure> {
         clean = sanitize::text_to_html(&sanitize::text(&clean, feed::MAX_CONTENT_BYTES / 4));
     }
     Ok(clean)
+}
+
+/// Elements whose content the extractor throws away unread. `svg` is not raw text, but nothing in it is article text.
+const INERT: [&str; 3] = ["script", "style", "svg"];
+
+/// `html` without comments, scripts, styles and inline SVG. The extractor drops them anyway, but only after they
+/// became part of a DOM that it copies two or three times while it works; on real pages they are often most of the
+/// bytes. Like an HTML parser, a script or style ends at the first matching end tag, whatever is in between.
+pub fn strip_inert(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut copied = 0;
+    let mut at = 0;
+    while let Some(found) = html[at..].find('<') {
+        let start = at + found;
+        let rest = &html[start..];
+        let end = if let Some(comment) = rest.strip_prefix("<!--") {
+            comment.find("-->").map_or(html.len(), |i| start + 4 + i + 3)
+        } else if let Some(name) = INERT.iter().find(|n| opens(rest, n)) {
+            let open_end = rest.find('>').map_or(html.len(), |i| start + i + 1);
+            if *name == "svg" && html[..open_end].ends_with("/>") {
+                open_end
+            } else {
+                closing(html, open_end, name).unwrap_or(html.len())
+            }
+        } else {
+            at = start + 1;
+            continue;
+        };
+        out.push_str(&html[copied..start]);
+        copied = end;
+        at = end;
+    }
+    out.push_str(&html[copied..]);
+    out
+}
+
+/// Does `rest` start with the start tag `<name` (any case), followed by the end of the name?
+fn opens(rest: &str, name: &str) -> bool {
+    let b = rest.as_bytes();
+    b.len() > name.len() + 1
+        && b[1..=name.len()].eq_ignore_ascii_case(name.as_bytes())
+        && matches!(b[name.len() + 1], b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r' | b'\x0c')
+}
+
+/// Just after the first end tag `</name ...>` (any case) at or after `from`.
+fn closing(html: &str, from: usize, name: &str) -> Option<usize> {
+    let mut at = from;
+    while let Some(found) = html[at..].find("</") {
+        let start = at + found;
+        let b = &html.as_bytes()[start + 2..];
+        if b.len() >= name.len()
+            && b[..name.len()].eq_ignore_ascii_case(name.as_bytes())
+            && b.get(name.len()).is_none_or(|c| !c.is_ascii_alphanumeric())
+        {
+            return Some(html[start..].find('>').map_or(html.len(), |i| start + i + 1));
+        }
+        at = start + 2;
+    }
+    None
 }
 
 impl Fetcher {
@@ -67,7 +128,8 @@ impl Fetcher {
             Some(Ok(u)) if matches!(u.scheme(), "http" | "https") => u,
             _ => return Ok(Err(Failure("this article has no link to fetch".into()))),
         };
-        let mut req = Request::get(url).with_user_agent(job.user_agent.as_deref());
+        // A longer page is refused anyway: stop reading there.
+        let mut req = Request::get(url).with_user_agent(job.user_agent.as_deref()).with_max_body(MAX_PAGE);
         req.headers.insert(ACCEPT, HeaderValue::from_static(ACCEPT_HTML));
         let page = match self.get_via(req, job.proxy_mode, job.proxy_id).await? {
             Ok(p) => p,
@@ -77,7 +139,7 @@ impl Fetcher {
             return Ok(Err(Failure(format!("the article page answered HTTP {}", page.status))));
         }
         let (body, final_url) = (page.body, page.url);
-        Ok(tokio::task::spawn_blocking(move || extract(&body, &final_url)).await?)
+        crate::heavy(move || extract(&body, &final_url)).await
     }
 
     /// After a feed update: full text for the newest entries of a feed that
@@ -123,6 +185,30 @@ mod tests {
         assert!(html.contains("src=\"https://blog.test/posts/pic.png\""), "{html}");
         for gone in ["<script", "onclick", "onerror", "style=", "track()", "alert(1)", "Copyright", ">Home<"] {
             assert!(!html.contains(gone), "{gone} survived: {html}");
+        }
+    }
+
+    #[test]
+    fn inert_markup_is_dropped_before_parsing() {
+        let page = "<p>keep 1</p><SCRIPT type=x>if (a < b) { s = '</p>' }</Script ><p>keep 2</p>\
+                    <style>p > a { }</style><!-- a <script> in a comment --><svg viewBox='0 0 1 1'><path d='M0'/></svg>\
+                    <svg class='icon'/><p>keep 3 · 中文</p><scripts>stays</scripts><svgx>stays</svgx>";
+        assert_eq!(
+            strip_inert(page),
+            "<p>keep 1</p><p>keep 2</p><p>keep 3 · 中文</p><scripts>stays</scripts><svgx>stays</svgx>"
+        );
+        // unterminated: the rest is what a parser would have swallowed
+        assert_eq!(strip_inert("<p>a</p><script>never ends"), "<p>a</p>");
+        assert_eq!(strip_inert("<p>a</p><!-- open"), "<p>a</p>");
+        assert_eq!(strip_inert("a < b <"), "a < b <");
+    }
+
+    proptest::proptest! {
+        /// For any text, stripping never panics, never grows it, and leaves text without markup alone.
+        #[test]
+        fn stripping_is_safe_on_any_text(s in ".*", plain in "[^<]*") {
+            proptest::prop_assert!(strip_inert(&s).len() <= s.len());
+            proptest::prop_assert_eq!(strip_inert(&plain), plain);
         }
     }
 

@@ -591,9 +591,7 @@ pub async fn test_feed(
         Ok(f) => {
             let status = f.status.as_u16();
             let (page, final_url) = (f.body, f.url);
-            let parsed = tokio::task::spawn_blocking(move || feed::parse(&page, &final_url).map(drop))
-                .await
-                .map_err(anyhow::Error::from)?;
+            let parsed = crate::heavy(move || feed::parse_owned(page, &final_url).map(drop)).await?;
             (Some(status), parsed.err().map(|e| e.to_string()))
         }
     };
@@ -654,7 +652,7 @@ pub async fn discover(
     }
     let final_url = fetched.url;
     let body = fetched.body;
-    let candidates = tokio::task::spawn_blocking(move || {
+    let candidates = crate::heavy(move || {
         if let Ok(parsed) = feed::parse(&body, &final_url) {
             // Subscribe to what the user typed; permanent redirects are
             // followed (and confirmed) by the fetcher.
@@ -662,8 +660,7 @@ pub async fn discover(
         }
         discover::links(&String::from_utf8_lossy(&body), &final_url)
     })
-    .await
-    .map_err(anyhow::Error::from)?;
+    .await?;
     if candidates.is_empty() {
         return Err(ApiError::invalid("no_feed_found", "no feed found at this address"));
     }
@@ -686,7 +683,7 @@ pub async fn export_opml(State(state): State<AppState>) -> Result<Response, ApiE
 /// without a first fetch; the scheduler picks them up right away.
 pub async fn import_opml(State(state): State<AppState>, body: Bytes) -> Result<Json<opml::ImportStats>, ApiError> {
     let s = &state.inner;
-    let outlines = tokio::task::spawn_blocking(move || opml::parse(&body))
+    let outlines = crate::blocking(move || opml::parse(&body))
         .await
         .map_err(anyhow::Error::from)?
         .map_err(|m| ApiError::invalid("invalid_opml", m))?;

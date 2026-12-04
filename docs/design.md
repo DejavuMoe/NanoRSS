@@ -29,10 +29,18 @@
 | 指标 | 上限 |
 |---|---|
 | 镜像（压缩，单架构） | 12 MB |
-| 空闲 RSS 内存 | 25 MB |
+| 峰值常驻内存（VmHWM，负载下） | 40 MiB（目标 30 MiB） |
 | 冷启动到可服务 | 300 ms |
 | 前端产物（gzip，全部 JS+CSS） | 92 KiB |
 | 规模 | 500 feeds / 50 万条目，时间线翻页 p95 < 50 ms |
+
+内存预算原为「空闲 RSS 25 MB」，只在容器刚启动、什么都没做时测量；而生产实例（117 个订阅）实测常驻 76 MiB、峰值 94 MiB，空闲指标管不到真正的开销。现改为**峰值**常驻内存（`/proc/<pid>/status` 的 VmHWM，含二进制映射），由 CI `load` 作业（`e2e/load/memory.ts`）在接近生产的负载下测量：4 个 CPU，120 个订阅分布在 40 个主机、经 SOCKS5h 代理抓取，含网站图标、手动与自动全文（含约 1 MiB 的文章页）、公开页、第二轮更新和登录。同一负载下 0.2.2 的峰值约 76 MiB，以下改动之后约 36 MiB（本机 4 核，`ci` 构建）；目标是 30 MiB，CI 门槛暂为 40 MiB，余下的几 MiB（更小的二进制、抓取并发）实测确认后再收紧。为此做的取舍：
+
+- tokio 用单线程（`current_thread`）运行时，blocking 线程池最多 2 个线程，只读连接 2 个、每个 SQLite 连接页缓存 512 KiB。多线程运行时按 CPU 数起工作线程，mimalloc 的每线程堆让每个线程都停在自己的高水位；单用户服务用不上多核并行。
+- blocking 任务（解析、全文抽取、argon2、查询）结束后归还本线程的空闲堆（`crate::blocking`），否则线程空闲 10 s 退出前一直占着最大一次任务的内存。
+- 解析订阅、全文抽取和 argon2 这类瞬时占用大的任务全局一次只运行一个（`crate::heavy`），峰值不再叠加；查询不受限制。解析时 feed-rs 读完正文即释放原始字节，条目边转换（清洗）边释放解析结果。
+- 全文抽取前先剥掉注释、`script`、`style` 和内联 SVG（抽取器本来也丢弃它们，但要先建进 DOM 并复制两三份）；全文网页只读到 4 MiB、找图标时网站首页只读前 256 KiB、图标只读到 128 KiB，不再先读满全局的 `FETCH_MAX_BODY` 再丢弃。
+- argon2id 默认参数从 m=19 MiB、t=2 改为 OWASP 等价配置中内存最小的 m=7 MiB、t=5（§8.1）。
 
 前端预算原为 60 KiB，后改为 85 KiB，后改为 88 KiB，现为 92 KiB：第八版界面（原地确认、批量管理、网站图标、全文）实现并清理掉不再使用的样式后，全部 JS+CSS 实测 87,759 B gzip，超出 85 KiB 约 0.7 KiB，再压只能删功能。2026-12 界面审计一次修完约 70 项（各分区原位失败与重试、空状态、骨架、术语统一、提示气泡避让、按列放置的 toast 等）后实测 93,659 B，超出 88 KiB 约 3.5 KiB，同样只能靠删功能压回去。
 
@@ -491,11 +499,11 @@ safehttp.get(url, proxy, {If-None-Match, If-Modified-Since})
 
 ### 8.1 密码
 - argon2id，PHC 字符串存储。强度由 `NANORSS_PASSWORD_HASH` 选择：
-  - `standard`（默认）：m=19 MiB、t=2、p=1，即 OWASP Password Storage Cheat Sheet 推荐配置之一；
-  - `strong`：m=64 MiB、t=3、p=1，每次哈希的内存 × 轮数约为 `standard` 的 5 倍，登录瞬间多占约 45 MiB。
-- 默认用 `standard` 的理由：单用户服务，哈希只在初始化、登录、改密码时计算；64 MiB 的瞬时峰值是进程其余内存的数倍，而密码已要求 ≥ 12 字符。不再按机器内存自动降档，强度只由配置决定。
+  - `standard`（默认）：m=7 MiB、t=5、p=1，即 OWASP Password Storage Cheat Sheet 列出的等价配置中内存最小的一个（0.2.2 及以前为 m=19 MiB、t=2，同属该列表）；
+  - `strong`：m=64 MiB、t=3、p=1，每次哈希的内存 × 轮数约为 `standard` 的 5 倍，登录瞬间多占约 57 MiB，超出 §1.3 的内存预算。
+- 默认用 `standard` 的理由：单用户服务，哈希只在初始化、登录、改密码时计算，而且是叠加在当时全部内存之上的瞬时峰值；7 MiB 加上平时的常驻内存仍在 §1.3 的预算之内，而密码已要求 ≥ 12 字符。不再按机器内存自动降档，强度只由配置决定。
 - 存储的哈希参数与当前配置不同时（升级或改配置，变强变弱都一样），下次登录成功后透明重哈希；该次登录的验证仍按旧参数计算。
-- 全局 Argon2 并发 = 1（Semaphore），防登录接口被用作内存 DoS。
+- Argon2 与解析订阅、全文抽取共用一个全局许可（`crate::heavy`，一次只运行其中一个），防登录接口被用作内存 DoS，也让它们的瞬时峰值不叠加。
 - 密码长度 12–1024；常见弱密码短表拒绝。
 - 修改密码需旧密码，成功后撤销其他全部会话。
 
@@ -781,7 +789,7 @@ v0.1 单 crate；超过约 15k 行再拆 workspace。
 |---|---|
 | reqwest `socks5` 是否走自定义 resolver | ✅ M1 已验证：会走（见 §5.4），升级 reqwest 时由测试兜底 |
 | feed-rs 对 DOCTYPE/实体的处理 | **已处理（M2）**：解析前预扫描前 64 KiB，拒绝内部子集与 `<!ENTITY`（防实体膨胀/XXE）；纯 `PUBLIC` DOCTYPE 放行以兼容 RSS 0.91 |
-| musl 下默认分配器性能 | 采用 `mimalloc`（仅 musl 目标），M8 对比内存预算。mimalloc 只在线程再次分配时回收别的线程释放给它的块，而一次抓取跨 worker / blocking / db-writer 三类线程，所以长驻线程在转入等待前调用 `collect_thread_heap()`（tokio `on_thread_park`、写线程队列排空时），否则常驻内存停在各线程的峰值上 |
+| musl 下默认分配器性能 | 采用 `mimalloc`（仅 musl 目标），M8 对比内存预算。mimalloc 只在线程再次分配时回收别的线程释放给它的块，而一次抓取跨 worker / blocking / db-writer 三类线程，所以长驻线程在转入等待前调用 `collect_thread_heap()`（tokio `on_thread_park`、写线程队列排空时、每个 blocking 任务结束时），否则常驻内存停在各线程的峰值上。2026-12 用负载测试复测 musl 自带的 mallocng：峰值和空闲后都比 mimalloc 高（同配置 73.9 / 67.2 MiB），保留 mimalloc |
 | zig 0.17 与 cargo-zigbuild 0.24 兼容性 | M0 验证，不兼容则回退 zig 版本 |
 | 镜像 12 MB 预算 | M0 起每个里程碑测量 |
 | 前后端类型漂移 | **已决定（M5）**：不用 ts-rs，手写 `types.ts`；`src/web/api_tests.rs` 固定 JSON 形状 |
@@ -811,7 +819,7 @@ v0.1 单 crate；超过约 15k 行再拆 workspace。
 | Argon2id、修改密码要求旧密码 | ✅ | `src/auth/` |
 | `__Host-` cookie、Secure、HttpOnly、SameSite；登录轮换 | ✅ | HTTPS 下 `__Host-nanorss` |
 | CSRF token + Origin/Sec-Fetch-Site（含登录） | ✅ | `origin_guard` 覆盖全部 `/api/v1` 写请求 |
-| 登录限速、dummy hash、Argon2 并发上限、改密撤销其他会话 | ✅ | `Semaphore(1)`；API 测试 |
+| 登录限速、dummy hash、Argon2 并发上限、改密撤销其他会话 | ✅ | `crate::heavy`（与解析、全文抽取共用的 `Semaphore(1)`）；API 测试 |
 | Token/代理密码 AEAD；KEK 不入库不进日志 | ✅ | `secret.rs`（AES-256-GCM，AAD 绑定表/列/行） |
 | GitHub Token 只发往 API 主机，跨主机不带 Authorization | ✅ | `api_tests.rs` 检查请求头 |
 | 公开页默认关闭、独立投影、不暴露 feed URL/未读/内部 ID | ✅ | `PublicEntry`；泄露测试（M7） |
