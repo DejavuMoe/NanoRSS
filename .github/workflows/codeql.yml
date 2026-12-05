@@ -1,7 +1,8 @@
 # CodeQL code scanning for the Rust backend, the SPA's TypeScript and the
 # workflows themselves. Findings appear under Security -> Code scanning and as
-# pull-request annotations. Prototypes and the vendored skill are not shipped,
-# so they are left out. The weekly run picks up new queries.
+# pull-request annotations. Rust analysis is expensive and not a required
+# check, so it runs on master and the weekly schedule; the other languages
+# still scan every pull request. The weekly run picks up new queries.
 name: CodeQL
 
 on:
@@ -30,7 +31,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: [actions, javascript-typescript, rust]
+        language: [actions, javascript-typescript]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,10 +40,27 @@ jobs:
         with:
           languages: ${{ matrix.language }}
           build-mode: none
-          config: |
-            paths-ignore:
-              - designs
-              - .agents
       - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: /language:${{ matrix.language }}
+
+  analyze-rust:
+    name: analyze (rust)
+    # The matrix cannot gate a single language at the job level, so Rust is its own job.
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: rust
+          build-mode: none
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:rust

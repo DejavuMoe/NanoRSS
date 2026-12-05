@@ -1,10 +1,30 @@
-import { defineConfig } from 'vite';
+import { readFileSync } from 'node:fs';
+import { defineConfig, type Plugin } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 
 const backend = 'http://127.0.0.1:8080';
 
+// Design tokens are private to these two stylesheets. Keep source names readable and ship shorter names.
+function compactTokens(): Plugin {
+  const source = readFileSync(new URL('./src/styles/tokens.css', import.meta.url), 'utf8');
+  const tokens = [...new Set([...source.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]!))];
+  const names = new Map(tokens.map((name, i) => [name, `--n${i.toString(36)}`]));
+  return {
+    name: 'compact-tokens',
+    apply: 'build',
+    enforce: 'pre',
+    transform(css, id) {
+      if (/\/src\/styles\/(?:app|tokens)\.css$/.test(id)) {
+        return css
+          .replace(/(?<![\w-])--[\w-]+(?=\s*:)/g, (name) => names.get(name) ?? name)
+          .replace(/var\((--[\w-]+)/g, (_, name: string) => `var(${names.get(name) ?? name}`);
+      }
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [svelte()],
+  plugins: [svelte(), compactTokens()],
   build: {
     outDir: 'dist',
     assetsDir: 'assets',

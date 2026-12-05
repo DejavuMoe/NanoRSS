@@ -29,7 +29,7 @@ embedded Svelte 5 SPA, shipped as a static musl binary in a distroless image.
 | `src/safehttp/` | all outbound HTTP: SSRF policy, guarded DNS, proxies, redirects, body limits |
 | `src/web/` | axum router, security headers, embedded SPA (`web/dist`) |
 | `web/` | Svelte 5 + Vite SPA |
-| `designs/`, `docs/ui/` | UI prototypes and their review records |
+| `docs/ui/` | UI foundations, taste record, audit notes |
 
 ## Tooling
 
@@ -43,9 +43,8 @@ embedded Svelte 5 SPA, shipped as a static musl binary in a distroless image.
 Validate through CI, not long local runs: push a branch or open a PR and read the result (`gh run watch`,
 `gh run view --log-failed`). `ci-ok` is the one required check.
 
-CI must stay green: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `pnpm check` with no
-warnings, cargo-deny, and the budgets in `docs/design.md` §1.3 (image ≤ 12 MiB gzip, peak RSS under load ≤ 30 MiB, cold
-start ≤ 300 ms, frontend ≤ 92 KiB gzip). Browser tests and the load run (`e2e/`) are part of CI.
+CI must stay green: the lint, test, cargo-deny, browser and load jobs, and the budgets in `docs/design.md` §1.3
+(`CONTRIBUTING.md` lists the numbers, the local equivalents and the non-negotiable rules).
 
 ## Process
 
@@ -56,14 +55,14 @@ start ≤ 300 ms, frontend ≤ 92 KiB gzip). Browser tests and the load run (`e2
 
 ## UI changes
 
-Follow `.agents/skills/prototype-first-ui/SKILL.md`. Prototype in `designs/**` first; production UI under `web/`
-changes only after the user explicitly approves the reviewed prototype. Do not edit the vendored skill.
+A defect with one correct answer (a bug, a misalignment, a missing state) is fixed directly in `web/`. A design
+change (new layout, new wording, new interaction) is proposed to the user first, as a described or screenshotted
+proposal, and `web/` changes only after the user approves it. Keep `docs/ui/` consistent with what ships.
 
 ## Releases
 
-Tags are `vX.Y.Z` and are pushed only with the user's approval. Before tagging, set the version in `Cargo.toml`,
-`Cargo.lock`, `web/package.json` and the image tag in `compose.yaml`, and move the `Unreleased` changelog notes
-(both languages) under the new version. CI refuses a tag that disagrees.
+Tags are `vX.Y.Z` and are pushed only with the user's approval. Follow the release steps in `CONTRIBUTING.md`; CI
+refuses a tag that disagrees with the version files.
 
 ## Conventions
 

@@ -38,7 +38,7 @@
     await tick();
     if (!menu) return;
     topLayer(menu, true);
-    place(menu, btn, { left: true, gap: 4, minWidth: true });
+    place(menu, btn);
     reveal();
   }
   function hide(refocus = true): void {

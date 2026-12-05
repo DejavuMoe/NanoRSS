@@ -3,10 +3,10 @@
 pub mod discover;
 pub mod sanitize;
 
-use crate::store::entries::NewEntry;
+use crate::store::entries::{NewEntry, Unchanged};
 use crate::store::feeds::FeedMeta;
 use feed_rs::model;
-use ring::digest::{SHA256, digest};
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use url::Url;
 
@@ -48,20 +48,32 @@ pub struct Parsed {
     /// RSS `<ttl>` in seconds.
     pub ttl: Option<i64>,
     pub entries: Vec<NewEntry>,
+    /// Entries left as stored: their raw input hashes as the stored row's does (see [`Known`]).
+    pub unchanged: Vec<Unchanged>,
 }
+
+/// `source_hash` of a feed's stored entries by dedupe key. An entry whose raw input (with the binary version and
+/// the feed URL) hashes the same was made from that input by this binary, so it is not converted and sanitised
+/// again: it would come out byte for byte as stored.
+pub type Known = HashMap<String, [u8; 32]>;
 
 /// Parse RSS 0.9x/1.0/2.0, Atom or JSON Feed. `feed_url` is the final URL
 /// of the response and the base for relative links.
 pub fn parse(body: &[u8], feed_url: &Url) -> Result<Parsed, ParseError> {
-    Ok(convert(document(body, feed_url)?, feed_url))
+    Ok(convert(document(body, feed_url)?, feed_url, &Known::new(), crate::VERSION))
 }
 
 /// [`parse`], freeing the body as soon as it has been read: a large feed's bytes, its parsed form and its sanitised
 /// entries are not all in memory at once.
 pub fn parse_owned(body: Vec<u8>, feed_url: &Url) -> Result<Parsed, ParseError> {
+    parse_owned_with(body, feed_url, &Known::new())
+}
+
+/// [`parse_owned`], leaving the entries `known` already holds as they are (in [`Parsed::unchanged`]).
+pub fn parse_owned_with(body: Vec<u8>, feed_url: &Url, known: &Known) -> Result<Parsed, ParseError> {
     let feed = document(&body, feed_url)?;
     drop(body);
-    Ok(convert(feed, feed_url))
+    Ok(convert(feed, feed_url, known, crate::VERSION))
 }
 
 fn document(body: &[u8], feed_url: &Url) -> Result<model::Feed, ParseError> {
@@ -85,7 +97,8 @@ fn document(body: &[u8], feed_url: &Url) -> Result<model::Feed, ParseError> {
     .map_err(|e| ParseError::Invalid(e.to_string()))
 }
 
-fn convert(feed: model::Feed, feed_url: &Url) -> Parsed {
+/// `version` (the binary's) is part of every source hash: an upgrade converts every entry once.
+fn convert(feed: model::Feed, feed_url: &Url, known: &Known, version: &str) -> Parsed {
     let site_url = pick_link(&feed.links, feed_url);
     let meta = FeedMeta {
         title: feed.title.as_ref().map(|t| text_of(t, TITLE_CHARS)).filter(|t| !t.is_empty()),
@@ -93,13 +106,60 @@ fn convert(feed: model::Feed, feed_url: &Url) -> Parsed {
         description: feed.description.as_ref().map(|t| text_of(t, SUMMARY_CHARS)).filter(|t| !t.is_empty()),
     };
     let ttl = feed.ttl.map(|minutes| i64::from(minutes) * 60);
+    // A key the document repeats is converted in full every time: which copy a stored row came from is unknown.
+    let mut repeated = HashSet::new();
+    if !known.is_empty() {
+        let mut seen = HashSet::new();
+        for e in feed.entries.iter().take(MAX_ENTRIES) {
+            if let Some(key) = cheap_key(e, &entry_base(e, feed_url))
+                && let Some(again) = seen.replace(key)
+            {
+                repeated.insert(again);
+            }
+        }
+    }
     // Each parsed entry is dropped once it is converted, for the same reason.
-    let entries = feed.entries.into_iter().take(MAX_ENTRIES).map(|e| entry(&e, feed_url)).collect();
-    Parsed { meta, ttl, entries }
+    let mut sanitizer = sanitize::Sanitizer::new();
+    let (mut entries, mut unchanged) = (Vec::new(), Vec::new());
+    for e in feed.entries.into_iter().take(MAX_ENTRIES) {
+        match entry(&e, feed_url, &mut sanitizer, known, &repeated, version) {
+            Converted::New(n) => entries.push(n),
+            Converted::Same(u) => unchanged.push(u),
+        }
+    }
+    Parsed { meta, ttl, entries, unchanged }
 }
 
-fn entry(e: &model::Entry, feed_url: &Url) -> NewEntry {
-    let base = e.base.as_deref().and_then(|b| feed_url.join(b).ok()).unwrap_or_else(|| feed_url.clone());
+enum Converted {
+    New(NewEntry),
+    /// Its raw input is the stored row's: nothing was sanitised.
+    Same(Unchanged),
+}
+
+/// Base for an entry's relative links: its `xml:base`, else the feed URL.
+fn entry_base(e: &model::Entry, feed_url: &Url) -> Url {
+    e.base.as_deref().and_then(|b| feed_url.join(b).ok()).unwrap_or_else(|| feed_url.clone())
+}
+
+/// The dedupe key when it needs no sanitised text: the entry's own id, else its normalised link. `None` for
+/// entries keyed by a hash of their (sanitised) title.
+fn cheap_key(e: &model::Entry, base: &Url) -> Option<String> {
+    if !e.id.is_empty() && e.id != GENERATED_ID {
+        Some(format!("id:{}", e.id))
+    } else {
+        pick_link(&e.links, base).and_then(|u| Url::parse(&u).ok()).map(|u| format!("url:{}", normalize_link(&u)))
+    }
+}
+
+fn entry(
+    e: &model::Entry,
+    feed_url: &Url,
+    sanitizer: &mut sanitize::Sanitizer,
+    known: &Known,
+    repeated: &HashSet<String>,
+    version: &str,
+) -> Converted {
+    let base = entry_base(e, feed_url);
     let url = pick_link(&e.links, &base);
     let published_at = e.published.as_ref().or(e.updated.as_ref()).map(|t| t.timestamp().as_second());
     let updated_at = e.updated.as_ref().map(|t| t.timestamp().as_second());
@@ -110,7 +170,48 @@ fn entry(e: &model::Entry, feed_url: &Url) -> NewEntry {
         Some((raw, c.content_type.to_string().contains("html")))
     });
     let summary = e.summary.as_ref().filter(|s| !s.content.trim().is_empty());
-    let render = |raw: &str, html: bool| if html { sanitize::html(raw, &base) } else { sanitize::text_to_html(raw) };
+    let author = e.authors.iter().find_map(|p| p.name.as_deref()).map(str::trim).filter(|a| !a.is_empty());
+
+    let enclosures: Vec<serde_json::Value> = e
+        .media
+        .iter()
+        .flat_map(|m| &m.content)
+        .filter_map(|c| {
+            let u = c.url.as_ref().filter(|u| matches!(u.scheme(), "http" | "https"))?;
+            Some(serde_json::json!({
+                "url": u.as_str(),
+                "type": c.content_type.as_ref().map(|t| t.to_string()),
+                "length": c.size,
+            }))
+        })
+        .collect();
+    let enclosures = (!enclosures.is_empty()).then(|| serde_json::Value::Array(enclosures).to_string());
+
+    // Everything the rest of this function reads, before any of it is sanitised.
+    let mut source = Source::new();
+    source.part(version.as_bytes());
+    source.part(feed_url.as_str().as_bytes());
+    source.part(base.as_str().as_bytes());
+    source.part(e.id.as_bytes());
+    source.opt(url.as_deref().map(str::as_bytes));
+    source.opt(published_at.map(i64::to_le_bytes).as_ref().map(|b| &b[..]));
+    source.opt(updated_at.map(i64::to_le_bytes).as_ref().map(|b| &b[..]));
+    source.opt(author.map(str::as_bytes));
+    source.opt(enclosures.as_deref().map(str::as_bytes));
+    source.text(body);
+    source.text(summary.map(|s| (s.content.as_str(), is_html(s))));
+    source.text(e.title.as_ref().map(|t| (t.content.as_str(), is_html(t))));
+    let source_hash = source.finish();
+
+    let key = cheap_key(e, &base);
+    if let Some(key) = key.as_ref().filter(|k| !repeated.contains(*k))
+        && known.get(key) == Some(&source_hash)
+    {
+        return Converted::Same(Unchanged { dedupe_key: key.clone(), published_at, source_hash });
+    }
+
+    let mut render =
+        |raw: &str, html: bool| if html { sanitizer.html(raw, &base) } else { sanitize::text_to_html(raw) };
     let content_html = match (body, summary) {
         (Some((raw, html)), _) if raw.len() <= MAX_CONTENT_BYTES => Some(render(raw, html)),
         (Some(_), _) => None,
@@ -133,30 +234,10 @@ fn entry(e: &model::Entry, feed_url: &Url) -> NewEntry {
         .or_else(|| summary_text.as_ref().map(|s| s.chars().take(80).collect()))
         .or_else(|| url.clone())
         .unwrap_or_else(|| "(untitled)".to_owned());
-    let author = e.authors.iter().find_map(|p| p.name.as_deref()).map(str::trim).filter(|a| !a.is_empty());
 
-    let enclosures: Vec<serde_json::Value> = e
-        .media
-        .iter()
-        .flat_map(|m| &m.content)
-        .filter_map(|c| {
-            let u = c.url.as_ref().filter(|u| matches!(u.scheme(), "http" | "https"))?;
-            Some(serde_json::json!({
-                "url": u.as_str(),
-                "type": c.content_type.as_ref().map(|t| t.to_string()),
-                "length": c.size,
-            }))
-        })
-        .collect();
-    let enclosures = (!enclosures.is_empty()).then(|| serde_json::Value::Array(enclosures).to_string());
-
-    let dedupe_key = if !e.id.is_empty() && e.id != GENERATED_ID {
-        format!("id:{}", e.id)
-    } else if let Some(u) = url.as_deref().and_then(|u| Url::parse(u).ok()) {
-        format!("url:{}", normalize_link(&u))
-    } else {
-        format!("hash:{}", hex(&sha256(&[title.as_bytes(), published_at.unwrap_or(0).to_string().as_bytes()])))
-    };
+    let dedupe_key = key.unwrap_or_else(|| {
+        format!("hash:{}", crate::hex(&sha256(&[title.as_bytes(), published_at.unwrap_or(0).to_string().as_bytes()])))
+    });
 
     let mut e = NewEntry {
         dedupe_key,
@@ -167,11 +248,52 @@ fn entry(e: &model::Entry, feed_url: &Url) -> NewEntry {
         summary_text,
         enclosures,
         content_hash: [0; 32],
+        source_hash: Some(source_hash),
         published_at,
         updated_at,
     };
     e.content_hash = content_hash(&e);
-    e
+    Converted::New(e)
+}
+
+/// SHA-256 of an entry's raw input. Every part is length-prefixed and every optional part tagged, so no two
+/// different inputs share an encoding.
+struct Source(ring::digest::Context);
+
+impl Source {
+    fn new() -> Self {
+        Self(ring::digest::Context::new(&ring::digest::SHA256))
+    }
+
+    fn part(&mut self, p: &[u8]) {
+        self.0.update(&(p.len() as u64).to_le_bytes());
+        self.0.update(p);
+    }
+
+    fn opt(&mut self, p: Option<&[u8]>) {
+        match p {
+            None => self.0.update(&[0]),
+            Some(p) => {
+                self.0.update(&[1]);
+                self.part(p);
+            }
+        }
+    }
+
+    /// Text and whether it is HTML.
+    fn text(&mut self, t: Option<(&str, bool)>) {
+        match t {
+            None => self.0.update(&[0]),
+            Some((text, html)) => {
+                self.0.update(&[if html { 2 } else { 1 }]);
+                self.part(text.as_bytes());
+            }
+        }
+    }
+
+    fn finish(self) -> [u8; 32] {
+        self.0.finish().as_ref().try_into().expect("SHA-256 is 32 bytes")
+    }
 }
 
 /// Hash over the fields whose change makes an entry "updated".
@@ -211,10 +333,22 @@ fn text_of(t: &model::Text, max: usize) -> String {
     }
 }
 
-/// Collapse whitespace and cut to `max` chars with an ellipsis.
+/// Collapse whitespace and cut to `max` chars with an ellipsis. Stops reading `text` once it has more than `max`.
 pub fn truncate(text: &str, max: usize) -> String {
-    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.chars().count() > max {
+    let mut collapsed = String::new();
+    let mut chars = 0;
+    for word in text.split_whitespace() {
+        if !collapsed.is_empty() {
+            collapsed.push(' ');
+            chars += 1;
+        }
+        collapsed.push_str(word);
+        chars += word.chars().count();
+        if chars > max {
+            break;
+        }
+    }
+    if chars > max {
         let mut s: String = collapsed.chars().take(max.saturating_sub(1)).collect();
         s.truncate(s.trim_end().len());
         s.push('…');
@@ -401,17 +535,14 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
+/// SHA-256 over the parts, each prefixed with its length (u64, little endian). Streamed: no part is copied.
 fn sha256(parts: &[&[u8]]) -> [u8; 32] {
-    let mut buf = Vec::new();
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
     for p in parts {
-        buf.extend_from_slice(&(p.len() as u64).to_le_bytes());
-        buf.extend_from_slice(p);
+        ctx.update(&(p.len() as u64).to_le_bytes());
+        ctx.update(p);
     }
-    digest(&SHA256, &buf).as_ref().try_into().expect("SHA-256 is 32 bytes")
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    ctx.finish().as_ref().try_into().expect("SHA-256 is 32 bytes")
 }
 
 #[cfg(test)]

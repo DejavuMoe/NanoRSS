@@ -132,7 +132,8 @@ pub fn list(
     args.push(Value::Integer(limit + 1));
     let query =
         format!("SELECT {SUMMARY_COLUMNS} FROM entries e {filter} ORDER BY e.sort_at {dir}, e.id {dir} LIMIT ?");
-    let mut st = conn.prepare(&query)?;
+    // The query shapes are few (view, feed, folder, cursor, direction); the reader's cache keeps the common ones.
+    let mut st = conn.prepare_cached(&query)?;
     let mut items: Vec<EntrySummary> = st.query_map(params_from_iter(args), summary)?.collect::<Result<_, _>>()?;
     let next = if items.len() as i64 > limit {
         items.truncate(limit as usize);

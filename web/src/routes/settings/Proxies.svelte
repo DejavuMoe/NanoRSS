@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { api, ApiError } from '../../lib/api/client';
+  import { api, ApiError, sessionEpoch } from '../../lib/api/client';
   import type { Proxy, ProxyScheme, ProxyTest } from '../../lib/api/types';
   import { errorText } from '../../lib/errors';
   import { tr } from '../../lib/i18n.svelte';
@@ -59,19 +59,23 @@
     ev.preventDefault();
     if (!v.check(form)) return;
     const body = proxyBody(f, clearing);
+    const epoch = sessionEpoch;
     void saving.run(async () => {
       try {
         if (editing) {
           await api<Proxy>('PATCH', `/proxies/${editing}`, body);
+          if (epoch !== sessionEpoch) return;
           // an edited proxy makes the server retry the feeds that were failing; an earlier test was of the old one
           data.watchFetches();
           delete tests[editing];
         } else await api<Proxy>('POST', '/proxies', body);
+        if (epoch !== sessionEpoch) return;
         editing = null;
         await reload();
+        if (epoch !== sessionEpoch) return;
         announce(tr('已保存'));
       } catch (e) {
-        toast(errorText(e));
+        if (epoch === sessionEpoch) toast(errorText(e));
       }
     });
   }

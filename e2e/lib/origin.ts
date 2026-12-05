@@ -38,10 +38,10 @@ function paragraph(r: () => number, base: string): string {
 const escapeXml = (s: string): string =>
   s.replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[c] ?? c);
 
-export type Format = 'rss' | 'atom' | 'json';
-export type Encoding = 'br' | 'gzip' | 'identity';
+type Format = 'rss' | 'atom' | 'json';
+type Encoding = 'br' | 'gzip' | 'identity';
 
-export interface FeedShape {
+interface FeedShape {
   index: number;
   title: string;
   format: Format;
@@ -73,7 +73,7 @@ export function feedShape(n: number): FeedShape {
 }
 
 /** Feeds that publish something new in `round` (about a third per round). */
-export const changes = (n: number, round: number): boolean => round > 0 && (n + round) % 3 === 0;
+const changes = (n: number, round: number): boolean => round > 0 && (n + round) % 3 === 0;
 
 const HOUR = 3_600_000;
 const FIXED = { a: ['Local First Weekly', 12], b: ['Quiet Tools', 30] } as const;
@@ -96,8 +96,6 @@ export interface Origin {
   url: string;
   /** Address of a small fixed feed for the browser tests: `a` (Local First Weekly, 12) or `b` (Quiet Tools, 30). */
   fixed(key: 'a' | 'b'): string;
-  /** Feed document URL of feed `n`. */
-  feedUrl(n: number): string;
   /** OPML of feeds 0..count-1 in `folders` folders (every tenth feed without one). */
   opml(count: number, folders: number): string;
   /** Start the next round: about a third of the feeds publish a new article. */
@@ -328,7 +326,6 @@ export async function startOrigin(options: OriginOptions = {}): Promise<Origin> 
     port,
     url,
     stats,
-    feedUrl: (n) => `${base(n)}/feed/${n}`,
     fixed: (key) => `${url}/fixed/${key}/feed.xml`,
     opml(count, folders) {
       const outline = (n: number): string =>

@@ -2,6 +2,8 @@
 .data
 target
 docs
+designs
+.agents
 web/node_modules
 web/dist
 **/*.db

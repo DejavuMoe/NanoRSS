@@ -1,6 +1,7 @@
 # Parallel CI. Critical path: build (matrix, builds the SPA itself) -> image,
 # load and e2e (three engines) side by side -> publish -> release (tags). web,
-# fmt, clippy, test, scale and deny run alongside and gate publish directly.
+# clippy (fmt, compose, tag check and deny included), test and scale run
+# alongside and gate publish directly.
 # Every build, pull requests included, uses the `release` profile: the load
 # budgets, browser tests and image size measure the binary that ships.
 # Third-party actions are pinned by commit SHA; Dependabot keeps them fresh.
@@ -110,17 +111,26 @@ jobs:
           echo "Frontend JS+CSS: **${total} B** gzip (budget 94208)" | tee -a "$GITHUB_STEP_SUMMARY"
           test "$total" -le 94208
 
-  fmt:
+  # One job for every static check: fmt, compose, the release-tag agreement and
+  # cargo-deny each need a checkout and a toolchain, so they share this one.
+  clippy:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Its own container, so it runs before mise and rust-cache export paths.
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check advisories bans licenses sources
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         with:
           install_args: rust
           cache_key_prefix: mise-rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: cargo fmt --check
       - run: docker compose config -q
       - name: Release tag matches Cargo.toml, web/package.json, compose.yaml and CHANGELOG
@@ -131,21 +141,6 @@ jobs:
           grep -q "^  \"version\": \"$v\"," web/package.json
           grep -q "^## \[$v\]" CHANGELOG.md
           grep -q "^    image: ghcr.io/dejavumoe/nanorss:v$v$" compose.yaml
-
-  clippy:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
-        with:
-          install_args: rust
-          cache_key_prefix: mise-rust
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: cargo clippy --locked --all-targets -- -D warnings
 
   test:
@@ -186,17 +181,6 @@ jobs:
           # LTO of the test binary would double the job's wall clock.
           cargo test --profile ci --locked -- --ignored --nocapture scale_ | tee scale.log
           { echo '```'; grep -A20 '^seeded' scale.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-
-  deny:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
-        with:
-          command: check advisories bans licenses sources
 
   build:
     name: build (${{ matrix.arch }})
@@ -274,6 +258,7 @@ jobs:
         run: |
           for a in amd64 arm64; do
             docker buildx build --platform "linux/$a" --build-arg BINARY_SOURCE=prebuilt \
+              --cache-from type=gha,scope=image --cache-to type=gha,scope=image,mode=max \
               --output "type=docker,dest=image-$a.tar" -t "nanorss:ci-$a" .
             gz=$(gzip -9c "image-$a.tar" | wc -c)
             echo "Image $a: **${gz} B** gzip (budget 12582912)" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -371,7 +356,23 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ matrix.browser }}-${{ hashFiles('e2e/pnpm-lock.yaml') }}
-      - run: pnpm exec playwright install --with-deps ${{ matrix.browser }}
+      # Keep the downloaded .deb packages between runs. apt still installs
+      # them, so the job stays correct when the runner image changes (a new
+      # ImageVersion misses the cache and downloads again). shortcut: this
+      # saves downloads, not the apt-get update per job, and cannot be
+      # replaced with a skip on cache hit because system packages do not
+      # survive on a fresh runner.
+      - name: Read the runner image version (apt cache key)
+        id: image
+        run: echo "version=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+      - name: Let the apt archive cache be written
+        run: sudo mkdir -p /var/cache/apt/archives && sudo chown "$USER:$USER" /var/cache/apt/archives
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /var/cache/apt/archives
+          key: apt-${{ runner.os }}-${{ steps.image.outputs.version }}-${{ hashFiles('e2e/pnpm-lock.yaml') }}
+      - run: pnpm exec playwright install-deps ${{ matrix.browser }}
+      - run: pnpm exec playwright install ${{ matrix.browser }}
       - run: pnpm exec playwright test --project=${{ matrix.browser }}
         env:
           NANORSS_BIN: ${{ runner.temp }}/bin/nanorss
@@ -388,7 +389,7 @@ jobs:
   # Single required status check for branch protection.
   ci-ok:
     if: always()
-    needs: [pr-hygiene, web, fmt, clippy, test, scale, deny, build, image, load, e2e]
+    needs: [pr-hygiene, web, clippy, test, scale, build, image, load, e2e]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -400,7 +401,7 @@ jobs:
   # Depends on the checks directly rather than on ci-ok, saving a job hop.
   publish:
     if: github.event_name == 'push'
-    needs: [web, fmt, clippy, test, scale, deny, image, load, e2e]
+    needs: [web, clippy, test, scale, image, load, e2e]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -444,6 +445,9 @@ jobs:
           # SBOM and SLSA provenance attestations attached to the image index.
           sbom: true
           provenance: mode=max
+          # Share the layers `image` already built for the same commit.
+          cache-from: type=gha,scope=image
+          cache-to: type=gha,scope=image,mode=max
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
 

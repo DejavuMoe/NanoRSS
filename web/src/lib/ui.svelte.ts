@@ -57,18 +57,19 @@ export interface Toast {
 let seq = 0;
 export const toasts = $state<Toast[]>([]);
 /** The column the user last pressed or focused something in. */
-let lastColumn: Element | null = null;
+let lastColumn: WeakRef<HTMLElement> | undefined;
 const COLUMN = 'dialog[open], .pane, .settings__main';
 if (typeof document !== 'undefined') {
   const note = (ev: Event): void => {
-    const c = (ev.target as Element | null)?.closest?.(COLUMN);
-    if (c) lastColumn = c;
+    const c = (ev.target as Element | null)?.closest?.<HTMLElement>(COLUMN);
+    if (c) lastColumn = new WeakRef(c);
   };
   document.addEventListener('pointerdown', note, true);
   document.addEventListener('focusin', note, true);
 }
 export function toast(text: string, action?: Toast['action']): void {
-  const c = lastColumn?.isConnected ? lastColumn.getBoundingClientRect() : null;
+  const column = lastColumn?.deref();
+  const c = column?.isConnected ? column.getBoundingClientRect() : null;
   toasts.push({ id: ++seq, text, action, from: c && c.width ? { left: c.left, width: c.width } : undefined });
   announce(text);
 }
@@ -152,24 +153,22 @@ export function flash(key: string, text: string, ms = 4000): void {
 
 /* ---------- placement ---------- */
 
-/** Place a fixed popover under (or, without room, above) its anchor; right-aligned unless `left`. */
-export function place(pop: HTMLElement, anchor: Element, opts: { left?: boolean; gap?: number; minWidth?: boolean } = {}): void {
+/** Place a fixed popover under (or, without room, above) its anchor. */
+export function place(pop: HTMLElement, anchor: Element): void {
   const r = anchor.getBoundingClientRect();
   const vw = document.documentElement.clientWidth;
   const vh = document.documentElement.clientHeight;
-  const gap = opts.gap ?? 6;
+  const gap = 4;
   const edge = 8;
-  if (opts.minWidth) pop.style.minWidth = `${r.width}px`;
+  pop.style.minWidth = `${r.width}px`;
   const below = vh - r.bottom - gap - edge;
   const above = r.top - gap - edge;
   const up = pop.scrollHeight > below && above > below;
-  if (opts.minWidth) pop.style.maxHeight = `${Math.max(120, up ? above : below)}px`;
+  pop.style.maxHeight = `${Math.max(120, up ? above : below)}px`;
   const h = pop.offsetHeight;
   const w = pop.offsetWidth;
   pop.style.top = `${up ? r.top - gap - h : r.bottom + gap}px`;
-  const x = opts.left ? r.left : r.right - w;
-  pop.style.left = `${Math.max(edge, Math.min(x, vw - w - edge))}px`;
-  pop.classList.toggle('is-up', up);
+  pop.style.left = `${Math.max(edge, Math.min(r.left, vw - w - edge))}px`;
 }
 
 /* ---------- tooltips: replace native title; show the name and the shortcut ---------- */

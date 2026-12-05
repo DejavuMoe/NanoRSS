@@ -230,4 +230,96 @@ mod tests {
         assert!(links("<html>no links", &base).is_empty());
         assert!(links("<link", &base).is_empty());
     }
+
+    #[test]
+    fn stops_at_the_caps() {
+        let base = Url::parse("https://site.test/").unwrap();
+        let html: String = (0..MAX_CANDIDATES + 5)
+            .map(|i| {
+                format!(
+                    "<link rel=alternate type=application/rss+xml href=/f{i}><link rel=icon href=/i{i}.png>\
+                     <link rel=apple-touch-icon href=/t{i}.png>"
+                )
+            })
+            .collect();
+        let got = links(&html, &base);
+        assert_eq!(got.len(), MAX_CANDIDATES);
+        assert_eq!(got[MAX_CANDIDATES - 1].url, format!("https://site.test/f{}", MAX_CANDIDATES - 1));
+        let icons: Vec<String> = icons(&html, &base).into_iter().map(String::from).collect();
+        assert_eq!(icons, ["https://site.test/i0.png", "https://site.test/i1.png", "https://site.test/i2.png"]);
+    }
+
+    /// Pieces of real head markup, so generated pages reach every branch of the scanner.
+    const PIECES: &[&str] = &[
+        "<link",
+        "<LINK",
+        "<linkx",
+        "<base",
+        " href=",
+        " HREF=",
+        " rel=",
+        " type=",
+        " title=",
+        "\"",
+        "'",
+        ">",
+        "/>",
+        " ",
+        "\t",
+        "=",
+        "alternate",
+        "icon",
+        "apple-touch-icon",
+        "stylesheet",
+        "application/rss+xml",
+        "application/atom+xml; charset=utf-8",
+        "image/svg+xml",
+        "/feed.xml",
+        "https://x.test/a#f",
+        "//cdn.test/i.png",
+        "javascript:alert(1)",
+        "data:image/png;base64,AA",
+        "mailto:a@b",
+        "../up",
+        "x.svg",
+        "&amp;",
+        "&quot;",
+        "&#39;",
+        "<!--",
+        "-->",
+        "é",
+        "中",
+        "😀",
+        "\u{0}",
+    ];
+
+    proptest::proptest! {
+        /// Whatever a page holds: no panic, at most 20 feed candidates and 3 icons, each an absolute http(s) URL
+        /// without a fragment, none twice, titles within 300 characters, and the same answer every time.
+        #[test]
+        fn arbitrary_pages_give_bounded_absolute_results(
+            tokens in proptest::collection::vec(proptest::sample::select(PIECES), 0..200),
+            noise in ".{0,40}",
+        ) {
+            let base = Url::parse("https://site.test/dir/page").unwrap();
+            let html = tokens.concat() + &noise;
+            let found = links(&html, &base);
+            proptest::prop_assert!(found.len() <= MAX_CANDIDATES);
+            for (i, c) in found.iter().enumerate() {
+                let u = Url::parse(&c.url).unwrap();
+                proptest::prop_assert!(matches!(u.scheme(), "http" | "https") && u.fragment().is_none(), "{}", c.url);
+                proptest::prop_assert!(c.title.as_ref().is_none_or(|t| !t.is_empty() && t.chars().count() <= 300));
+                proptest::prop_assert!(found[..i].iter().all(|d| d.url != c.url));
+            }
+            proptest::prop_assert_eq!(&found, &links(&html, &base));
+
+            let icons = icons(&html, &base);
+            proptest::prop_assert!(icons.len() <= MAX_ICONS);
+            for (i, u) in icons.iter().enumerate() {
+                proptest::prop_assert!(matches!(u.scheme(), "http" | "https") && u.fragment().is_none(), "{}", u);
+                proptest::prop_assert!(!u.path().to_ascii_lowercase().ends_with(".svg"), "{}", u);
+                proptest::prop_assert!(!icons[..i].contains(u));
+            }
+        }
+    }
 }

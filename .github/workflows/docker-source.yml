@@ -1,12 +1,12 @@
 # Builds the image entirely from source (the path self-hosters use), so the
-# builder stage keeps working. Slow, therefore only when its inputs change,
-# weekly, or on demand.
+# builder stage keeps working. Slow, therefore only on master when its inputs
+# change, weekly, or on demand.
 name: Docker (from source)
 
 on:
   push:
     branches: [master]
-    paths: &inputs
+    paths:
       - Dockerfile
       - .dockerignore
       - mise.toml
@@ -15,8 +15,6 @@ on:
       - web/package.json
       - web/pnpm-lock.yaml
       - .github/workflows/docker-source.yml
-  pull_request:
-    paths: *inputs
   schedule:
     - cron: "17 3 * * 1"
   workflow_dispatch:

@@ -9,7 +9,6 @@
   import { shell } from '../lib/stores/shell.svelte';
   import { applyTheme, NEXT_THEME, theme, THEME_ICON, THEME_NAME } from '../lib/theme.svelte';
   import { MOD } from '../lib/ui.svelte';
-  import { feedStatus } from './status';
   import Icon from '../ui/Icon.svelte';
   import IconButton from '../ui/IconButton.svelte';
   import FeedIcon from '../ui/FeedIcon.svelte';
@@ -30,7 +29,7 @@
     >{:else if st === 'paused'}<Icon id="pause" cls="navitem__flag navitem__flag--paused" /><span class="sr">{tr('（已暂停）')}</span>{/if}
 {/snippet}
 {#snippet feedItem(f: Feed)}
-  {@const st = feedStatus(f).kind}
+  {@const st = !f.enabled ? 'paused' : f.error_count > 0 ? 'error' : ''}
   {@const n = badge(data.feedUnread[f.id])}
   <!-- with no count to show, the flag stands in the count column, so flags line up with the counts -->
   <li>

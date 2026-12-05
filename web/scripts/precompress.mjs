@@ -3,9 +3,10 @@
 // Node built-ins only; runs after `vite build`.
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { brotliCompressSync, constants, gzipSync } from 'node:zlib';
 
-const outDir = new URL('../dist/', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
+const outDir = fileURLToPath(new URL('../dist/', import.meta.url));
 const walk = (dir) =>
   readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
     e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)],
@@ -26,4 +27,4 @@ for (const file of walk(outDir)) {
   raw += body.length;
   sent += Math.min(br.length, body.length);
 }
-console.log(`precompressed ${(raw / 1024).toFixed(1)} KiB -> ${(sent / 1024).toFixed(1)} KiB (brotli)`);
+console.log(`precompressed ${(raw / 1024).toFixed(1)} KiB -> ${(sent / 1024).toFixed(1)} KiB (Brotli, text assets; CI measures GNU gzip -9 for JS and CSS)`);

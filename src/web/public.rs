@@ -139,7 +139,7 @@ async fn entry(state: &AppState, slug: String, at: i64, ident: String, headers: 
             if col.settings.show_content == ShowContent::Title {
                 return Ok(None);
             }
-            Ok(collections::locate(c, col.id, at, &ident)?.map(|l| (col, l)))
+            Ok(collections::locate(c, col.id, col.settings.show_content, at, &ident)?.map(|l| (col, l)))
         })
         .await;
     let (col, l) = match loaded {
@@ -181,12 +181,18 @@ async fn render(
             let (entries, feeds) = match format {
                 Format::Html => {
                     let before = before.as_ref().map(|(at, id)| (*at, id.as_str()));
-                    (collections::entries(c, col.id, before, public::HTML_PAGE + 1)?, Vec::new())
+                    (
+                        collections::entries(c, col.id, col.settings.show_content, before, public::HTML_PAGE + 1)?,
+                        Vec::new(),
+                    )
                 }
                 Format::Opml if !col.settings.publish_opml => return Ok(None),
                 Format::Opml => (Vec::new(), collections::feeds(c, col.id)?),
                 Format::Rss | Format::Atom | Format::Json if !col.settings.publish_feeds => return Ok(None),
-                _ => (collections::entries(c, col.id, None, col.settings.max_items as usize)?, Vec::new()),
+                _ => {
+                    let show = col.settings.show_content;
+                    (collections::entries(c, col.id, show, None, col.settings.max_items as usize)?, Vec::new())
+                }
             };
             Ok(Some((col, entries, feeds)))
         })
@@ -229,7 +235,7 @@ fn is_generated(slug: &str) -> bool {
 /// `by_language`: the body follows `Accept-Language` (`Vary`).
 fn cached(body: String, content_type: &'static str, noindex: bool, by_language: bool, req: &HeaderMap) -> Response {
     let digest = ring::digest::digest(&ring::digest::SHA256, body.as_bytes());
-    let hex: String = digest.as_ref()[..16].iter().map(|b| format!("{b:02x}")).collect();
+    let hex = crate::hex(&digest.as_ref()[..16]);
     let etag = format!("\"{hex}\"");
     let fresh = req
         .get_all(header::IF_NONE_MATCH)

@@ -64,8 +64,34 @@ pub struct NewEntry {
     /// JSON array `[{url, type, length}]`.
     pub enclosures: Option<String>,
     pub content_hash: [u8; 32],
+    /// SHA-256 of the raw input it was made from (`feed::Known`); `None` when it was not made from a feed document.
+    pub source_hash: Option<[u8; 32]>,
     pub published_at: Option<i64>,
     pub updated_at: Option<i64>,
+}
+
+/// An entry of a feed document whose raw input is the one its stored row was made from: not converted again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unchanged {
+    pub dedupe_key: String,
+    pub published_at: Option<i64>,
+    pub source_hash: [u8; 32],
+}
+
+/// `source_hash` of a feed's stored entries by dedupe key (see `feed::Known`).
+pub fn source_hashes(conn: &Connection, feed_id: i64) -> anyhow::Result<crate::feed::Known> {
+    let mut st = conn.prepare_cached(
+        "SELECT dedupe_key, source_hash FROM entries WHERE feed_id = ?1 AND length(source_hash) = 32",
+    )?;
+    let rows = st.query_map([feed_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)))?;
+    let mut known = crate::feed::Known::new();
+    for row in rows {
+        let (key, hash) = row?;
+        if let Ok(hash) = <[u8; 32]>::try_from(hash) {
+            known.insert(key, hash);
+        }
+    }
+    Ok(known)
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -89,29 +115,37 @@ pub fn upsert(
     let mut stats = UpsertStats::default();
     let mut tombstoned =
         conn.prepare_cached("SELECT 1 FROM entry_tombstones WHERE feed_id = ?1 AND dedupe_key = ?2")?;
-    let mut existing =
-        conn.prepare_cached("SELECT id, content_hash FROM entries WHERE feed_id = ?1 AND dedupe_key = ?2")?;
+    let mut existing = conn
+        .prepare_cached("SELECT id, content_hash, source_hash FROM entries WHERE feed_id = ?1 AND dedupe_key = ?2")?;
     let mut insert = conn.prepare_cached(
         "INSERT INTO entries (feed_id, dedupe_key, url, title, author, content_html, summary_text, enclosures,
-                              content_hash, published_at, updated_at, first_seen_at, sort_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                              content_hash, published_at, updated_at, first_seen_at, sort_at, source_hash)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
     )?;
     let mut update = conn.prepare_cached(
         "UPDATE entries SET url = ?2, title = ?3, author = ?4, content_html = ?5, summary_text = ?6,
-                            enclosures = ?7, content_hash = ?8, updated_at = ?9
+                            enclosures = ?7, content_hash = ?8, updated_at = ?9, source_hash = ?10
          WHERE id = ?1",
     )?;
+    let mut set_source = conn.prepare_cached("UPDATE entries SET source_hash = ?2 WHERE id = ?1")?;
 
     for e in entries {
         if e.published_at.is_some_and(|p| p < oldest_allowed) || tombstoned.exists(params![feed_id, e.dedupe_key])? {
             stats.skipped += 1;
             continue;
         }
-        let found: Option<(i64, Vec<u8>)> =
-            existing.query_row(params![feed_id, e.dedupe_key], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+        let found: Option<(i64, Vec<u8>, Option<Vec<u8>>)> =
+            existing.query_row(params![feed_id, e.dedupe_key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+        let source = e.source_hash.as_ref().map(|h| &h[..]);
         match found {
-            Some((_, hash)) if hash == e.content_hash => stats.unchanged += 1,
-            Some((id, _)) => {
+            Some((id, hash, stored)) if hash == e.content_hash => {
+                // Same output: remember the input it now comes from, so the next fetch can skip it.
+                if source.is_some() && stored.as_deref() != source {
+                    set_source.execute(params![id, source])?;
+                }
+                stats.unchanged += 1;
+            }
+            Some((id, _, _)) => {
                 update.execute(params![
                     id,
                     e.url,
@@ -121,7 +155,8 @@ pub fn upsert(
                     e.summary_text,
                     e.enclosures,
                     &e.content_hash[..],
-                    e.updated_at
+                    e.updated_at,
+                    source
                 ])?;
                 stats.updated += 1;
             }
@@ -141,11 +176,42 @@ pub fn upsert(
                     e.published_at,
                     e.updated_at,
                     now,
-                    sort_at
+                    sort_at,
+                    source
                 ])?;
                 stats.inserted += 1;
             }
         }
     }
     Ok(stats)
+}
+
+/// Count the entries a parse left unconverted ([`Unchanged`]) as [`upsert`] would have counted them: skipped when
+/// tombstoned or too old, else unchanged. `false` when one no longer matches its stored row (it was deleted or
+/// rewritten since the parse read the hashes): the caller must then make the next fetch convert the whole feed.
+pub fn confirm_unchanged(
+    conn: &Connection,
+    feed_id: i64,
+    same: &[Unchanged],
+    oldest_allowed: i64,
+    stats: &mut UpsertStats,
+) -> anyhow::Result<bool> {
+    let mut tombstoned =
+        conn.prepare_cached("SELECT 1 FROM entry_tombstones WHERE feed_id = ?1 AND dedupe_key = ?2")?;
+    let mut stored = conn.prepare_cached("SELECT source_hash FROM entries WHERE feed_id = ?1 AND dedupe_key = ?2")?;
+    let mut complete = true;
+    for e in same {
+        if e.published_at.is_some_and(|p| p < oldest_allowed) || tombstoned.exists(params![feed_id, e.dedupe_key])? {
+            stats.skipped += 1;
+            continue;
+        }
+        let hash: Option<Option<Vec<u8>>> =
+            stored.query_row(params![feed_id, e.dedupe_key], |r| r.get(0)).optional()?;
+        if hash.flatten().as_deref() == Some(&e.source_hash[..]) {
+            stats.unchanged += 1;
+        } else {
+            complete = false;
+        }
+    }
+    Ok(complete)
 }

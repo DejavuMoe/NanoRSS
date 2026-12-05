@@ -1,7 +1,7 @@
 <script lang="ts">
   // Add a subscription: a feed URL or site (discovery, then pick a candidate), or a GitHub repository
   // (detected as you type, with its sub-feeds). One <form> per step; Enter submits.
-  import { api } from '../lib/api/client';
+  import { api, sessionEpoch } from '../lib/api/client';
   import type { Candidate, Feed } from '../lib/api/types';
   import { errorText } from '../lib/errors';
   import { tr, trc } from '../lib/i18n.svelte';
@@ -66,12 +66,14 @@
     const where = { folder_id: folderId(folder), ...network(net) };
     // An answer belongs to the dialog that asked. Once that one was closed (and maybe opened again, empty), a
     // subscription still counts, but nothing of the answer is put into the form.
+    const epoch = sessionEpoch;
     const opened = shell.addSeq;
-    const mine = (): boolean => opened === shell.addSeq && shell.dialog === 'add';
+    const mine = (): boolean => epoch === sessionEpoch && opened === shell.addSeq && shell.dialog === 'add';
     try {
       if (gh) {
         const repo = `${gh[1]}/${gh[2]}`;
         const feeds = await api<Feed[]>('POST', '/github/repos', { repo, sources: kinds.map((kind) => ({ kind })), ...where });
+        if (epoch !== sessionEpoch) return;
         // repositories are only queued by the server: follow their first fetch
         data.watchFetches();
         done(feeds[0]!, tr('已订阅 {repo} 的 {kinds}', { repo, kinds: KINDS.filter((k) => kinds.includes(k[0])).map((k) => k[1]).join(', ') }), mine());
@@ -83,6 +85,7 @@
         step = 'found';
       } else {
         const feed = await api<Feed>('POST', '/feeds', { url: chosen, ...where });
+        if (epoch !== sessionEpoch) return;
         done(feed, tr('已订阅 {name}', { name: feed.title }), mine());
       }
     } catch (e) {
@@ -190,7 +193,7 @@
             ><Icon id="chevron-right" /><span class="btn__label">{tr('网络设置')}</span></button
           >
           {#if netOpen}
-            <div class="disclose__panel" id="add-net-panel">
+            <div id="add-net-panel">
               <Field id="add-net" label={tr('网络')}><Dropdown id="add-net" options={networkOptions()} bind:value={net} /></Field>
             </div>
           {/if}

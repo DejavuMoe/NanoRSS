@@ -5,19 +5,6 @@ Thanks for helping. NanoRSS is small on purpose: every change is weighed against
 
 ## Workflow
 
-```mermaid
-flowchart LR
-    issue[Issue or idea] --> branch[Branch from master]
-    branch --> change[Change + tests + docs]
-    change --> pr[Pull request]
-    pr --> ci{CI green?<br/>ci-ok}
-    ci -- no --> change
-    ci -- yes --> review[Review]
-    review --> squash[Squash merge<br/>PR title = commit]
-    squash --> edge[edge image]
-    edge --> release[Tag vX.Y.Z<br/>maintainer only]
-```
-
 1. **Branch** from `master` (`feat/…`, `fix/…`, `docs/…`). Never push to `master` directly.
 2. **Change** code, tests and docs together (see the checklist below).
 3. **Open a pull request.** Its title becomes the squash commit, so it must follow
@@ -34,7 +21,7 @@ flowchart LR
 | `fix` touching `src/` | A regression test that fails without the fix: an example test or, better, a property (see [`docs/testing.md`](docs/testing.md)). CI enforces this (label `no-regression-test` only with a reason in the PR). |
 | Behaviour or decision | Update `docs/design.md` in the same PR. |
 | README content | Keep `README.md` and `README.zh-CN.md` in sync; prefer Mermaid over long prose. |
-| UI | Prototype first: `.agents/skills/prototype-first-ui/SKILL.md`; production `web/` only after approval. |
+| UI | Defects with one correct answer are fixed directly in `web/`; design changes (layout, wording, interaction) are proposed and approved first. Keep `docs/ui/` in step. |
 | Schema | A new numbered file in `migrations/` (never edit an applied one) plus its entry in `src/store/migrate.rs`. |
 
 ## Local checks
@@ -61,8 +48,7 @@ run are part of the required check, on the binary the build job made. Locally (L
 - The container stays read-only, non-root (65532), without capabilities.
 - No `unwrap()` outside tests and provably infallible spots. Rust edition 2024, `rustfmt.toml`.
 - Budgets (CI-enforced): image ≤ 12 MiB gzip, peak RSS under load ≤ 30 MiB, cold start ≤ 300 ms,
-  frontend ≤ 92 KiB gzip,
-  timeline p95 < 50 ms at 500 feeds / 500k entries.
+  frontend ≤ 92 KiB gzip, timeline p95 < 50 ms at 500 feeds / 500k entries. `docs/design.md` §1.3 explains them.
 
 Weakening any of these needs a design-doc change in the same PR.
 

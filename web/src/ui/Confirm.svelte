@@ -16,7 +16,6 @@
     big = false,
     running = false,
     run,
-    el = $bindable(),
     children,
     disabled,
     'data-del': del,
@@ -38,13 +37,13 @@
     /** The action is running, started from somewhere else (a shortcut). */
     running?: boolean;
     run: () => unknown;
-    el?: HTMLButtonElement;
     children: Snippet;
     disabled?: boolean;
     /** Hook the page finds the trigger by, to give it the focus back. */
     'data-del'?: number;
   } = $props();
 
+  let el: HTMLButtonElement;
   let root = $state<HTMLElement>();
   let busy = $state(false);
   const on = $derived(arm.is(key));

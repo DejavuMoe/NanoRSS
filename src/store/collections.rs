@@ -266,19 +266,22 @@ pub struct PublicFeed {
 const MAX_TIES: i64 = 5000;
 
 /// Entries of the collection's visible members with `sort_at {cond} at`,
-/// newest first (or oldest first with `asc`).
+/// newest first (or oldest first with `asc`). `content_html` is read only
+/// for `show = full`, the one mode that shows it: bodies are up to 1 MiB each.
 fn select(
     conn: &Connection,
     collection_id: i64,
+    show: ShowContent,
     cond: &str,
     at: i64,
     n: i64,
     asc: bool,
 ) -> anyhow::Result<Vec<PublicEntry>> {
     let order = if asc { "ASC" } else { "DESC" };
+    let content = if show == ShowContent::Full { "e.content_html" } else { "NULL" };
     let mut st = conn.prepare_cached(&format!(
         "{MEMBERS}
-         SELECT e.dedupe_key, e.url, e.title, e.author, e.summary_text, e.content_html, e.published_at,
+         SELECT e.dedupe_key, e.url, e.title, e.author, e.summary_text, {content}, e.published_at,
                 e.updated_at, e.sort_at, COALESCE(f.user_title, f.title), f.url, f.site_url
          FROM entries e JOIN visible v ON v.feed_id = e.feed_id JOIN feeds f ON f.id = e.feed_id
          WHERE e.sort_at {cond} ?2
@@ -309,6 +312,7 @@ fn select(
 pub fn entries(
     conn: &Connection,
     collection_id: i64,
+    show: ShowContent,
     before: Option<(i64, &str)>,
     limit: usize,
 ) -> anyhow::Result<Vec<PublicEntry>> {
@@ -316,7 +320,7 @@ pub fn entries(
     let upper = match before {
         None => i64::MAX,
         Some((at, ident)) => {
-            let ties = select(conn, collection_id, "=", at, MAX_TIES, false)?;
+            let ties = select(conn, collection_id, show, "=", at, MAX_TIES, false)?;
             if let Some(i) = ties.iter().position(|e| e.identity == ident) {
                 out.extend(ties.into_iter().skip(i + 1).take(limit));
             }
@@ -324,7 +328,7 @@ pub fn entries(
         }
     };
     if out.len() < limit {
-        let more = select(conn, collection_id, "<", upper, (limit - out.len()) as i64, false)?;
+        let more = select(conn, collection_id, show, "<", upper, (limit - out.len()) as i64, false)?;
         out.extend(more);
     }
     Ok(out)
@@ -342,16 +346,22 @@ pub struct Located {
 
 /// An entry of the collection with its neighbours in list order, or `None`
 /// when it is not (or no longer) visible there.
-pub fn locate(conn: &Connection, collection_id: i64, at: i64, ident: &str) -> anyhow::Result<Option<Located>> {
-    let mut ties = select(conn, collection_id, "=", at, MAX_TIES, false)?;
+pub fn locate(
+    conn: &Connection,
+    collection_id: i64,
+    show: ShowContent,
+    at: i64,
+    ident: &str,
+) -> anyhow::Result<Option<Located>> {
+    let mut ties = select(conn, collection_id, show, "=", at, MAX_TIES, false)?;
     let Some(i) = ties.iter().position(|e| e.identity == ident) else { return Ok(None) };
     let older = match ties.get(i + 1) {
         Some(e) => Some(e.clone()),
-        None => select(conn, collection_id, "<", at, 1, false)?.pop(),
+        None => select(conn, collection_id, show, "<", at, 1, false)?.pop(),
     };
     let newer = match i.checked_sub(1) {
         Some(j) => Some(ties[j].clone()),
-        None => select(conn, collection_id, ">", at, 1, true)?.pop(),
+        None => select(conn, collection_id, show, ">", at, 1, true)?.pop(),
     };
     let entry = ties.swap_remove(i);
     Ok(Some(Located { newer, entry, older }))
@@ -374,5 +384,5 @@ pub fn feeds(conn: &Connection, collection_id: i64) -> anyhow::Result<Vec<Public
 fn identity(feed_url: &str, dedupe_key: &str) -> String {
     use ring::digest::{SHA256, digest};
     let d = digest(&SHA256, format!("{feed_url}\n{dedupe_key}").as_bytes());
-    d.as_ref()[..16].iter().map(|b| format!("{b:02x}")).collect()
+    crate::hex(&d.as_ref()[..16])
 }

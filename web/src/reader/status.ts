@@ -1,6 +1,6 @@
 // Feed health as shown in the sidebar, the list header and the feeds table.
 
-import { api, ApiError } from '../lib/api/client';
+import { api, ApiError, sessionEpoch } from '../lib/api/client';
 import type { Feed, RefreshResult } from '../lib/api/types';
 import { errorText } from '../lib/errors';
 import { relative } from '../lib/format';
@@ -59,17 +59,13 @@ export const STATUS_CLASS: Record<StatusKind, string> = {
   ok: 'status status--ok',
 };
 
-export function proxyLabel(f: Feed): string {
-  if (f.proxy_mode === 'direct') return tr('直连');
-  if (f.proxy_mode === 'proxy') return tr('代理 {name}', { name: data.proxies.find((p) => p.id === f.proxy_id)?.name ?? '' });
-  return tr('跟随默认设置');
-}
-
 /** Wait (at most half a minute) for a fetch the server runs on its own, then show its result; `null`: still running. */
-async function fetched(f: Feed): Promise<Feed | null> {
+async function fetched(f: Feed, epoch: number): Promise<Feed | null> {
   for (let i = 0; i < 20; i++) {
     await new Promise((r) => setTimeout(r, 1500));
+    if (epoch !== sessionEpoch) return null;
     const now = await api<Feed>('GET', `/feeds/${f.id}`);
+    if (epoch !== sessionEpoch) return null;
     if (now.last_fetched_at !== f.last_fetched_at) {
       data.putFeed(now);
       return now;
@@ -85,17 +81,20 @@ async function fetched(f: Feed): Promise<Feed | null> {
  */
 export async function refreshFeed(f: Feed, resume = false): Promise<number> {
   const key = `f${f.id}`;
+  const epoch = sessionEpoch;
   try {
     if (resume) {
       // Resuming makes the server fetch at once. Asking for a fetch of our own would race that one and be
       // refused as busy (or as too soon), leaving the status as it was: wait for the server's instead.
       const on = await api<Feed>('PATCH', `/feeds/${f.id}`, { enabled: true });
+      if (epoch !== sessionEpoch) return 0;
       data.putFeed(on);
-      if ((await fetched(on))?.error_count === 0) flash(key, tr('已恢复抓取'));
-      void data.loadCounters();
+      if ((await fetched(on, epoch))?.error_count === 0) flash(key, tr('已恢复抓取'));
+      if (epoch === sessionEpoch) void data.loadCounters();
       return 0;
     }
     const r = await api<RefreshResult>('POST', `/feeds/${f.id}/refresh`);
+    if (epoch !== sessionEpoch) return 0;
     data.putFeed(r.feed);
     if (r.outcome !== 'failed') {
       flash(key, r.inserted ? tr('已更新，新增 {n} 篇', { n: r.inserted }) : tr('没有新文章'));
@@ -103,10 +102,11 @@ export async function refreshFeed(f: Feed, resume = false): Promise<number> {
     }
     return r.inserted;
   } catch (e) {
+    if (epoch !== sessionEpoch) return 0;
     // The scheduler got there first: its fetch is the one asked for.
     if (e instanceof ApiError && e.code === 'busy') {
-      await fetched(f).catch(() => {});
-      void data.loadCounters();
+      await fetched(f, epoch).catch(() => {});
+      if (epoch === sessionEpoch) void data.loadCounters();
     } else toast(errorText(e));
     return 0;
   }
