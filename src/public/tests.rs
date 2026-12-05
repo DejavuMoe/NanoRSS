@@ -421,3 +421,121 @@ fn feed_formats_have_one_label() {
     let en = html(&View { lang: Lang::En, ..view(&c, &e) });
     assert!(en.contains("</svg>Subscribe</span>"));
 }
+
+/// JSON Feed as it was built before it was serialised from borrowed structs: a `serde_json::Value` tree.
+fn json_as_value_tree(v: &View<'_>) -> String {
+    let c = &v.collection.settings;
+    let home = v.home();
+    let items: Vec<serde_json::Value> = v
+        .entries
+        .iter()
+        .map(|e| {
+            let mut item = serde_json::json!({ "id": item_id(e), "title": e.title });
+            let obj = item.as_object_mut().unwrap();
+            if let Some(u) = link(e) {
+                obj.insert("url".into(), u.into());
+            }
+            match (v.show(), &e.content_html, &e.summary_text) {
+                (ShowContent::Full, Some(h), _) => obj.insert("content_html".into(), h.as_str().into()),
+                (ShowContent::Summary | ShowContent::Full, _, Some(s)) => {
+                    obj.insert("content_text".into(), s.as_str().into())
+                }
+                _ => obj.insert("content_text".into(), e.title.as_str().into()),
+            };
+            if let Some(at) = e.published_at {
+                obj.insert("date_published".into(), rfc3339(at).into());
+            }
+            if let Some(at) = e.updated_at {
+                obj.insert("date_modified".into(), rfc3339(at).into());
+            }
+            if let Some(a) = &e.author {
+                obj.insert("authors".into(), serde_json::json!([{ "name": a }]));
+            }
+            let mut source = serde_json::json!({ "title": e.source.title });
+            if let Some(site) = v.site_url(&e.source) {
+                source["home_page_url"] = site.into();
+            }
+            obj.insert("_nanorss".into(), serde_json::json!({ "source": source }));
+            item
+        })
+        .collect();
+    let mut feed = serde_json::json!({
+        "version": "https://jsonfeed.org/version/1.1",
+        "title": c.title,
+        "home_page_url": home,
+        "feed_url": format!("{home}/feed.json"),
+        "items": items,
+    });
+    if let Some(d) = &c.description {
+        feed["description"] = d.as_str().into();
+    }
+    feed.to_string()
+}
+
+const SHOWS: [ShowContent; 3] = [ShowContent::Title, ShowContent::Summary, ShowContent::Full];
+
+#[test]
+fn json_feed_bytes_are_unchanged() {
+    for show in SHOWS {
+        for hide in [false, true] {
+            let mut c = collection(show, hide);
+            let e = entries();
+            assert_eq!(json(&view(&c, &e)), json_as_value_tree(&view(&c, &e)), "{show:?} {hide}");
+            c.settings.description = None;
+            assert_eq!(json(&view(&c, &[])), json_as_value_tree(&view(&c, &[])), "{show:?} {hide}");
+        }
+    }
+}
+
+/// Only `full` collections load `content_html` (`collections::select`); every other mode must not need it.
+#[test]
+fn only_full_pages_read_the_content() {
+    for show in [ShowContent::Title, ShowContent::Summary] {
+        let c = collection(show, false);
+        let with = entries();
+        let without: Vec<PublicEntry> =
+            entries().into_iter().map(|e| PublicEntry { content_html: None, ..e }).collect();
+        let (a, b) = (view(&c, &with), view(&c, &without));
+        assert_eq!(html(&a), html(&b), "{show:?}");
+        assert_eq!(rss(&a), rss(&b), "{show:?}");
+        assert_eq!(atom(&a), atom(&b), "{show:?}");
+        assert_eq!(json(&a), json(&b), "{show:?}");
+        assert_eq!(
+            entry_html(&a, &with[0], None, Some(&with[1])),
+            entry_html(&b, &without[0], None, Some(&without[1]))
+        );
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    /// Whatever the entries hold (quotes, control characters, any Unicode), the JSON Feed is byte for byte what the
+    /// value tree gave.
+    #[test]
+    fn json_feed_matches_the_value_tree(
+        show in prop::sample::select(SHOWS.to_vec()),
+        hide in any::<bool>(),
+        title in any::<String>(),
+        author in proptest::option::of(any::<String>()),
+        summary in proptest::option::of(any::<String>()),
+        content in proptest::option::of(any::<String>()),
+        url in proptest::option::of(prop::sample::select(vec!["https://e.example/a", "ftp://x", "http://h/\"q\""])),
+        published in proptest::option::of(0i64..4_000_000_000),
+        updated in proptest::option::of(0i64..4_000_000_000),
+    ) {
+        let c = collection(show, hide);
+        let mut e = entries();
+        e[1] = PublicEntry {
+            title,
+            author,
+            summary_text: summary,
+            content_html: content,
+            url: url.map(String::from),
+            published_at: published,
+            updated_at: updated,
+            ..e[1].clone()
+        };
+        prop_assert_eq!(json(&view(&c, &e)), json_as_value_tree(&view(&c, &e)));
+    }
+}

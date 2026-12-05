@@ -394,6 +394,7 @@ fn backfill_entry(link: &str, title: &str, author: Option<String>, body: &str, a
         summary_text: Some(feed::truncate(&body, feed::SUMMARY_CHARS)).filter(|s| !s.is_empty()),
         enclosures: None,
         content_hash: [0; 32],
+        source_hash: None,
         published_at: at,
         updated_at: at,
     };

@@ -3,18 +3,6 @@
  "刚刚": "just now",
  "今天": "Today",
  "昨天": "Yesterday",
- "{n} 天": {
-  "one": "{n} day",
-  "other": "{n} days"
- },
- "{n} 小时": {
-  "one": "{n} hour",
-  "other": "{n} hours"
- },
- "{n} 分钟": {
-  "one": "{n} minute",
-  "other": "{n} minutes"
- },
  "请填写{label}": "{label} is required",
  "当前密码": "Current password",
  "至少需要 {n} 个字符": {
@@ -53,7 +41,6 @@
  },
  "直连": "Direct",
  "代理 {name}": "Proxy {name}",
- "跟随默认设置": "Use default",
  "取消": "Cancel",
  "显示密码": "Show password",
  "有未保存的修改": "Unsaved changes",

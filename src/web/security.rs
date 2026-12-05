@@ -6,8 +6,8 @@ use axum::http::{HeaderValue, header};
 use axum::middleware::Next;
 use axum::response::Response;
 
-/// Admin SPA policy. `img-src`/`media-src` stay open to http(s) until the
-/// media proxy ships in v0.2 (feed images load directly from their origin).
+/// Admin SPA policy. `img-src`/`media-src` stay open to http(s): there is no
+/// media proxy yet, so feed images load directly from their origin.
 const CSP_APP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; \
 img-src 'self' https: http: data:; media-src https: http:; connect-src 'self'; \
 object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";

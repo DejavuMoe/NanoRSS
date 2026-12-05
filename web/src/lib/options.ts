@@ -4,7 +4,7 @@ import { tr } from './i18n.svelte';
 import { data } from './stores/data.svelte';
 
 // what the options stand for when a form is sent
-export { folderId, network, networkValue } from './model/feeds.ts';
+export { folderId, network } from './model/feeds.ts';
 
 /** [value, label, lang?] */
 export type Opt = [value: string, label: string, lang?: string];

@@ -63,8 +63,6 @@ pub enum Outcome {
     Busy,
 }
 
-/// Removes a feed from the in-flight set when dropped (also when the
-/// request that started a manual refresh is cancelled).
 /// SHA-256 over (binary version, final URL, body), length-prefixed. The
 /// version makes an upgrade re-process every feed once, so parser and
 /// sanitiser fixes reach feeds whose bytes never change.
@@ -88,6 +86,8 @@ async fn acquire_slots(
     Ok((host, global))
 }
 
+/// Removes a feed from the in-flight set when dropped (also when the
+/// request that started a manual refresh is cancelled).
 struct InflightGuard<'a> {
     set: &'a Mutex<HashSet<i64>>,
     id: i64,
@@ -238,12 +238,7 @@ impl Fetcher {
             .store
             .read(move |c| {
                 let settings = Settings::load(c)?;
-                let pid = match mode {
-                    ProxyMode::Direct => None,
-                    ProxyMode::Proxy => proxy_id,
-                    ProxyMode::Inherit => settings.default_proxy_id,
-                };
-                let row = pid.map(|p| feeds::proxy(c, p)).transpose()?.flatten();
+                let (pid, row) = resolve_proxy(c, mode, proxy_id, &settings)?;
                 Ok((pid, row, settings.user_agent))
             })
             .await?;
@@ -361,13 +356,26 @@ impl Fetcher {
         let final_url = fetched.url.clone();
         let body = fetched.body;
         let previous = ctx.state.body_hash.clone();
-        let (hash, parsed) = crate::heavy(move || {
+        let (hash, changed) = crate::heavy(move || {
             let hash = body_hash(&final_url, &body);
             // Same bytes from the same URL with the same binary: nothing to parse.
-            let parsed = (previous.as_deref() != Some(&hash[..])).then(|| feed::parse_owned(body, &final_url));
-            (hash, parsed)
+            let changed = previous.as_deref() != Some(&hash[..]);
+            (hash, changed.then_some((body, final_url)))
         })
         .await?;
+        let parsed = match changed {
+            Some((body, final_url)) => {
+                // GitHub feeds get their dedupe keys rewritten after the parse (`github::canonicalize`), so the
+                // stored rows cannot be matched before it: they are always converted in full.
+                let known = if ctx.state.kind == "github" {
+                    feed::Known::new()
+                } else {
+                    self.store.read(move |c| entries::source_hashes(c, id)).await?
+                };
+                Some(crate::heavy(move || feed::parse_owned_with(body, &final_url, &known)).await?)
+            }
+            None => None,
+        };
         let Some(parsed) = parsed else {
             let ok = feeds::Success {
                 etag,
@@ -405,11 +413,17 @@ impl Fetcher {
             body_hash: Some(hash),
         };
         let oldest_allowed = now - ctx.settings.retain_unread_days * DAY;
-        let new_entries = parsed.entries;
+        let (new_entries, unchanged) = (parsed.entries, parsed.unchanged);
         let stats = self
             .store
             .write(move |tx| {
-                let stats = entries::upsert(tx, id, &new_entries, now, oldest_allowed)?;
+                let mut ok = ok;
+                let mut stats = entries::upsert(tx, id, &new_entries, now, oldest_allowed)?;
+                if !entries::confirm_unchanged(tx, id, &unchanged, oldest_allowed, &mut stats)? {
+                    // A row left out changed under the parse: forget this response, so the next fetch gets the
+                    // whole feed again and converts every entry.
+                    (ok.etag, ok.last_modified, ok.body_hash) = (None, None, None);
+                }
                 feeds::record_success(tx, &state, &ok, now)?;
                 Ok(stats)
             })
@@ -497,13 +511,24 @@ fn load_context(c: &rusqlite::Connection, id: i64, now: i64) -> anyhow::Result<O
     let Some(state) = feeds::fetch_state(c, id)? else { return Ok(None) };
     let settings = Settings::load(c)?;
     let observed_gap = feeds::observed_gap(c, id, now)?;
-    let proxy_id = match state.proxy_mode {
+    let (proxy_id, proxy) = resolve_proxy(c, state.proxy_mode, state.proxy_id, &settings)?;
+    Ok(Some(Context { state, settings, observed_gap, proxy_id, proxy }))
+}
+
+/// The proxy a feed with these settings uses (`inherit` resolved to the default), and its row if it still exists.
+fn resolve_proxy(
+    c: &rusqlite::Connection,
+    mode: ProxyMode,
+    proxy_id: Option<i64>,
+    settings: &Settings,
+) -> anyhow::Result<(Option<i64>, Option<feeds::ProxyRow>)> {
+    let id = match mode {
         ProxyMode::Direct => None,
-        ProxyMode::Proxy => state.proxy_id,
+        ProxyMode::Proxy => proxy_id,
         ProxyMode::Inherit => settings.default_proxy_id,
     };
-    let proxy = proxy_id.map(|pid| feeds::proxy(c, pid)).transpose()?.flatten();
-    Ok(Some(Context { state, settings, observed_gap, proxy_id, proxy }))
+    let row = id.map(|p| feeds::proxy(c, p)).transpose()?.flatten();
+    Ok((id, row))
 }
 
 struct Failure {

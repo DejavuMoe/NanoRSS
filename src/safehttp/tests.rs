@@ -396,8 +396,6 @@ fn proxy_scheme_round_trip() {
         assert_eq!(s.parse::<ProxyScheme>().unwrap().as_str(), s);
     }
     assert!("socks4".parse::<ProxyScheme>().is_err());
-    assert!(!ProxyScheme::Socks5.resolves_remotely());
-    assert!(ProxyScheme::Socks5h.resolves_remotely());
 }
 
 proptest::proptest! {

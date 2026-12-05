@@ -12,19 +12,18 @@
   import Modal from '../ui/Modal.svelte';
   import FeedIcon from '../ui/FeedIcon.svelte';
 
-  interface Cmd {
+  type Cmd = ({ icon: string; feed?: never } | { feed: Feed; icon?: never }) & {
     group: string;
     label: string;
-    icon?: string;
-    feed?: Feed;
     meta?: string;
     keys?: string[];
     run: () => void;
-  }
+  };
 
   /** The command names the theme it switches to, not the one in use. */
   const SWITCH_TO: Record<Theme, string> = { light: '切换到浅色主题', dark: '切换到深色主题', system: '改为跟随系统主题' };
 
+  let opened = $state(false);
   let q = $state('');
   let active = $state(0);
   let input = $state<HTMLInputElement>();
@@ -33,6 +32,7 @@
 
   $effect(() => {
     if (open) {
+      opened = true;
       q = '';
       active = 0;
     }
@@ -106,7 +106,7 @@
     return out;
   });
   $effect(() => {
-    if (active >= commands.length) active = Math.max(0, commands.length - 1);
+    if (opened && active >= commands.length) active = Math.max(0, commands.length - 1);
   });
 
   function run(i: number): void {
@@ -125,57 +125,59 @@
 </script>
 
 <Modal {open} cls="palette" label={tr('搜索或跳转')} onclose={() => shell.close()} onopen={() => input?.focus()}>
-  <div class="palette__search">
-    <Icon id="search" />
-    <input
-      id="cmd-input"
-      class="palette__input"
-      type="text"
-      role="combobox"
-      aria-label={tr('搜索或跳转')}
-      aria-expanded="true"
-      aria-controls="cmd-list"
-      aria-autocomplete="list"
-      aria-activedescendant={commands.length ? `cmd-opt-${active}` : undefined}
-      placeholder={tr('搜索订阅、文件夹或命令')}
-      autocomplete="off"
-      spellcheck="false"
-      bind:this={input}
-      bind:value={q}
-      oninput={() => (active = 0)}
-      onkeydown={keys}
-    /><kbd>Esc</kbd>
-  </div>
-  <div class="palette__list" id="cmd-list" role="listbox" aria-label={tr('结果')} bind:this={list}>
-    {#each groups as g (g.name)}
-      <div class="palette__group" role="group" aria-labelledby="cmd-g{g.items[0]![1]}">
-        <div class="palette__label" id="cmd-g{g.items[0]![1]}">{g.name}</div>
-        {#each g.items as [c, i] (i)}
-          <!-- options are chosen by pointer here; keys stay on the combobox input -->
-          <!-- svelte-ignore a11y_click_events_have_key_events -->
-          <div
-            class="palette__item"
-            role="option"
-            id="cmd-opt-{i}"
-            tabindex="-1"
-            aria-selected={i === active}
-            onclick={() => run(i)}
-            onpointermove={() => (active = i)}
-          >
-            {#if c.feed}<FeedIcon feed={c.feed} />{:else}<Icon id={c.icon ?? 'dot'} />{/if}
-            <span class="palette__text" dir="auto">{c.label}</span>
-            {#if c.meta}<span class="palette__meta">{c.meta}</span>{/if}
-            {#if c.keys}<span class="palette__keys"><Keys keys={c.keys} /></span>{/if}
-          </div>
-        {/each}
-      </div>
-    {:else}
-      <p class="palette__empty">{tr('没有匹配的订阅或命令')}</p>
-    {/each}
-  </div>
-  <div class="palette__foot">
-    <span><kbd>↑</kbd><kbd>↓</kbd>{tr('选择')}</span><span><kbd>Enter</kbd>{tr('执行')}</span><span><kbd>Esc</kbd>{tr('关闭')}</span>
-  </div>
+  {#if open || opened}
+    <div class="palette__search">
+      <Icon id="search" />
+      <input
+        id="cmd-input"
+        class="palette__input"
+        type="text"
+        role="combobox"
+        aria-label={tr('搜索或跳转')}
+        aria-expanded="true"
+        aria-controls="cmd-list"
+        aria-autocomplete="list"
+        aria-activedescendant={commands.length ? `cmd-opt-${active}` : undefined}
+        placeholder={tr('搜索订阅、文件夹或命令')}
+        autocomplete="off"
+        spellcheck="false"
+        bind:this={input}
+        bind:value={q}
+        oninput={() => (active = 0)}
+        onkeydown={keys}
+      /><kbd>Esc</kbd>
+    </div>
+    <div class="palette__list" id="cmd-list" role="listbox" aria-label={tr('结果')} bind:this={list}>
+      {#each groups as g (g.name)}
+        <div class="palette__group" role="group" aria-labelledby="cmd-g{g.items[0]![1]}">
+          <div class="palette__label" id="cmd-g{g.items[0]![1]}">{g.name}</div>
+          {#each g.items as [c, i] (i)}
+            <!-- options are chosen by pointer here; keys stay on the combobox input -->
+            <!-- svelte-ignore a11y_click_events_have_key_events -->
+            <div
+              class="palette__item"
+              role="option"
+              id="cmd-opt-{i}"
+              tabindex="-1"
+              aria-selected={i === active}
+              onclick={() => run(i)}
+              onpointermove={() => (active = i)}
+            >
+              {#if c.feed}<FeedIcon feed={c.feed} />{:else}<Icon id={c.icon} />{/if}
+              <span class="palette__text" dir="auto">{c.label}</span>
+              {#if c.meta}<span class="palette__meta">{c.meta}</span>{/if}
+              {#if c.keys}<span class="palette__keys"><Keys keys={c.keys} /></span>{/if}
+            </div>
+          {/each}
+        </div>
+      {:else}
+        <p class="palette__empty">{tr('没有匹配的订阅或命令')}</p>
+      {/each}
+    </div>
+    <div class="palette__foot">
+      <span><kbd>↑</kbd><kbd>↓</kbd>{tr('选择')}</span><span><kbd>Enter</kbd>{tr('执行')}</span><span><kbd>Esc</kbd>{tr('关闭')}</span>
+    </div>
+  {/if}
 </Modal>
 
 <svelte:window

@@ -49,6 +49,9 @@ function query(s: Scope): URLSearchParams {
 export function createEntries(io: EntriesIO) {
   const lists = latest();
   const details = latest();
+  const fulltext = latest();
+  let listRevision = 0;
+  let epoch = 0;
   /** Per entry and field, the number of its latest change: an older failure must not undo a newer change. */
   const changes = new Map<string, number>();
   let changeSeq = 0;
@@ -69,6 +72,7 @@ export function createEntries(io: EntriesIO) {
     /** Load the first page of a scope; `keep` leaves the current list visible until the new one arrives. */
     async load(scope: Scope, keep = false): Promise<void> {
       const current = lists.begin();
+      listRevision++;
       this.scope = scope;
       if (!keep) {
         this.items = [];
@@ -120,6 +124,7 @@ export function createEntries(io: EntriesIO) {
       if (this.detailOf(id) || (this.detail.is === 'loading' && this.detail.id === id)) return;
       const current = details.begin();
       this.detail = { is: 'loading', id };
+      fulltext.cancel();
       this.full = { is: 'idle' };
       this.showFull = true;
       try {
@@ -136,30 +141,42 @@ export function createEntries(io: EntriesIO) {
 
     close(): void {
       details.cancel();
+      fulltext.cancel();
       this.detail = { is: 'none' };
       this.full = { is: 'idle' };
     },
 
+    reset(): void {
+      epoch++;
+      lists.cancel();
+      changes.clear();
+      this.close();
+      this.items = [];
+      this.next = this.newest = this.selectedId = null;
+      this.list = { is: 'loading' };
+    },
+
     /** The full-text button: fetch the article's own page, or switch between it and what the feed sent. */
-    async toggleFull(): Promise<void> {
+    async toggleFull(): Promise<boolean> {
       const d = this.detail.is === 'ready' ? this.detail.entry : null;
-      if (!d || this.full.is === 'fetching') return;
+      if (!d || this.full.is === 'fetching') return false;
       if (d.full_html) {
         this.showFull = !this.showFull;
-        return;
+        return true;
       }
       this.full = { is: 'fetching' };
-      // the answer belongs to the entry that asked: after another one is opened it is dropped
-      const mine = (): boolean => this.detailOf(d.id) != null && this.full.is === 'fetching';
+      const mine = fulltext.begin();
       try {
         const full = await io.api<EntryDetail>('POST', `/entries/${d.id}/fulltext`);
-        if (!mine()) return;
-        this.detailOf(d.id)!.full_html = full.full_html;
+        if (!mine()) return false;
+        d.full_html = full.full_html;
         this.showFull = true;
         this.full = { is: 'idle' };
       } catch (error) {
-        if (mine()) this.full = { is: 'failed', error };
+        if (!mine()) return false;
+        this.full = { is: 'failed', error };
       }
+      return true;
     },
 
     /**
@@ -180,11 +197,13 @@ export function createEntries(io: EntriesIO) {
       };
       const key = `${field}${id}`;
       const n = ++changeSeq;
+      const owner = epoch;
       changes.set(key, n);
       apply(value);
       try {
         await io.api<void>('PATCH', `/entries/${id}`, { [field]: value });
       } catch (e) {
+        if (owner !== epoch) return;
         if (changes.get(key) === n) apply(!value);
         void io.recount().catch(() => {});
         throw e;
@@ -202,14 +221,18 @@ export function createEntries(io: EntriesIO) {
     /** Everything in scope up to the newest entry seen; later arrivals stay unread. */
     async markAllRead(): Promise<number> {
       const s = this.scope;
+      const owner = epoch;
+      const revision = listRevision;
+      const detail = this.detail;
       const body = { scope: { view: s.view, feed_id: s.feedId ?? null, folder_id: s.folderId ?? null }, before: this.newest };
       const { marked } = await io.api<{ marked: number }>('POST', '/entries/mark-read', body);
-      for (const e of this.items) e.read = true;
-      if (this.detail.is === 'ready') this.detail.entry.read = true;
+      if (owner !== epoch) return marked;
+      if (revision === listRevision) {
+        for (const e of this.items) e.read = true;
+        if (detail === this.detail && detail.is === 'ready') detail.entry.read = true;
+      }
       await io.recount();
       return marked;
     },
   };
 }
-
-export type Entries = ReturnType<typeof createEntries>;

@@ -1,9 +1,10 @@
 //! Serves the embedded Svelte build (`web/dist`) with SPA fallback.
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use rust_embed::RustEmbed;
+use std::borrow::Cow;
 
 #[derive(RustEmbed)]
 #[folder = "web/dist/"]
@@ -34,7 +35,7 @@ pub async fn serve(uri: Uri, headers: HeaderMap) -> Response {
 
 fn asset(path: &str, headers: &HeaderMap) -> Option<Response> {
     let file = Assets::get(path)?;
-    let mime = mime_guess::from_path(path).first_or_octet_stream();
+    let mime = content_type(path);
     // Vite emits content-hashed names under assets/, safe to cache forever.
     let cache = if path.starts_with("assets/") { "public, max-age=31536000, immutable" } else { "no-cache" };
     // The build writes `.br` / `.gz` siblings (web/scripts/precompress.mjs).
@@ -45,11 +46,14 @@ fn asset(path: &str, headers: &HeaderMap) -> Option<Response> {
         .filter(|(coding, _)| accepts(headers, coding))
         .find_map(|(coding, ext)| Assets::get(&format!("{path}.{ext}")).map(|f| (f.data, Some(*coding))))
         .unwrap_or((file.data, None));
-    let mut res = Response::new(Body::from(data.into_owned()));
+    // Release builds embed the files: send the bytes in place instead of copying them per request.
+    let body = match data {
+        Cow::Borrowed(bytes) => Body::from(Bytes::from_static(bytes)),
+        Cow::Owned(bytes) => Body::from(bytes),
+    };
+    let mut res = Response::new(body);
     let h = res.headers_mut();
-    if let Ok(v) = HeaderValue::from_str(mime.as_ref()) {
-        h.insert(header::CONTENT_TYPE, v);
-    }
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     if let Some(coding) = encoding {
         h.insert(header::CONTENT_ENCODING, HeaderValue::from_static(coding));
@@ -58,6 +62,21 @@ fn asset(path: &str, headers: &HeaderMap) -> Option<Response> {
         h.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
     }
     Some(res)
+}
+
+/// Media type by extension, for the kinds of file the build emits.
+fn content_type(path: &str) -> &'static str {
+    match path.rsplit_once('.').map(|(_, ext)| ext) {
+        Some("html") => "text/html",
+        Some("js") => "text/javascript",
+        Some("css") => "text/css",
+        Some("svg") => "image/svg+xml",
+        Some("json") => "application/json",
+        Some("ico") => "image/x-icon",
+        Some("woff2") => "font/woff2",
+        Some("webmanifest") => "application/manifest+json",
+        _ => "application/octet-stream",
+    }
 }
 
 /// Does `Accept-Encoding` allow `coding` (present and not `q=0`)?
@@ -89,5 +108,23 @@ mod tests {
         assert!(!accepts(&h("br;q=0.000"), "br"));
         assert!(!accepts(&h("brotli"), "br"));
         assert!(!accepts(&HeaderMap::new(), "gzip"));
+    }
+
+    #[test]
+    fn content_types() {
+        for (path, want) in [
+            ("index.html", "text/html"),
+            ("assets/index-abc123.js", "text/javascript"),
+            ("assets/index-abc123.css", "text/css"),
+            ("favicon.svg", "image/svg+xml"),
+            ("i18n/en.json", "application/json"),
+            ("favicon.ico", "image/x-icon"),
+            ("assets/font.woff2", "font/woff2"),
+            ("site.webmanifest", "application/manifest+json"),
+            ("assets/index.js.br", "application/octet-stream"),
+            ("README", "application/octet-stream"),
+        ] {
+            assert_eq!(content_type(path), want, "{path}");
+        }
     }
 }

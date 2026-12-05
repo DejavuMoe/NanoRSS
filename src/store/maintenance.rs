@@ -34,6 +34,62 @@ pub fn purge(conn: &Connection, settings: &Settings, now: i64) -> anyhow::Result
 /// Reclaim free pages and refresh planner statistics. Runs outside a
 /// transaction (incremental_vacuum cannot run inside one).
 pub fn optimize(conn: &Connection) -> anyhow::Result<()> {
-    conn.execute_batch("PRAGMA incremental_vacuum; PRAGMA optimize;")?;
+    // Each step of `incremental_vacuum` frees one page, and `execute_batch` steps a statement once: run it to the end.
+    let mut vacuum = conn.prepare("PRAGMA incremental_vacuum")?;
+    let mut steps = vacuum.query([])?;
+    while steps.next()?.is_some() {}
+    conn.execute_batch("PRAGMA optimize;")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Store;
+
+    /// On a WAL database with free pages and rows left, `optimize` succeeds and leaves every row readable.
+    #[test]
+    fn optimize_keeps_the_database_readable() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let c = store.connect().unwrap();
+        c.execute_batch(
+            "INSERT INTO feeds (id, kind, url, title, next_fetch_at, created_at, updated_at)
+               VALUES (1, 'feed', 'https://a.example/feed', 'A', 0, 0, 0);",
+        )
+        .unwrap();
+        let body = "x".repeat(4096);
+        for i in 0..200 {
+            c.execute(
+                "INSERT INTO entries (feed_id, dedupe_key, title, content_html, content_hash, first_seen_at, sort_at)
+                 VALUES (1, ?1, 't', ?2, x'00', ?3, ?3)",
+                params![format!("id:{i}"), body, i],
+            )
+            .unwrap();
+        }
+        let purged = purge(&c, &Settings::default(), 400 * DAY).unwrap();
+        assert_eq!(purged.entries, 200);
+        c.execute(
+            "INSERT INTO entries (feed_id, dedupe_key, title, content_hash, first_seen_at, sort_at)
+             VALUES (1, 'id:kept', 'kept', x'00', 0, 400 * 86400)",
+            [],
+        )
+        .unwrap();
+        let free = |c: &Connection| -> i64 { c.query_row("PRAGMA freelist_count", [], |r| r.get(0)).unwrap() };
+        assert!(free(&c) > 0, "the purge should leave free pages");
+
+        optimize(&c).unwrap();
+
+        assert_eq!(free(&c), 0, "incremental_vacuum gives the free pages back");
+        let titles: Vec<String> = c
+            .prepare("SELECT title FROM entries")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(titles, ["kept"]);
+        let ok: String = c.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(ok, "ok");
+    }
 }

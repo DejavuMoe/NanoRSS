@@ -1,0 +1,8 @@
+# Build-time settings shared by every cargo invocation (local, CI and the Docker builder).
+
+[env]
+# The bundled SQLite (rusqlite `bundled`) without the extensions NanoRSS never uses: full-text search, R-tree,
+# dbstat, column metadata and loadable extensions (omitting those also removes an attack surface). JSON1 (used by
+# `json_object`) and STAT4 (helps `PRAGMA optimize`) stay. No allocation statistics: one global mutex less on every
+# SQLite allocation. Double-quoted strings are identifiers only.
+LIBSQLITE3_FLAGS = "-USQLITE_ENABLE_FTS3 -USQLITE_ENABLE_FTS3_PARENTHESIS -USQLITE_ENABLE_FTS5 -USQLITE_ENABLE_RTREE -USQLITE_ENABLE_DBSTAT_VTAB -USQLITE_ENABLE_COLUMN_METADATA -USQLITE_ENABLE_LOAD_EXTENSION -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_DQS=0 -DSQLITE_OMIT_DEPRECATED -DSQLITE_OMIT_SHARED_CACHE"

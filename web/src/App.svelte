@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
+  import { sessionEpoch } from './lib/api/client';
   import { errorDetail, errorText } from './lib/errors';
   import { tr } from './lib/i18n.svelte';
   import { phase, type SharedIs } from './lib/model/boot.ts';
@@ -8,7 +9,7 @@
   import { drafts } from './lib/stores/drafts.svelte';
   import { session } from './lib/stores/session.svelte';
   import { shell } from './lib/stores/shell.svelte';
-  import { arm, toast } from './lib/ui.svelte';
+  import { arm, flashes, toast, toasts } from './lib/ui.svelte';
   import Login from './routes/Login.svelte';
   import Reader from './routes/Reader.svelte';
   import Settings from './routes/Settings.svelte';
@@ -41,11 +42,14 @@
         shell.close();
         arm.clear();
         drafts.clear();
-        data.reset();
+        toasts.length = 0;
+        for (const key in flashes) delete flashes[key];
         return;
       }
       shared = 'loading';
+      const epoch = sessionEpoch;
       void data.loadAll().then(() => {
+        if (epoch !== sessionEpoch) return;
         shared = 'ready';
         // A part that could not be read is said by each settings section that needs it, in its place. The
         // reader has no such place for its lists, so a failure there is said once, with Retry.

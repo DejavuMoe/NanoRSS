@@ -103,6 +103,17 @@ where
 /// Package version, plus `+<commit>` for untagged CI builds (see build.rs).
 pub const VERSION: &str = env!("NANORSS_VERSION");
 
+/// Lower-case hex of `bytes`.
+pub fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(char::from(DIGITS[usize::from(b >> 4)]));
+        out.push(char::from(DIGITS[usize::from(b & 0x0f)]));
+    }
+    out
+}
+
 fn main() -> ExitCode {
     tune_allocator();
     let command = match cli::parse(std::env::args().skip(1)) {
@@ -236,5 +247,14 @@ mod tests {
             done.unwrap().unwrap();
         }
         assert_eq!(most.load(Ordering::SeqCst), 1);
+    }
+
+    proptest::proptest! {
+        /// The table gives what one `format!` per byte gave.
+        #[test]
+        fn hex_matches_format(bytes in proptest::collection::vec(proptest::num::u8::ANY, 0..64)) {
+            let expected: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            proptest::prop_assert_eq!(super::hex(&bytes), expected);
+        }
     }
 }

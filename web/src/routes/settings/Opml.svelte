@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { apiText } from '../../lib/api/client';
+  import { apiText, sessionEpoch } from '../../lib/api/client';
   import type { ImportStats } from '../../lib/api/types';
   import { errorText } from '../../lib/errors';
   import { tr } from '../../lib/i18n.svelte';
@@ -29,13 +29,17 @@
       return;
     }
     job = { is: 'importing' };
+    const epoch = sessionEpoch;
     try {
-      const stats = await apiText<ImportStats>('/opml/import', await file.text(), 'text/x-opml');
+      const text = await file.text();
+      if (epoch !== sessionEpoch) return;
+      const stats = await apiText<ImportStats>('/opml/import', text, 'text/x-opml');
+      if (epoch !== sessionEpoch) return;
       job = { is: 'done', stats };
       // The import succeeded whatever happens next. It only queues the new feeds: show them and follow their
       // first fetch.
       await data.loadAll().catch(() => {});
-      if (stats.imported) data.watchFetches();
+      if (epoch === sessionEpoch && stats.imported) data.watchFetches();
     } catch (e) {
       job = { is: 'failed', error: errorText(e) };
     }

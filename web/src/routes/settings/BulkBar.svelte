@@ -2,7 +2,7 @@
   // What can be done to the picked subscriptions at once: one toolbar docked at the bottom of the page. Results are
   // said in the bar's own text. Unsubscribing many is confirmed in place, like one subscription or a folder: the
   // button turns into Cancel / Confirm over its neighbours, and the bar's text keeps saying how many are picked.
-  import { api } from '../../lib/api/client';
+  import { api, sessionEpoch } from '../../lib/api/client';
   import type { Feed } from '../../lib/api/types';
   import { errorText } from '../../lib/errors';
   import { tr } from '../../lib/i18n.svelte';
@@ -35,13 +35,15 @@
   // the bar's text is where a result is said, a failure too: the bar is where the action was taken
   const failed = (e: unknown): void => flash('bulk', tr('操作失败：{error}', { error: errorText(e) }), 5000);
   async function bulk(body: Record<string, unknown>, done: (n: number) => string): Promise<void> {
+    const epoch = sessionEpoch;
     try {
       const feeds = await api<Feed[]>('PATCH', '/feeds/bulk', { ids: ids(), ...body });
-      for (const f of feeds) data.putFeed(f);
+      if (epoch !== sessionEpoch) return;
+      data.putFeeds(feeds);
       if (body.enabled === true || 'proxy_mode' in body) data.watchFetches();
       flash('bulk', done(feeds.length), 3200);
     } catch (e) {
-      failed(e);
+      if (epoch === sessionEpoch) failed(e);
     }
   }
   const moveTo = (value: string): Promise<void> =>
@@ -54,26 +56,30 @@
   const refreshing = new Task();
   const bulkRefresh = (): Promise<unknown> =>
     refreshing.run(async () => {
+      const epoch = sessionEpoch;
       try {
         await api('POST', '/feeds/bulk/refresh', { ids: ids() });
+        if (epoch !== sessionEpoch) return;
         data.watchFetches();
         flash('bulk', tr('已将 {n} 个订阅加入抓取队列', { n: picked.length }), 3200);
       } catch (e) {
-        failed(e);
+        if (epoch === sessionEpoch) failed(e);
       }
     });
 
   async function unsubscribe(): Promise<void> {
     const gone = picked;
     if (!gone.length) return;
+    const epoch = sessionEpoch;
     try {
       await api('POST', '/feeds/bulk/delete', { ids: gone.map((f) => f.id) });
+      if (epoch !== sessionEpoch) return;
       data.removeFeeds(gone.map((f) => f.id));
       void data.loadCounters();
       ongone(gone);
       announce(tr('已退订 {n} 个订阅，文章已删除', { n: gone.length }));
     } catch (e) {
-      failed(e);
+      if (epoch === sessionEpoch) failed(e);
     }
   }
 </script>

@@ -1,10 +1,11 @@
 //! Scale budget (docs/design.md §1.3): 500 feeds / 500k entries, timeline
-//! paging p95 < 50 ms. Slow to seed, so ignored by default; CI runs it in
-//! release mode in its own job:
-//! `cargo test --release -- --ignored --nocapture scale_`.
+//! paging p95 < 50 ms. Too slow for a debug build, so ignored by default; CI
+//! runs it in its own job with the optimised `ci` profile (see `Cargo.toml`):
+//! `cargo test --profile ci --locked -- --ignored --nocapture scale_`.
 
 use super::reading::{self, Cursor, Scope, View};
 use super::{Store, collections};
+use crate::store::collections::ShowContent;
 use rusqlite::{Connection, params};
 use std::time::{Duration, Instant};
 
@@ -142,7 +143,9 @@ async fn scale_timeline_paging() {
                 measure("feed unread", true, |i| list(scope(View::Unread, feed(i), None), None))?,
                 measure("folder", true, |i| list(scope(View::All, None, folder(i)), first_or_deep(i)))?,
                 measure("folder unread", true, |i| list(scope(View::Unread, None, folder(i)), None))?,
-                measure("public collection", true, |_| Ok(collections::entries(c, 1, None, 50)?.len()))?,
+                measure("public collection", true, |_| {
+                    Ok(collections::entries(c, 1, ShowContent::Full, None, 50)?.len())
+                })?,
                 // Refreshed after marking entries read.
                 measure("counters", true, |_| Ok(reading::counters(c)?.feeds.len()))?,
             ])

@@ -342,3 +342,208 @@ mod props {
         }
     }
 }
+
+/// The hashes are stored (`content_hash`) and are part of dedupe keys: streaming them must not change one bit.
+#[test]
+fn sha256_framing_is_stable() {
+    assert_eq!(
+        crate::hex(&sha256(&[b"title", b"https://x/", b""])),
+        "4395d2e5a1e9fbe267c933605125a9178a93ed8c3c77285c0ec6eaa5be030c06"
+    );
+}
+
+proptest::proptest! {
+    /// The streamed hash is the hash of the length-prefixed parts laid end to end, as it was when they were copied
+    /// into one buffer first.
+    #[test]
+    fn sha256_streams_the_framed_parts(parts in proptest::collection::vec(proptest::collection::vec(proptest::num::u8::ANY, 0..80), 0..6)) {
+        let mut buf = Vec::new();
+        for p in &parts {
+            buf.extend_from_slice(&(p.len() as u64).to_le_bytes());
+            buf.extend_from_slice(p);
+        }
+        let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+        let expected = ring::digest::digest(&ring::digest::SHA256, &buf);
+        proptest::prop_assert_eq!(&sha256(&refs)[..], expected.as_ref());
+    }
+
+    /// `truncate` stops reading early but cuts exactly where collapsing the whole text first cut.
+    #[test]
+    fn truncate_matches_collapsing_everything(text in "[a-zé中 \t\n]{0,80}", max in 1usize..40) {
+        let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let expected = if collapsed.chars().count() > max {
+            let mut s: String = collapsed.chars().take(max - 1).collect();
+            s.truncate(s.trim_end().len());
+            s.push('…');
+            s
+        } else {
+            collapsed
+        };
+        proptest::prop_assert_eq!(truncate(&text, max), expected);
+    }
+}
+
+// ---- Skipping unchanged entries (`Known`, `source_hash`) ----
+
+mod skip {
+    use super::*;
+    use crate::store::entries::{self, UpsertStats};
+    use proptest::prelude::*;
+    use rusqlite::Connection;
+
+    /// One item of a generated RSS document. `key`: 0 a guid, 1 only a link, 2 neither (keyed by title hash).
+    #[derive(Debug, Clone)]
+    struct Item {
+        n: u8,
+        key: u8,
+        body: String,
+    }
+
+    fn doc(items: &[Item]) -> String {
+        let mut out = String::from(r#"<?xml version="1.0"?><rss version="2.0"><channel><title>T</title>"#);
+        for it in items {
+            out.push_str("<item>");
+            let _ = write_item(&mut out, it);
+            out.push_str("</item>");
+        }
+        out.push_str("</channel></rss>");
+        out
+    }
+
+    fn write_item(out: &mut String, it: &Item) -> std::fmt::Result {
+        use std::fmt::Write as _;
+        write!(out, "<title>Item {}</title>", it.n)?;
+        match it.key {
+            0 => write!(out, "<guid isPermaLink=\"false\">g{}</guid><link>/p/{}</link>", it.n, it.n)?,
+            1 => write!(out, "<link>/p/{}?utm_source=x</link>", it.n)?,
+            _ => {}
+        }
+        write!(out, "<description>{}</description>", quick_xml::escape::escape(it.body.as_str()))
+    }
+
+    /// A database holding feed 1.
+    fn db() -> (tempfile::TempDir, Connection) {
+        let dir = tempfile::tempdir().unwrap();
+        let c = crate::store::Store::open(dir.path()).unwrap().connect().unwrap();
+        c.execute(
+            "INSERT INTO feeds (id, kind, url, title, next_fetch_at, created_at, updated_at)
+             VALUES (1, 'feed', 'https://blog.example/feed.xml', 'T', 0, 0, 0)",
+            [],
+        )
+        .unwrap();
+        (dir, c)
+    }
+
+    const NOW: i64 = 1_800_000_000;
+
+    fn store_full(c: &Connection, xml: &str) -> UpsertStats {
+        let p = parse(xml.as_bytes(), &url()).unwrap();
+        assert!(p.unchanged.is_empty());
+        entries::upsert(c, 1, &p.entries, NOW, 0).unwrap()
+    }
+
+    /// The fetch path: stored source hashes first, then convert only what changed.
+    fn store_skipping(c: &Connection, xml: &str, version: &str) -> (UpsertStats, Parsed) {
+        let known = entries::source_hashes(c, 1).unwrap();
+        let p = convert(document(xml.as_bytes(), &url()).unwrap(), &url(), &known, version);
+        let mut stats = entries::upsert(c, 1, &p.entries, NOW, 0).unwrap();
+        assert!(entries::confirm_unchanged(c, 1, &p.unchanged, 0, &mut stats).unwrap());
+        (stats, p)
+    }
+
+    /// Key, title, content, summary and content hash of every stored entry.
+    type Row = (String, String, Option<String>, Option<String>, Vec<u8>);
+
+    fn rows(c: &Connection) -> Vec<Row> {
+        c.prepare("SELECT dedupe_key, title, content_html, summary_text, content_hash FROM entries ORDER BY dedupe_key")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    fn items(bodies: &[&str]) -> Vec<Item> {
+        bodies.iter().enumerate().map(|(n, b)| Item { n: n as u8, key: 0, body: (*b).to_owned() }).collect()
+    }
+
+    #[test]
+    fn unchanged_entries_are_not_converted_again() {
+        let (_d, c) = db();
+        let first = doc(&items(&["<p>a</p>", "<p>b <img src=/i.png></p>", "<p>c</p>"]));
+        assert_eq!(store_full(&c, &first).inserted, 3);
+
+        // The same document: nothing is converted, everything is unchanged.
+        let (stats, p) = store_skipping(&c, &first, crate::VERSION);
+        assert!(p.entries.is_empty(), "{:?}", p.entries);
+        assert_eq!(p.unchanged.len(), 3);
+        assert_eq!(stats, UpsertStats { unchanged: 3, ..Default::default() });
+
+        // One body changes and one item is new: only those two are converted.
+        let mut next = items(&["<p>a</p>", "<p>b, edited <img src=/i.png></p>", "<p>c</p>"]);
+        next.push(Item { n: 3, key: 0, body: "<p>d</p>".into() });
+        let (stats, p) = store_skipping(&c, &doc(&next), crate::VERSION);
+        let converted: Vec<&str> = p.entries.iter().map(|e| e.dedupe_key.as_str()).collect();
+        assert_eq!(converted, ["id:g1", "id:g3"]);
+        assert_eq!(stats, UpsertStats { inserted: 1, updated: 1, unchanged: 2, skipped: 0 });
+        let edited = p.entries[0].content_html.as_deref().unwrap();
+        assert!(edited.contains("edited") && edited.contains(r#"referrerpolicy="no-referrer""#), "{edited}");
+    }
+
+    #[test]
+    fn a_new_version_converts_everything_once() {
+        let (_d, c) = db();
+        let xml = doc(&items(&["<p>a</p>", "<p>b</p>"]));
+        store_full(&c, &xml);
+        let (stats, p) = store_skipping(&c, &xml, "9.9.9-other");
+        assert_eq!(p.entries.len(), 2, "a different binary may sanitise differently");
+        assert!(p.unchanged.is_empty());
+        assert_eq!(stats, UpsertStats { unchanged: 2, ..Default::default() });
+        // Its hashes are stored now: the next fetch by that binary skips them.
+        let (_, p) = store_skipping(&c, &xml, "9.9.9-other");
+        assert_eq!((p.entries.len(), p.unchanged.len()), (0, 2));
+    }
+
+    #[test]
+    fn a_row_that_changed_meanwhile_is_reported() {
+        let (_d, c) = db();
+        let xml = doc(&items(&["<p>a</p>"]));
+        store_full(&c, &xml);
+        let known = entries::source_hashes(&c, 1).unwrap();
+        let p = convert(document(xml.as_bytes(), &url()).unwrap(), &url(), &known, crate::VERSION);
+        assert_eq!(p.unchanged.len(), 1);
+        c.execute("DELETE FROM entries", []).unwrap();
+        let mut stats = UpsertStats::default();
+        assert!(!entries::confirm_unchanged(&c, 1, &p.unchanged, 0, &mut stats).unwrap());
+        // Tombstoned and expired entries are skipped either way, as upsert skips them.
+        c.execute("INSERT INTO entry_tombstones (feed_id, dedupe_key, deleted_at) VALUES (1, 'id:g0', 0)", []).unwrap();
+        assert!(entries::confirm_unchanged(&c, 1, &p.unchanged, 0, &mut stats).unwrap());
+        assert_eq!(stats, UpsertStats { skipped: 1, ..Default::default() });
+    }
+
+    fn item() -> impl Strategy<Value = Item> {
+        (0u8..6, 0u8..3, proptest::sample::select(vec!["<p>a</p>", "<p>b <img src=/x.png></p>", "plain", "<b>c</b>"]))
+            .prop_map(|(n, key, body)| Item { n, key, body: body.to_owned() })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(48))]
+
+        /// Whatever changes between two documents (bodies, keys, repeats, removals, additions), skipping gives the
+        /// counts and the stored rows that converting every entry gives.
+        #[test]
+        fn skipping_changes_nothing_observable(
+            before in prop::collection::vec(item(), 0..8),
+            after in prop::collection::vec(item(), 0..8),
+        ) {
+            let (_a, full) = db();
+            let (_b, skipping) = db();
+            let (first, second) = (doc(&before), doc(&after));
+            prop_assert_eq!(store_full(&full, &first), store_full(&skipping, &first));
+            let want = store_full(&full, &second);
+            let (got, _) = store_skipping(&skipping, &second, crate::VERSION);
+            prop_assert_eq!(got, want);
+            prop_assert_eq!(rows(&skipping), rows(&full));
+        }
+    }
+}

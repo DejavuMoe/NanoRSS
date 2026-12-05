@@ -3,7 +3,7 @@
   // else the monogram. An icon that fails to load falls back to the monogram too.
   import type { Feed } from '../lib/api/types';
   import { data } from '../lib/stores/data.svelte';
-  import Mono from './Mono.svelte';
+  import { monogram } from '../lib/model/text.ts';
 
   let { feed }: { feed: Feed | undefined } = $props();
   let broken = $state<number | null>(null);
@@ -21,5 +21,5 @@
     onerror={() => (broken = feed.icon)}
   />
 {:else}
-  <Mono title={feed?.title} />
+  <span class="mono-mark" aria-hidden="true">{monogram(feed?.title)}</span>
 {/if}

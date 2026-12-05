@@ -3,6 +3,7 @@
 use ammonia::{Builder, UrlRelative};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
 use url::Url;
 
 const TAGS: &[&str] = &[
@@ -80,27 +81,49 @@ const TAG_ATTRIBUTES: &[(&str, &[&str])] = &[
 /// Sanitise untrusted feed HTML. Relative URLs are resolved against `base`;
 /// only http(s) URLs survive (plus `mailto:` on links).
 pub fn html(input: &str, base: &Url) -> String {
-    let tag_attributes: HashMap<&str, HashSet<&str>> =
-        TAG_ATTRIBUTES.iter().map(|(tag, attrs)| (*tag, attrs.iter().copied().collect())).collect();
-    let out = Builder::empty()
-        .tags(TAGS.iter().copied().collect())
-        .clean_content_tags(DROP_WITH_CONTENT.iter().copied().collect())
-        .tag_attributes(tag_attributes)
-        .generic_attributes(HashSet::new())
-        .url_schemes(["http", "https", "mailto"].into_iter().collect())
-        .url_relative(UrlRelative::RewriteWithBase(base.clone()))
-        .link_rel(Some("noopener noreferrer nofollow"))
-        .set_tag_attribute_value("a", "target", "_blank")
-        .set_tag_attribute_value("img", "loading", "lazy")
-        .set_tag_attribute_value("img", "referrerpolicy", "no-referrer")
-        .attribute_filter(|element, attribute, value| {
-            let mailto = value.trim_start().get(..7).is_some_and(|p| p.eq_ignore_ascii_case("mailto:"));
-            if mailto && !(element == "a" && attribute == "href") { None } else { Some(Cow::Borrowed(value)) }
-        })
-        .strip_comments(true)
-        .clean(input)
-        .to_string();
-    if out.contains(IMG_SET_SWAPPED) { out.replace(IMG_SET_SWAPPED, IMG_SET) } else { out }
+    Sanitizer::new().html(input, base)
+}
+
+/// The ammonia configuration of [`html`], built once and reused for every entry of one feed: building it costs a
+/// few hash sets per call.
+pub struct Sanitizer {
+    builder: Builder<'static>,
+}
+
+impl Sanitizer {
+    pub fn new() -> Self {
+        let tag_attributes: HashMap<&str, HashSet<&str>> =
+            TAG_ATTRIBUTES.iter().map(|(tag, attrs)| (*tag, attrs.iter().copied().collect())).collect();
+        let mut builder = Builder::empty();
+        builder
+            .tags(TAGS.iter().copied().collect())
+            .clean_content_tags(DROP_WITH_CONTENT.iter().copied().collect())
+            .tag_attributes(tag_attributes)
+            .generic_attributes(HashSet::new())
+            .url_schemes(["http", "https", "mailto"].into_iter().collect())
+            .link_rel(Some("noopener noreferrer nofollow"))
+            .set_tag_attribute_value("a", "target", "_blank")
+            .set_tag_attribute_value("img", "loading", "lazy")
+            .set_tag_attribute_value("img", "referrerpolicy", "no-referrer")
+            .attribute_filter(|element, attribute, value| {
+                let mailto = value.trim_start().get(..7).is_some_and(|p| p.eq_ignore_ascii_case("mailto:"));
+                if mailto && !(element == "a" && attribute == "href") { None } else { Some(Cow::Borrowed(value)) }
+            })
+            .strip_comments(true);
+        Self { builder }
+    }
+
+    /// [`html`] with this configuration.
+    pub fn html(&mut self, input: &str, base: &Url) -> String {
+        let out = self.builder.url_relative(UrlRelative::RewriteWithBase(base.clone())).clean(input).to_string();
+        if out.contains(IMG_SET_SWAPPED) { out.replace(IMG_SET_SWAPPED, IMG_SET) } else { out }
+    }
+}
+
+impl Default for Sanitizer {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// How every image ends: the two attributes `html` sets on it, in one order.
@@ -144,14 +167,27 @@ const BLOCK_TAGS: &[&str] = &[
     "ul",
 ];
 
-/// Plain text of an HTML fragment, whitespace collapsed, at most `max` chars.
-pub fn text(html: &str, max: usize) -> String {
+/// How much HTML [`text`] reads. A summary keeps 500 characters; parsing a 15 MiB body or title whole to find them
+/// built a DOM several times that size. 64 KiB holds the first 500 words of any real summary.
+pub const TEXT_INPUT_BYTES: usize = 64 << 10;
+
+/// Configuration of [`text`]: it does not depend on the input, so one serves every call.
+static TEXT: LazyLock<Builder<'static>> = LazyLock::new(|| {
+    let mut b = Builder::empty();
     // Block tags survive cleaning (without attributes) only to become spaces.
-    let cleaned = Builder::empty()
-        .tags(BLOCK_TAGS.iter().copied().collect())
-        .clean_content_tags(DROP_WITH_CONTENT.iter().copied().collect())
-        .clean(html)
-        .to_string();
+    b.tags(BLOCK_TAGS.iter().copied().collect()).clean_content_tags(DROP_WITH_CONTENT.iter().copied().collect());
+    b
+});
+
+/// Plain text of an HTML fragment, whitespace collapsed, at most `max` chars. Only the first [`TEXT_INPUT_BYTES`]
+/// of `html` are read.
+pub fn text(html: &str, max: usize) -> String {
+    text_unbounded(prefix(html, TEXT_INPUT_BYTES), max)
+}
+
+/// [`text`] over the whole input, for a caller that keeps far more than a summary and has bounded the input itself.
+pub fn text_unbounded(html: &str, max: usize) -> String {
+    let cleaned = TEXT.clean(html).to_string();
     // Text is entity-escaped by the serializer, so every `<...>` left is one of those tags.
     let mut spaced = String::with_capacity(cleaned.len());
     let mut in_tag = false;
@@ -168,20 +204,35 @@ pub fn text(html: &str, max: usize) -> String {
     }
     let decoded = decode_entities(&spaced);
     let mut out = String::new();
+    let mut chars = 0;
     for word in decoded.split_whitespace() {
         if !out.is_empty() {
             out.push(' ');
+            chars += 1;
         }
         out.push_str(word);
-        if out.chars().count() > max {
+        chars += word.chars().count();
+        if chars > max {
             break;
         }
     }
-    if out.chars().count() > max {
+    if chars > max {
         out = out.chars().take(max.saturating_sub(1)).collect::<String>().trim_end().to_owned();
         out.push('…');
     }
     out
+}
+
+/// The longest prefix of `s` that is at most `max` bytes and ends on a character boundary.
+pub fn prefix(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
 }
 
 /// ammonia's serializer escapes only these entities in text nodes.
@@ -275,6 +326,57 @@ mod tests {
         assert_eq!(text("<p>a b c d e f</p>", 5), "a b…");
         assert_eq!(text("<p>a b c</p>", 5), "a b c");
         assert_eq!(text_to_html("a < b\n\nsecond\nline"), "<p>a &lt; b</p><p>second<br>line</p>");
+    }
+
+    #[test]
+    fn text_reads_a_bounded_prefix() {
+        // A 15 MiB title or body (the fetch limit) is read only as far as the cap: the summary is the one its first
+        // paragraphs give, and the parser never sees the rest.
+        let para = "<p>Grüße, <b>wörld</b> &amp; 中文</p>";
+        let huge = para.repeat((15 << 20) / para.len());
+        let small = para.repeat(200);
+        let out = text(&huge, SUMMARY);
+        assert_eq!(out, text(&small, SUMMARY));
+        assert!(out.chars().count() <= SUMMARY && out.chars().count() > SUMMARY - 10, "{out}");
+        assert!(out.starts_with("Grüße, wörld & 中文 Grüße"), "{out}");
+        assert!(out.ends_with('…'), "{out}");
+        // The full-text fallback keeps its whole input.
+        let long = text_unbounded(prefix(&huge, 2 * TEXT_INPUT_BYTES), usize::MAX);
+        assert!(long.len() > TEXT_INPUT_BYTES, "{}", long.len());
+    }
+
+    #[test]
+    fn prefix_ends_on_a_char_boundary() {
+        let s = "aé中😀";
+        for max in 0..=s.len() + 2 {
+            let p = prefix(s, max);
+            assert!(p.len() <= max && s.starts_with(p));
+            assert!(s[p.len()..].chars().next().is_none_or(|c| p.len() + c.len_utf8() > max), "{max}: {p}");
+        }
+    }
+
+    const SUMMARY: usize = 500;
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(32))]
+
+        /// Whatever HTML is longer than the cap, wherever the cut falls (inside a tag, an entity or a multi-byte
+        /// character), the text is at most `max` chars and is the text of the capped input.
+        #[test]
+        fn long_html_gives_bounded_text(
+            pad in 0usize..4,
+            tokens in proptest::collection::vec(proptest::sample::select(vec![
+                "<p>", "</p>", "word", "é", "中文", "😀", "&amp;", "&lt;", " ", "<b class=\"x\">", "</b>",
+                "<script>", "</script>", "<br>", "<!-- c -->", "<a href=\"/x\">", "</a>", "&#x4e2d;",
+            ]), 1..32),
+        ) {
+            let unit = tokens.concat();
+            let html = "x".repeat(pad) + &unit.repeat(TEXT_INPUT_BYTES / unit.len() + 2);
+            proptest::prop_assert!(html.len() > TEXT_INPUT_BYTES);
+            let out = text(&html, SUMMARY);
+            proptest::prop_assert!(out.chars().count() <= SUMMARY, "{}", out.chars().count());
+            proptest::prop_assert_eq!(&out, &text_unbounded(prefix(&html, TEXT_INPUT_BYTES), SUMMARY));
+        }
     }
 
     proptest::proptest! {

@@ -179,6 +179,7 @@ pub fn import(conn: &Connection, items: &[(String, Outline)], now: i64) -> anyho
 mod tests {
     use super::*;
     use crate::store::Store;
+    use proptest::strategy::Strategy;
 
     #[test]
     fn parse_nested_and_hostile_documents() {
@@ -268,5 +269,86 @@ mod tests {
             (names.len(), feeds)
         };
         assert_eq!(snapshot(&c), snapshot(&c2));
+    }
+
+    fn with_outlines(n: usize) -> String {
+        let mut doc = String::from("<opml version=\"2.0\"><body><outline text=\"Folder\">");
+        for i in 0..n {
+            let _ = write!(doc, "<outline text=\"F{i}\" xmlUrl=\"https://f{i}.example/feed\"/>");
+        }
+        doc.push_str("</outline></body></opml>");
+        doc
+    }
+
+    #[test]
+    fn outline_cap_boundary() {
+        for n in [MAX_OUTLINES - 1, MAX_OUTLINES] {
+            let got = parse(with_outlines(n).as_bytes()).unwrap();
+            assert_eq!(got.len(), n);
+            assert_eq!(got[n - 1].url, format!("https://f{}.example/feed", n - 1));
+        }
+        let err = parse(with_outlines(MAX_OUTLINES + 1).as_bytes()).unwrap_err();
+        assert!(err.contains(&MAX_OUTLINES.to_string()), "{err}");
+        // Category outlines (no xmlUrl) do not count.
+        let doc = with_outlines(MAX_OUTLINES).replace("<body>", "<body><outline text=\"a\"/><outline text=\"b\"/>");
+        assert_eq!(parse(doc.as_bytes()).unwrap().len(), MAX_OUTLINES);
+    }
+
+    proptest::proptest! {
+        /// Untrusted uploads: any bytes give a list or an error, never a panic, and never more than the cap.
+        #[test]
+        fn arbitrary_bytes_never_panic(bytes in proptest::collection::vec(proptest::num::u8::ANY, 0..512)) {
+            if let Ok(list) = parse(&bytes) {
+                proptest::prop_assert!(list.len() <= MAX_OUTLINES);
+            }
+        }
+
+        /// The same for documents built from OPML-shaped pieces, which get past the first few checks; every
+        /// subscription found has a non-blank URL of at most 300 characters.
+        #[test]
+        fn opml_shaped_input_never_panics(tokens in proptest::collection::vec(proptest::sample::select(vec![
+            "<opml>", "</opml>", "<body>", "</body>", "<outline", " xmlUrl=\"https://x.example/f\"", " XMLURL='u'",
+            " text=\"T &amp; U\"", " title=\"\"", " xmlUrl=\"   \"", "/>", ">", "</outline>", "<![CDATA[x]]>",
+            "<!-- c -->", "<!DOCTYPE opml>", "<!DOCTYPE x [", "&undefined;", "\u{feff}", "<?pi x?>", "\"", "<",
+        ]), 0..40)) {
+            if let Ok(list) = parse(tokens.concat().as_bytes()) {
+                for o in list {
+                    proptest::prop_assert!(!o.url.trim().is_empty() && o.url.chars().count() <= TITLE_CHARS);
+                }
+            }
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(32))]
+
+        /// Importing a list twice adds nothing the second time, whatever its URLs, titles and folder names
+        /// (repeats within the list included).
+        #[test]
+        fn import_is_idempotent(items in proptest::collection::vec((
+            proptest::prop_oneof![
+                proptest::sample::select(vec!["https://a.example/f", "https://b.example/f"]).prop_map(String::from),
+                ".{1,40}",
+            ],
+            proptest::option::of(".{0,40}"),
+            proptest::option::of(".{0,40}"),
+        ), 0..12)) {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Store::open(dir.path()).unwrap();
+            let c = store.connect().unwrap();
+            let items: Vec<(String, Outline)> = items
+                .into_iter()
+                .map(|(url, title, folder)| (url.clone(), Outline { url, title, folder }))
+                .collect();
+            let first = import(&c, &items, 1).unwrap();
+            let distinct: std::collections::HashSet<&str> = items.iter().map(|(u, _)| u.as_str()).collect();
+            proptest::prop_assert_eq!(first.imported, distinct.len());
+            proptest::prop_assert_eq!(first.imported + first.existing, items.len());
+            let snapshot = |c: &Connection| (feeds::list(c).unwrap().len(), folders::list(c).unwrap().len());
+            let before = snapshot(&c);
+            let second = import(&c, &items, 2).unwrap();
+            proptest::prop_assert_eq!(second, ImportStats { imported: 0, existing: items.len(), failed: vec![] });
+            proptest::prop_assert_eq!(snapshot(&c), before);
+        }
     }
 }

@@ -30,6 +30,8 @@ pub const DB_FILE: &str = "nanorss.db";
 const READERS: usize = 2;
 /// Page cache per connection, KiB (SQLite's default is 2000). The database file is in the OS page cache anyway.
 const CACHE_KIB: u32 = 512;
+/// Prepared statements kept per read connection (rusqlite's default is 16).
+const READER_STATEMENTS: usize = 32;
 
 type Job = Box<dyn FnOnce(&mut Connection) + Send>;
 
@@ -133,6 +135,8 @@ impl Store {
                 None => {
                     let c = open_connection(&inner.path, false)?;
                     c.pragma_update(None, "query_only", true)?;
+                    // Room for every timeline query shape (`reading::list`) next to the rest.
+                    c.set_prepared_statement_cache_capacity(READER_STATEMENTS);
                     c
                 }
             };
@@ -231,6 +235,24 @@ mod tests {
                 .unwrap();
             assert_eq!(n, 1, "missing table {table}");
         }
+    }
+
+    /// `.cargo/config.toml` (`LIBSQLITE3_FLAGS`) trims the bundled SQLite: the extensions NanoRSS never uses are
+    /// gone, JSON1 and STAT4 are still there.
+    #[test]
+    fn sqlite_is_built_without_unused_extensions() {
+        let conn = Connection::open_in_memory().unwrap();
+        let used = |opt: &str| -> bool {
+            conn.query_row("SELECT sqlite_compileoption_used(?1)", [opt], |r| r.get(0)).unwrap()
+        };
+        for gone in ["ENABLE_FTS3", "ENABLE_FTS5", "ENABLE_RTREE", "ENABLE_DBSTAT_VTAB", "ENABLE_COLUMN_METADATA"] {
+            assert!(!used(gone), "{gone} is compiled in");
+        }
+        for kept in ["OMIT_LOAD_EXTENSION", "ENABLE_STAT4", "DEFAULT_MEMSTATUS=0", "DQS=0"] {
+            assert!(used(kept), "{kept} is not set");
+        }
+        let json: String = conn.query_row("SELECT json_object('a', 1)", [], |r| r.get(0)).unwrap();
+        assert_eq!(json, r#"{"a":1}"#);
     }
 
     #[test]

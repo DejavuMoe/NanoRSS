@@ -2,7 +2,7 @@
   // One subscription's editor, inside its row: the form, a test fetch that saves nothing, and unsubscribing, which
   // is confirmed in place. It exists only while the row is open, so its state starts fresh every time.
   import { onDestroy, tick, untrack } from 'svelte';
-  import { api, ApiError } from '../../lib/api/client';
+  import { api, ApiError, sessionEpoch } from '../../lib/api/client';
   import type { Feed, FeedTest } from '../../lib/api/types';
   import { errorText } from '../../lib/errors';
   import { relative } from '../../lib/format';
@@ -89,14 +89,18 @@
     // the form as submitted, and the feed as it was then: `f` is the saved feed once the server has answered
     const sent = trimmed(ed);
     const was = f;
+    const epoch = sessionEpoch;
     void saving.run(async () => {
       try {
-        data.putFeed(await api<Feed>('PATCH', `/feeds/${was.id}`, feedPatch(sent, was)));
+        const saved = await api<Feed>('PATCH', `/feeds/${was.id}`, feedPatch(sent, was));
+        if (epoch !== sessionEpoch) return;
+        data.putFeed(saved);
         if (open) onclose(true);
         // a new address, route or User-Agent, or a resumed feed, is fetched right away: follow it to its result
         if (refetches(sent, was)) data.watchFetches();
         flash(`f${was.id}`, moved(sent, was) ? tr('已保存，正在从新地址抓取') : tr('已保存'));
       } catch (e) {
+        if (epoch !== sessionEpoch) return;
         // the address field is this editor's: when it is no longer on screen the reason is said in passing
         if (open && e instanceof ApiError && (e.code === 'duplicate' || e.code === 'invalid_url'))
           v.fail('ef-url', e.code === 'duplicate' ? tr('已经订阅了这个地址') : errorText(e));
@@ -109,19 +113,22 @@
   function unsubscribe(): void {
     if (!arm.ready()) return;
     const gone = f;
+    const epoch = sessionEpoch;
     void unsubbing.run(async () => {
       try {
         await api('DELETE', `/feeds/${gone.id}`);
+        if (epoch !== sessionEpoch) return;
         data.removeFeeds([gone.id]);
         void data.loadCounters();
         ongone(gone);
         announce(tr('已退订「{name}」，文章已删除', { name: gone.title }));
       } catch (e) {
+        if (epoch !== sessionEpoch) return;
         unsubFailed = true;
         void tick().then(() => document.querySelector<HTMLElement>('.table__edit [data-unsub]')?.focus());
         announce(tr('退订失败：{error}', { error: errorText(e) }));
       } finally {
-        arm.clear();
+        if (epoch === sessionEpoch) arm.clear();
       }
     });
   }

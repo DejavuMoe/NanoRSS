@@ -2,6 +2,7 @@
   // Three panes (nav, list, article). Below 64em the nav is a modal drawer; below 48em the list and
   // the article take turns. The scope comes from the path, the open entry from ?entry=.
   import { tick, untrack } from 'svelte';
+  import { sessionEpoch } from '../lib/api/client';
   import type { View } from '../lib/api/types';
   import { errorLead, errorText } from '../lib/errors';
   import { tr, trc } from '../lib/i18n.svelte';
@@ -117,7 +118,13 @@
     const s = q.toString();
     return s ? `${router.path}?${s}` : router.path;
   }
-  const entryHref = (id: number): string => href({ entry: String(id) });
+  const entryTemplate = $derived(href({ entry: '' }));
+  const entryHref = $derived.by(() => {
+    const i = entryTemplate.search(/[?&]entry=/) + 7;
+    const prefix = entryTemplate.slice(0, i);
+    const suffix = entryTemplate.slice(i);
+    return (id: number): string => `${prefix}${id}${suffix}`;
+  });
 
   function setView(v: View): void {
     const s = scope;
@@ -150,10 +157,11 @@
     void tick().then(() => document.querySelector<HTMLElement>(`#entry-${id} .entry__link`)?.focus());
   }
   async function attempt(fn: () => Promise<unknown>): Promise<void> {
+    const epoch = sessionEpoch;
     try {
       await fn();
     } catch (e) {
-      toast(errorText(e));
+      if (epoch === sessionEpoch) toast(errorText(e));
     }
   }
   function toggleRead(): void {
@@ -175,13 +183,14 @@
     const s = scope;
     const key = scopeKey;
     if (!s || refreshing === key) return;
+    const epoch = sessionEpoch;
     refreshing = key;
     try {
       const feed = s.feedId != null ? data.feedById.get(s.feedId) : undefined;
       if (feed && (feed.enabled || resume)) await refreshFeed(feed, resume);
       // The fetch can take a while. If the reader moved on meanwhile, that scope has loaded its own list:
       // loading this one now would put the wrong entries under its title.
-      if (key === scopeKey) await attempt(() => Promise.all([entries.load(s, true), data.loadCounters(), data.loadFeeds()]));
+      if (epoch === sessionEpoch && key === scopeKey) await attempt(() => Promise.all([entries.load(s, true), data.loadCounters(), data.loadFeeds()]));
     } finally {
       if (refreshing === key) refreshing = null;
     }
@@ -193,9 +202,14 @@
     if (!s) return Promise.resolve();
     return marking.run(() =>
       attempt(async () => {
+        const epoch = sessionEpoch;
+        const revision = router.revision;
         const n = await entries.markAllRead();
+        if (epoch !== sessionEpoch || revision !== router.revision) return;
         if (entryId) router.navigate(href({ entry: null }), { replace: true });
+        const afterClose = router.revision;
         if (s.view === 'unread') await entries.load(s, true);
+        if (epoch !== sessionEpoch || afterClose !== router.revision) return;
         announce(tr('已将 {n} 篇标为已读', { n }));
       }),
     );
@@ -205,7 +219,12 @@
     const s = scope;
     if (!s || s.view === 'starred' || !count) return;
     if (!arm.is('markall')) arm.set('markall');
-    else if (arm.ready() && !marking.busy) void doMarkAll().finally(() => arm.clear());
+    else if (arm.ready() && !marking.busy) {
+      const epoch = sessionEpoch;
+      void doMarkAll().finally(() => {
+        if (epoch === sessionEpoch && arm.is('markall')) arm.clear();
+      });
+    }
   }
 
   function act(a: Action): void {
@@ -230,7 +249,9 @@
         return toggleZen();
       case 'fulltext':
         if (entry?.url)
-          void entries.toggleFull().then(() => announce(entries.full.is === 'failed' ? tr('无法抓取全文') : full ? tr('已抓取全文') : tr('已显示订阅原文')));
+          void entries.toggleFull().then((done) => {
+            if (done) announce(entries.full.is === 'failed' ? tr('无法抓取全文') : full ? tr('已抓取全文') : tr('已显示订阅原文'));
+          });
         return;
       case 'mark-all-read':
         return markAll();

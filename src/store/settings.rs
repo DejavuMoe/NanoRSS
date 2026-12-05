@@ -1,6 +1,6 @@
 //! Runtime settings (`settings` table, JSON values) with built-in defaults.
 
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -46,24 +46,46 @@ pub const TOMBSTONE_RANGE: (i64, i64) = (30, 3650);
 pub const PAGE_SIZE_RANGE: (i64, i64) = (10, 100);
 
 impl Settings {
+    /// One query over the whole (small) table: it runs on every fetch. A missing or malformed value keeps the
+    /// default instead of breaking fetching; numbers are clamped to their range.
     pub fn load(conn: &Connection) -> anyhow::Result<Self> {
-        let d = Self::default();
-        let clamp = |v: i64, (lo, hi): (i64, i64)| v.clamp(lo, hi);
-        Ok(Self {
-            default_interval: clamp(get(conn, "default_interval")?.unwrap_or(d.default_interval), INTERVAL_RANGE),
-            default_proxy_id: get(conn, "default_proxy_id")?.unwrap_or(d.default_proxy_id),
-            retain_read_days: clamp(get(conn, "retain_read_days")?.unwrap_or(d.retain_read_days), RETAIN_RANGE),
-            retain_unread_days: clamp(get(conn, "retain_unread_days")?.unwrap_or(d.retain_unread_days), RETAIN_RANGE),
-            tombstone_days: clamp(get(conn, "tombstone_days")?.unwrap_or(d.tombstone_days), TOMBSTONE_RANGE),
-            keyboard_shortcuts: get(conn, "keyboard_shortcuts")?.unwrap_or(d.keyboard_shortcuts),
-            mark_read_on_open: get(conn, "mark_read_on_open")?.unwrap_or(d.mark_read_on_open),
-            page_size: clamp(get(conn, "page_size")?.unwrap_or(d.page_size), PAGE_SIZE_RANGE),
-            fetch_favicons: get(conn, "fetch_favicons")?.unwrap_or(d.fetch_favicons),
-            // Stored already checked; a value that no longer passes falls back to the built-in one.
-            user_agent: get::<Option<String>>(conn, "user_agent")?
-                .flatten()
-                .and_then(|ua| crate::safehttp::ua::clean(&ua).ok().flatten()),
-        })
+        fn set_from<T: DeserializeOwned>(field: &mut T, raw: &str) {
+            if let Ok(v) = serde_json::from_str(raw) {
+                *field = v;
+            }
+        }
+        let mut s = Self::default();
+        let mut st = conn.prepare_cached("SELECT key, value FROM settings")?;
+        let mut rows = st.query([])?;
+        while let Some(row) = rows.next()? {
+            let raw: String = row.get(1)?;
+            match row.get_ref(0)?.as_str()? {
+                "default_interval" => set_from(&mut s.default_interval, &raw),
+                "default_proxy_id" => set_from(&mut s.default_proxy_id, &raw),
+                "retain_read_days" => set_from(&mut s.retain_read_days, &raw),
+                "retain_unread_days" => set_from(&mut s.retain_unread_days, &raw),
+                "tombstone_days" => set_from(&mut s.tombstone_days, &raw),
+                "keyboard_shortcuts" => set_from(&mut s.keyboard_shortcuts, &raw),
+                "mark_read_on_open" => set_from(&mut s.mark_read_on_open, &raw),
+                "page_size" => set_from(&mut s.page_size, &raw),
+                "fetch_favicons" => set_from(&mut s.fetch_favicons, &raw),
+                // Stored already checked; a value that no longer passes falls back to the built-in one.
+                "user_agent" => {
+                    s.user_agent = serde_json::from_str::<Option<String>>(&raw)
+                        .ok()
+                        .flatten()
+                        .and_then(|ua| crate::safehttp::ua::clean(&ua).ok().flatten());
+                }
+                _ => {}
+            }
+        }
+        let clamp = |v: &mut i64, (lo, hi): (i64, i64)| *v = (*v).clamp(lo, hi);
+        clamp(&mut s.default_interval, INTERVAL_RANGE);
+        clamp(&mut s.retain_read_days, RETAIN_RANGE);
+        clamp(&mut s.retain_unread_days, RETAIN_RANGE);
+        clamp(&mut s.tombstone_days, TOMBSTONE_RANGE);
+        clamp(&mut s.page_size, PAGE_SIZE_RANGE);
+        Ok(s)
     }
 }
 
@@ -125,16 +147,6 @@ impl Patch {
     }
 }
 
-fn get<T: DeserializeOwned>(conn: &Connection, key: &str) -> anyhow::Result<Option<T>> {
-    let raw: Option<String> =
-        conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0)).optional()?;
-    match raw {
-        // A malformed value falls back to the default instead of breaking fetching.
-        Some(v) => Ok(serde_json::from_str(&v).ok()),
-        None => Ok(None),
-    }
-}
-
 pub fn set<T: serde::Serialize>(conn: &Connection, key: &str, value: &T) -> anyhow::Result<()> {
     conn.execute(
         "INSERT INTO settings (key, value) VALUES (?1, ?2)
@@ -180,5 +192,38 @@ mod tests {
         let p: Patch = serde_json::from_str(r#"{"user_agent": null}"#).unwrap();
         p.apply(&c).unwrap();
         assert_eq!(Settings::load(&c).unwrap().user_agent, None);
+    }
+
+    #[test]
+    fn malformed_and_out_of_range_values_fall_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let c = store.connect().unwrap();
+        let raw = |key: &str, value: &str| {
+            c.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )
+            .unwrap();
+        };
+        raw("page_size", "\"many\"");
+        raw("default_interval", "5");
+        raw("retain_read_days", "999999");
+        raw("tombstone_days", "{");
+        raw("keyboard_shortcuts", "false");
+        raw("default_proxy_id", "7");
+        raw("user_agent", "42");
+        raw("unrelated", "1");
+        let s = Settings::load(&c).unwrap();
+        let d = Settings::default();
+        assert_eq!(s.page_size, d.page_size);
+        assert_eq!(s.default_interval, INTERVAL_RANGE.0);
+        assert_eq!(s.retain_read_days, RETAIN_RANGE.1);
+        assert_eq!(s.tombstone_days, d.tombstone_days);
+        assert!(!s.keyboard_shortcuts);
+        assert_eq!(s.default_proxy_id, Some(7));
+        assert_eq!(s.user_agent, None);
+        raw("default_proxy_id", "null");
+        assert_eq!(Settings::load(&c).unwrap().default_proxy_id, None);
     }
 }

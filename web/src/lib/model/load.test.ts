@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { api, ApiError, setCsrfToken, setUnauthorizedHandler } from '../api/client.ts';
 import { createLoad, createShared } from './load.ts';
 import { deferred } from './testing.ts';
 
@@ -85,6 +86,50 @@ test('a reload that fails after a good read keeps what is on screen instead of a
   await shared.run('feeds', async () => {});
   await assert.rejects(shared.run('feeds', () => Promise.reject(new Error('offline'))));
   assert.equal(shared.failure(['feeds']), null);
+});
+
+test('old shared answers and failures cannot touch a new session', async () => {
+  const shared = createShared<'feeds' | 'folders'>();
+  const oldFeeds = deferred<string>();
+  const oldFolders = deferred<string>();
+  const newFeeds = deferred<string>();
+  const values: string[] = [];
+  const apply = (value: string) => values.push(value);
+  const oldRead = shared.run('feeds', () => oldFeeds.promise, apply);
+  const oldFailure = shared.run('folders', () => oldFolders.promise, apply);
+
+  shared.reset();
+  const newRead = shared.run('feeds', () => newFeeds.promise, apply);
+  oldFeeds.resolve('old');
+  oldFolders.reject(new Error('old failure'));
+  await Promise.all([oldRead, oldFailure]);
+  assert.deepEqual(values, []);
+  assert.equal(shared.failure(['folders']), null);
+
+  newFeeds.resolve('new');
+  await newRead;
+  assert.deepEqual(values, ['new']);
+});
+
+test('a delayed unauthorized response cannot sign out a newer session', async (t) => {
+  const old = deferred<Response>();
+  const current = deferred<Response>();
+  t.mock.method(globalThis, 'fetch', (url: string) => (url.endsWith('/feeds') ? old.promise : current.promise));
+  let signedOut = 0;
+  setUnauthorizedHandler(() => signedOut++);
+
+  setCsrfToken('first');
+  const stale = assert.rejects(api('GET', '/feeds'), ApiError);
+  setCsrfToken(null);
+  setCsrfToken('second');
+  old.resolve(new Response(null, { status: 401 }));
+  await stale;
+  assert.equal(signedOut, 0);
+
+  const active = assert.rejects(api('GET', '/folders'), ApiError);
+  current.resolve(new Response(null, { status: 401 }));
+  await active;
+  assert.equal(signedOut, 1);
 });
 
 test('after sign-out a shared part has to be read again', async () => {

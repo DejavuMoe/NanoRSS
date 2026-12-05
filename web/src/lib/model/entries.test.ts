@@ -291,6 +291,68 @@ test('star: counted separately from unread', async () => {
   assert.deepEqual([counters.starred, counters.unread], [1, 10]);
 });
 
+for (const failure of [false, true]) {
+  test(`full text: ignores an old ${failure ? 'error' : 'answer'} after reopening the same entry`, async () => {
+    const { entries, call } = harness();
+    const open = entries.open(1);
+    call('GET /entries/1').resolve(entry(1));
+    await open;
+    const old = entries.toggleFull();
+    const stale = call('POST /entries/1/fulltext');
+    entries.close();
+    const reopen = entries.open(1);
+    call('GET /entries/1').resolve(entry(1));
+    await reopen;
+    const current = entries.toggleFull();
+    const fresh = call('POST /entries/1/fulltext');
+
+    if (failure) stale.reject(new Error('old failure'));
+    else stale.resolve(entry(1, { full_html: 'old' }));
+    await old;
+    assert.equal(entries.full.is, 'fetching');
+    assert.equal(entries.detailOf(1)?.full_html, null);
+
+    fresh.resolve(entry(1, { full_html: 'current' }));
+    await current;
+    assert.equal(entries.detailOf(1)?.full_html, 'current');
+  });
+}
+
+test('mark all read: reconciles counters without marking the new scope or article', async () => {
+  const { entries, call, counters } = harness();
+  const first = entries.load({ view: 'unread', feedId: 1 });
+  call('GET /entries?').resolve(page([1]));
+  await first;
+  const marked = entries.markAllRead();
+
+  const next = entries.load({ view: 'unread', feedId: 2 });
+  call('GET /entries?').resolve(page([2]));
+  await next;
+  const article = entries.open(2);
+  call('GET /entries/2').resolve(entry(2));
+  await article;
+
+  call('POST /entries/mark-read').resolve({ marked: 1 });
+  assert.equal(await marked, 1);
+  assert.equal(entries.find(2)?.read, false);
+  assert.equal(entries.detailOf(2)?.read, false);
+  assert.equal(counters.recounts, 1);
+});
+
+test('reset discards the entries and ignores a pending read rollback', async () => {
+  const { entries, call, counters } = harness();
+  const list = entries.load({ view: 'unread' });
+  call('GET /entries?').resolve(page([1]));
+  await list;
+  const pending = entries.setRead(1, true);
+  entries.reset();
+  call('PATCH /entries/1').reject(new Error('expired'));
+  await pending;
+  assert.deepEqual(entries.items, []);
+  assert.equal(counters.unread, 9);
+  assert.equal(counters.recounts, 0);
+});
+
 test('mark all read: sends the scope and the newest position seen, then every listed entry is read', async () => {
   const { entries, call, counters } = harness();
   const first = entries.load({ view: 'unread', folderId: 3 });

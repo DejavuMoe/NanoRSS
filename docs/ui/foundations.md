@@ -2,7 +2,7 @@
 
 本文件记录生产界面**现在是什么**，不是提议。它由 prototype-first-ui v4 的 adopt 流程从生产代码提取：
 令牌的唯一来源是 `web/src/styles/tokens.css`，样式是 `web/src/styles/app.css`，公开页样式是
-`src/public/style.css`。原型 `styles/` 下的三份是构建时复制的快照（`capture/build.mjs`），不是第二份令牌。
+`src/public/style.css`。（当时的基线原型 `designs/nanorss/` 已从仓库移除，见 git 历史。）
 发现的不一致与缺陷不在这里修，列在 `docs/ui/audit-2026-12.md`。
 
 ## 意图与范围
@@ -32,7 +32,6 @@
 ## 令牌与来源
 
 - 令牌源：`web/src/styles/tokens.css`（CSS 自定义属性；暗色写两遍：系统偏好与显式选择）。`web/src/styles/tokens.test.ts` 约束 `app.css` 不写原始值。
-- 原型：`designs/nanorss/`，规格页 `system.html` 直接读取渲染后的令牌值。
 - 图标：`web/index.html` 内联 sprite（Lucide 1.73.0，ISC；`i-logo` 为品牌标志）。
 
 ## 视觉语言（摘自令牌）

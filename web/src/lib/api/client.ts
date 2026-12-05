@@ -1,11 +1,13 @@
 // Thin fetch wrapper for /api/v1 (docs/design.md §9): CSRF header, JSON
 // errors, and a hook for expired sessions. Types live in ./types.ts.
 
+export let sessionEpoch = 0;
 let csrfToken: string | null = null;
 let onUnauthorized: (() => void) | null = null;
 
 export function setCsrfToken(token: string | null): void {
   csrfToken = token;
+  sessionEpoch++;
 }
 
 /** Called when a request fails with 401 (session expired or revoked). */
@@ -30,6 +32,7 @@ export class ApiError extends Error {
 type Method = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
 
 async function request<T>(method: Method, path: string, body?: BodyInit, contentType?: string): Promise<T> {
+  const epoch = sessionEpoch;
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (contentType) headers['Content-Type'] = contentType;
   if (method !== 'GET' && csrfToken) headers['X-CSRF-Token'] = csrfToken;
@@ -51,7 +54,7 @@ async function request<T>(method: Method, path: string, body?: BodyInit, content
     } catch {
       // non-JSON error body
     }
-    if (res.status === 401 && !path.startsWith('/auth/')) onUnauthorized?.();
+    if (res.status === 401 && epoch === sessionEpoch && !path.startsWith('/auth/')) onUnauthorized?.();
     const retry = Number(res.headers.get('Retry-After'));
     throw new ApiError(res.status, code, message, Number.isFinite(retry) && retry > 0 ? retry : null);
   }

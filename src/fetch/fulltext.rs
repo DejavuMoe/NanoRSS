@@ -44,7 +44,7 @@ pub fn extract(page: &[u8], url: &Url) -> Result<String, Failure> {
     }
     let mut clean = sanitize::html(&article.content, url);
     if clean.len() > feed::MAX_CONTENT_BYTES {
-        clean = sanitize::text_to_html(&sanitize::text(&clean, feed::MAX_CONTENT_BYTES / 4));
+        clean = sanitize::text_to_html(&sanitize::text_unbounded(&clean, feed::MAX_CONTENT_BYTES / 4));
     }
     Ok(clean)
 }
@@ -118,9 +118,12 @@ impl Fetcher {
         };
         let result = self.fulltext_of(&job).await?;
         let now = store::now();
-        let html = result.as_ref().ok().cloned();
+        let (html, result) = match result {
+            Ok(html) => (Some(html), Ok(true)),
+            Err(e) => (None, Err(e)),
+        };
         self.store.write(move |tx| entries::set_fulltext(tx, entry_id, html.as_deref(), now)).await?;
-        Ok(result.map(|_| true))
+        Ok(result)
     }
 
     async fn fulltext_of(&self, job: &entries::FulltextJob) -> anyhow::Result<Result<String, Failure>> {
