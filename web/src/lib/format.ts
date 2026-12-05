@@ -80,9 +80,3 @@ export function bytes(n: number): string {
   if (n < 1048576) return `${(n / 1024).toFixed(1)} KiB`;
   return `${(n / 1048576).toFixed(1)} MiB`;
 }
-
-export function duration(secs: number): string {
-  if (secs % 86400 === 0) return tr('{n} 天', { n: secs / 86400 });
-  if (secs % 3600 === 0) return tr('{n} 小时', { n: secs / 3600 });
-  return tr('{n} 分钟', { n: Math.round(secs / 60) });
-}

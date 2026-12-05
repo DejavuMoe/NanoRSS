@@ -37,6 +37,7 @@ COPY web/ web/
 RUN mise exec -- pnpm -C web build
 
 # 3. Backend: static binary for the target architecture
+COPY .cargo/ .cargo/
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY migrations/ migrations/
 COPY src/ src/

@@ -11,6 +11,7 @@
 //   LOAD_HOSTS         hosts they are spread over (default 40; at most two fetches run per host)
 //   LOAD_PROXY         socks5h (default) | socks5 | none
 //   LOAD_CPUS          pin the server to these CPUs, e.g. 0-3 (the runtime sizes its thread pool by them)
+//   LOAD_SETTLE_MS     idle time before the settled figure (default 2500; raise it to inspect steady RSS)
 //   LOAD_BROTLI        0: the origin never answers in brotli (gzip instead)
 //   LOAD_OUT           write the result as JSON to this file
 //   BUDGET_PEAK_MIB    fail if the peak resident set (VmHWM) is above this
@@ -19,13 +20,20 @@
 import { appendFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { feedShape, startOrigin, startSocks5 } from '../lib/origin.ts';
-import { Api, type MemorySample, readMemory, startInstance, watchMemory } from '../lib/instance.ts';
+import { Api, type MemorySample, readCpuMs, readMemory, startInstance, watchMemory } from '../lib/instance.ts';
 
 const env = process.env;
+if (process.platform !== 'linux') {
+  console.error('the load run reads /proc, so it runs on Linux only');
+  process.exit(1);
+}
 const bin = path.resolve(env.NANORSS_BIN ?? path.join(import.meta.dirname, '../../target/debug/nanorss'));
 const FEEDS = Number(env.LOAD_FEEDS ?? 120);
 const PROXY = env.LOAD_PROXY ?? 'socks5h';
 const HOSTS = Number(env.LOAD_HOSTS ?? 40);
+/** Quiet spell of the background queue, and the idle settle before the steady figure. */
+const QUIET_MS = Number(env.LOAD_QUIET_MS ?? 1500);
+const SETTLE_MS = Number(env.LOAD_SETTLE_MS ?? 2500);
 const FOLDERS = 6;
 const USER = 'load';
 const PASSWORD = 'correct horse battery staple';
@@ -144,7 +152,7 @@ try {
 
   await phase('fetch', async () => {
     await fetched();
-    await settled(3_000);
+    await settled(QUIET_MS);
     feeds = await api.get<Feed[]>('/feeds');
     const failed = feeds.filter((f) => f.last_error);
     if (failed.length) throw new Error(`${failed.length} feeds failed, e.g. ${failed[0].url}: ${failed[0].last_error}`);
@@ -170,14 +178,15 @@ try {
     // by hand, spread over the timeline: one after another, then four at once
     const own = entries.filter((e) => !AUTO_FULLTEXT.includes(indexOf(feeds.find((f) => f.id === e.feed_id))));
     const step = Math.max(1, Math.floor(own.length / 20));
-    const picks = own.filter((_, i) => i % step === 0);
+    const picks = own.filter((_, i) => i % step === 0).slice(0, 20);
     let ok = 0;
     for (const e of picks.slice(0, 16)) ok += await api.post(`/entries/${e.id}/fulltext`).then(() => 1, () => 0);
     const four = await Promise.all(
-      picks.slice(16, 20).map((e) => api.post(`/entries/${e.id}/fulltext`).then(() => 1, () => 0)),
+      picks.slice(16).map((e) => api.post(`/entries/${e.id}/fulltext`).then(() => 1, () => 0)),
     );
     ok += four.reduce<number>((a, b) => a + b, 0);
-    return `${ok}/20 extracted`;
+    if (ok !== picks.length) throw new Error(`${picks.length - ok} of ${picks.length} full-text extractions failed`);
+    return `${ok}/${picks.length} extracted`;
   });
 
   await phase('public', async () => {
@@ -189,7 +198,11 @@ try {
       folder_ids: folders.map((f) => f.id),
     });
     let html = await api.page(`/p/${col.slug}`);
-    for (const file of ['feed.xml', 'feed.atom', 'feed.json']) await api.page(`/p/${col.slug}/${file}`);
+    if (!html) throw new Error('the public collection page is empty');
+    const feedDocs = await Promise.all(
+      ['feed.xml', 'feed.atom', 'feed.json'].map((file) => api.page(`/p/${col.slug}/${file}`)),
+    );
+    if (feedDocs.some((f) => !f)) throw new Error('a public feed rendered empty');
     // the links are absolute, made from the base address
     const older = new RegExp(`href="[^"]*/p/${col.slug}\\?before=([^"]+)"`);
     let pages = 1;
@@ -198,8 +211,10 @@ try {
       next = older.exec(html)?.[1];
     }
     const article = new RegExp(`href="[^"]*/p/${col.slug}/(\\d+-[^"/?]+)"`).exec(html)?.[1];
-    if (article) await api.page(`/p/${col.slug}/${article}`);
-    return `${pages} list pages, 3 feeds, ${article ? 1 : 0} article page`;
+    if (!article) throw new Error('the public page links no article');
+    if (pages < 1) throw new Error('the public page rendered no list page');
+    await api.page(`/p/${col.slug}/${article}`);
+    return `${pages} list pages, 3 feeds, 1 article page`;
   });
 
   await phase('round 2', async () => {
@@ -207,11 +222,13 @@ try {
       await api.patch(`/feeds/${feed.id}`, { fulltext: true });
     }
     origin.nextRound();
+    const notModifiedBefore = origin.stats.notModified;
     await api.post('/feeds/refresh');
     await fetched();
-    await settled(5_000);
+    await settled(QUIET_MS);
     const before = entries.length;
     entries = await allEntries();
+    if (origin.stats.notModified <= notModifiedBefore) throw new Error('round 2 got no 304: conditional GET is broken');
     return `${entries.length - before} new entries, ${origin.stats.notModified} not modified`;
   });
 
@@ -232,8 +249,8 @@ try {
   });
 
   await phase('settle', async () => {
-    await sleep(12_000);
-    return 'idle 12 s';
+    await sleep(SETTLE_MS);
+    return `idle ${SETTLE_MS} ms`;
   });
 } catch (e) {
   failure = e;
@@ -241,6 +258,7 @@ try {
 
 watch.stop();
 const final = readMemory(app.pid);
+const cpuMs = readCpuMs(app.pid);
 const exit = await app.stop();
 await origin.close();
 await proxy?.close();
@@ -264,6 +282,7 @@ const result = {
   steady_anon_kib: final.anon,
   steady_file_kib: final.file,
   max_threads: watch.maxThreads(),
+  cpu_ms: cpuMs,
   cold_start_ms: app.coldStartMs,
   exit_code: exit,
   large_feeds: Array.from({ length: FEEDS }, (_, n) => n).filter((n) => feedShape(n).large).length,
@@ -279,7 +298,7 @@ if (env.GITHUB_STEP_SUMMARY) {
     .filter(([, , max]) => max !== undefined)
     .map(([name, value, max]) => `${value <= (max ?? 0) ? '✅' : '❌'} ${name} **${value.toFixed(1)}** (budget ${max})`);
   const md = [
-    `### Load run: ${FEEDS} feeds over ${PROXY}, ${entries.length} entries`,
+    `### Load run: ${FEEDS} feeds over ${PROXY}, ${entries.length} entries, cpu ${cpuMs} ms`,
     '',
     verdicts.join(' · '),
     '',
@@ -293,7 +312,7 @@ if (env.GITHUB_STEP_SUMMARY) {
 
 console.log(
   `\npeak ${mib(final.hwm)} MiB · settled ${mib(final.rss)} MiB (anon ${mib(final.anon)}, file ${mib(final.file)}) · ` +
-    `threads ≤ ${watch.maxThreads()} · cold start ${app.coldStartMs} ms · exit ${exit}`,
+    `threads ≤ ${watch.maxThreads()} · cpu ${cpuMs} ms · cold start ${app.coldStartMs} ms · exit ${exit}`,
 );
 for (const [name, value, max] of budgets) {
   if (max !== undefined) console.log(`${value <= max ? 'PASS' : 'FAIL'} ${name} ${value.toFixed(1)} (budget ${max})`);

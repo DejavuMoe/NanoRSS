@@ -12,7 +12,6 @@
 //! * Redirects are followed manually (at most [`MAX_REDIRECTS`]); request
 //!   headers are dropped once a hop leaves the original origin. The
 //!   decompressed body is capped while streaming.
-#![cfg_attr(not(test), allow(dead_code, reason = "parts are first used by the management API (M4)"))]
 
 mod addr;
 mod resolver;
@@ -72,12 +71,6 @@ impl ProxyScheme {
             Self::Socks5 => "socks5",
             Self::Socks5h => "socks5h",
         }
-    }
-
-    /// The proxy resolves target host names, so NanoRSS can check URLs but
-    /// not addresses: private-network protection is then the proxy's job.
-    pub fn resolves_remotely(self) -> bool {
-        self != Self::Socks5
     }
 }
 

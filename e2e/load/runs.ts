@@ -10,6 +10,11 @@ import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+if (process.platform !== 'linux') {
+  console.error('the load run reads /proc, so it runs on Linux only');
+  process.exit(1);
+}
+
 interface Run {
   ok: boolean;
   peak_kib: number;
@@ -18,8 +23,12 @@ interface Run {
   error: string | null;
 }
 
-const { BUDGET_PEAK_MIB, BUDGET_STEADY_MIB, BUDGET_START_MS, LOAD_OUT, LOAD_RUNS, ...env } = process.env;
+const { BUDGET_PEAK_MIB, BUDGET_STEADY_MIB, BUDGET_START_MS, LOAD_OUT, LOAD_RUNS, LOAD_CPUS, ...env } = process.env;
 const count = Number(LOAD_RUNS ?? 3);
+// Four CPUs as on a CI runner, so allocator/threading behaviour matches it.
+const hasTaskset = spawnSync('taskset', ['--version'], { stdio: 'ignore' }).status === 0;
+const cpus = LOAD_CPUS ?? (hasTaskset ? '0-3' : undefined);
+console.log(`CPU pinning: ${cpus ? `taskset -c ${cpus}` : 'none (taskset unavailable)'}`);
 const dir = mkdtempSync(path.join(tmpdir(), 'nanorss-load-'));
 const script = path.join(import.meta.dirname, 'memory.ts');
 
@@ -28,7 +37,10 @@ for (let i = 1; i <= count; i++) {
   console.log(`\n== run ${i} of ${count}`);
   const out = path.join(dir, `run-${i}.json`);
   // The budgets stay here: one run alone does not fail for them.
-  spawnSync(process.execPath, [script], { env: { ...env, LOAD_OUT: out }, stdio: 'inherit' });
+  spawnSync(process.execPath, [script], {
+    env: { ...env, LOAD_OUT: out, ...(cpus ? { LOAD_CPUS: cpus } : {}) },
+    stdio: 'inherit',
+  });
   try {
     runs.push(JSON.parse(readFileSync(out, 'utf8')) as Run);
   } catch {

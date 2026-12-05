@@ -12,20 +12,22 @@ ammonia = "4.2.5"
 anyhow = "1.0"
 # Salts come from ring's SystemRandom, so no getrandom feature.
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "password-hash"] }
-axum = "0.8.9"
+# No form, matched-path, original-uri or tracing extractors/layers are used.
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 base64 = "0.23.1"
 # Readability-style article extraction for the full-text feature (docs/design.md §5.7). Shares html5ever with ammonia.
 dom_smoothie = { version = "0.20.0", default-features = false }
 feed-rs = "3.1"
 httpdate = "1.0.3"
-mime_guess = "2.0.5"
 # Already in the tree via feed-rs; OPML import/export.
 quick-xml = "0.42"
 # Already in the tree via rustls; used directly for SHA-256.
 ring = "0.17.14"
 # HTTP/1.1 only; rustls with the ring provider (installed in main) keeps the
-# static binary small. `socks` covers socks5 (local DNS) and socks5h.
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "socks", "gzip", "brotli", "deflate"] }
+# static binary small. `socks` covers socks5 (local DNS) and socks5h. No brotli:
+# its decoder keeps a window of up to 4 MiB per response (gzip: 32 KiB), and
+# servers send gzip when `br` is not accepted.
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "socks", "gzip", "deflate"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 rust-embed = "8.14"

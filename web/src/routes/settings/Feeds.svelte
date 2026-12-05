@@ -4,7 +4,7 @@
   // folds and its checkbox picks everything in it. Picking any row brings up the bulk bar (BulkBar). Unsubscribing
   // leaves a receipt where the row was. What is listed, grouped and picked is decided in lib/model/feeds.ts.
   import { tick, untrack } from 'svelte';
-  import { api } from '../../lib/api/client';
+  import { api, sessionEpoch } from '../../lib/api/client';
   import type { Feed } from '../../lib/api/types';
   import { errorText } from '../../lib/errors';
   import { hostname } from '../../lib/format';
@@ -92,12 +92,14 @@
     busy[f.id] = false;
   }
   async function refreshAll(): Promise<void> {
+    const epoch = sessionEpoch;
     try {
       await api('POST', '/feeds/refresh');
+      if (epoch !== sessionEpoch) return;
       data.watchFetches();
       flash('feeds', tr('已将全部订阅加入抓取队列'));
     } catch (e) {
-      toast(errorText(e));
+      if (epoch === sessionEpoch) toast(errorText(e));
     }
   }
 
@@ -133,14 +135,18 @@
   async function resubscribe(r: Receipt): Promise<void> {
     receipts = receipts.filter((x) => x.id !== r.id);
     let first: number | null = null;
+    const epoch = sessionEpoch;
     for (const f of r.feeds.filter((x) => !x.github)) {
       try {
         const again = resubscription(f, data.folderById.has(f.folder_id ?? -1));
         let n = await api<Feed>('POST', '/feeds', again.create);
+        if (epoch !== sessionEpoch) return;
         if (again.then) n = await api<Feed>('PATCH', `/feeds/${n.id}`, again.then);
+        if (epoch !== sessionEpoch) return;
         data.putFeed(n);
         first ??= n.id;
       } catch (e) {
+        if (epoch !== sessionEpoch) return;
         toast(tr('无法重新订阅 {name}：{error}', { name: f.title, error: errorText(e) }));
       }
     }
@@ -251,7 +257,7 @@
           onchange={(ev) => pickGroup(g.feeds, ev.currentTarget.checked)}
         />
         <button type="button" class="table__fold" aria-expanded={open} onclick={() => (folded[g.key] = open)}
-          ><Icon id="chevron-right" /><span class="table__foldname">{g.name}</span><span class="count">{g.feeds.length}</span></button
+          ><Icon id="chevron-right" /><span>{g.name}</span><span class="count">{g.feeds.length}</span></button
         >
         {#if n && n < g.feeds.length}<span class="table__picked">{tr('已选 {n} 个', { n })}</span>{/if}
       </li>

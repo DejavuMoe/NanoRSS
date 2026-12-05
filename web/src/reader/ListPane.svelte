@@ -7,7 +7,7 @@
   import { errorText } from '../lib/errors';
   import { badge, dayLabel, iso, listTime, num } from '../lib/format';
   import { repeatsTitle } from '../lib/model/text.ts';
-  import { feedStatus } from './status';
+  import { feedStatus, STATUS_CLASS } from './status';
   import { tr } from '../lib/i18n.svelte';
   import { data } from '../lib/stores/data.svelte';
   import { entries, type Scope } from '../lib/stores/entries.svelte';
@@ -17,7 +17,6 @@
   import Icon from '../ui/Icon.svelte';
   import IconButton from '../ui/IconButton.svelte';
   import Failure from '../ui/Failure.svelte';
-  import Status from '../ui/Status.svelte';
 
   let {
     scope,
@@ -168,7 +167,10 @@
         <div class="listhead__status">
           {#if flashes[`f${feed.id}`]}
             <span class="status status--ok"><span class="status__dot" aria-hidden="true"></span>{flashes[`f${feed.id}`]}</span>
-          {:else}<Status {feed} />{/if}
+          {:else}
+            {@const status = feedStatus(feed)}
+            <span class={STATUS_CLASS[status.kind]}><span class="status__dot" aria-hidden="true"></span><span class="status__text">{status.text}</span></span>
+          {/if}
         </div>
       {/if}
     </div>

@@ -57,16 +57,27 @@ export function shown<F extends Row>(feeds: readonly F[], by: Shown): F[] {
   );
 }
 
+export function bucketFeeds<F extends Pick<Feed, 'folder_id'>>(feeds: readonly F[]): Map<number | null, F[]> {
+  const buckets = new Map<number | null, F[]>();
+  for (const feed of feeds) {
+    const bucket = buckets.get(feed.folder_id);
+    if (bucket) bucket.push(feed);
+    else buckets.set(feed.folder_id, [feed]);
+  }
+  return buckets;
+}
+
 /** The page's groups: one per folder, in the folders' order, then the feeds without one. */
 export function grouped<F extends Pick<Feed, 'folder_id'>>(
   folders: readonly { id: number; name: string }[],
   feeds: readonly F[],
   none: string,
 ): { key: string; name: string; feeds: F[] }[] {
-  return [...folders.map((fo) => ({ key: String(fo.id), name: fo.name })), { key: 'none', name: none }].map((g) => ({
-    ...g,
-    feeds: feeds.filter((f) => groupKey(f) === g.key),
-  }));
+  const buckets = bucketFeeds(feeds);
+  return [
+    ...folders.map(({ id, name }) => ({ key: String(id), name, feeds: buckets.get(id) ?? [] })),
+    { key: 'none', name: none, feeds: buckets.get(null) ?? [] },
+  ];
 }
 
 /**

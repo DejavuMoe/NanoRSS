@@ -73,8 +73,10 @@
   ] as const);
   const live = $derived(!!col?.enabled);
   const priv = (f: Feed): boolean => !!f.github?.private;
+  const feedIds = $derived(new Set(c.feed_ids));
+  const folderIds = $derived(new Set(c.folder_ids));
   const nFeeds = $derived(
-    data.feeds.filter((f) => !priv(f) && (c.feed_ids.includes(f.id) || (f.folder_id != null && c.folder_ids.includes(f.folder_id)))).length,
+    data.feeds.filter((f) => !priv(f) && (feedIds.has(f.id) || (f.folder_id != null && folderIds.has(f.folder_id)))).length,
   );
 
   function toggle(list: 'feed_ids' | 'folder_ids', id: number, on: boolean): void {
@@ -115,7 +117,7 @@
   }
   // "Uncategorised" is not a folder: its checkbox picks the feeds that are there now, one by one.
   const loose = $derived(data.feedsIn(null).filter((f) => !priv(f)));
-  const looseOn = $derived(loose.filter((f) => c.feed_ids.includes(f.id)).length);
+  const looseOn = $derived(loose.filter((f) => feedIds.has(f.id)).length);
   function toggleLoose(on: boolean): void {
     const ids = new Set(loose.map((f) => f.id));
     c.feed_ids = [...c.feed_ids.filter((x) => !ids.has(x)), ...(on ? ids : [])];
@@ -137,7 +139,7 @@
     ><input
       type="checkbox"
       class="box"
-      checked={(viaFolder || c.feed_ids.includes(f.id)) && !priv(f)}
+      checked={(viaFolder || feedIds.has(f.id)) && !priv(f)}
       disabled={priv(f) || viaFolder}
       onchange={(ev) => toggle('feed_ids', f.id, ev.currentTarget.checked)}
     /><FeedIcon feed={f} /><span class="member__name" dir="auto">{f.title}</span
@@ -235,7 +237,7 @@
     {:else}
     <div class="members">
       {#each data.folders as fo (fo.id)}
-        {@const on = c.folder_ids.includes(fo.id)}
+        {@const on = folderIds.has(fo.id)}
         <label class="member member--folder"
           ><input type="checkbox" class="box" checked={on} onchange={(ev) => toggle('folder_ids', fo.id, ev.currentTarget.checked)} /><Icon
             id="folder"

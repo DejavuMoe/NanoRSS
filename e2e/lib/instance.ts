@@ -14,23 +14,20 @@ export interface StartOptions {
   allowPorts?: number[];
   /** Pin the process to these CPUs (`taskset -c`), e.g. `0-3`: the runtime sizes its threads by them. */
   cpus?: string;
-  env?: Record<string, string>;
 }
 
 export interface Instance {
   base: string;
-  port: number;
   pid: number;
   setupToken: string;
   /** Milliseconds from spawn until /healthz answered. */
   coldStartMs: number;
-  dataDir: string;
   /** Everything the process printed so far. */
   output(): string;
   stop(): Promise<number | null>;
 }
 
-export async function freePort(): Promise<number> {
+async function freePort(): Promise<number> {
   const server = net.createServer();
   await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
   const { port } = server.address() as net.AddressInfo;
@@ -41,7 +38,23 @@ export async function freePort(): Promise<number> {
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 export async function startInstance(o: StartOptions): Promise<Instance> {
-  const port = o.port ?? (await freePort());
+  // freePort binds and closes before the server binds, so a parallel worker
+  // can take the port in between: retry on a fresh one when that happens.
+  const attempts = o.port === undefined ? 3 : 1;
+  let lastError: unknown;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const port = o.port ?? (await freePort());
+    try {
+      return await startOnPort(o, port);
+    } catch (e) {
+      lastError = e;
+      if (o.port !== undefined || !/address already in use|EADDRINUSE|os error 98/i.test(String(e))) throw e;
+    }
+  }
+  throw lastError;
+}
+
+async function startOnPort(o: StartOptions, port: number): Promise<Instance> {
   const base = `http://localhost:${port}`;
   const dataDir = mkdtempSync(path.join(tmpdir(), 'nanorss-test-'));
   const env = {
@@ -54,7 +67,6 @@ export async function startInstance(o: StartOptions): Promise<Instance> {
     // the made-up web is on this machine, which the fetcher refuses unless told otherwise
     NANORSS_FETCH_ALLOW_CIDRS: '127.0.0.0/8',
     NANORSS_FETCH_ALLOW_PORTS: ['80', '443', ...(o.allowPorts ?? []).map(String)].join(','),
-    ...o.env,
   };
   const t0 = performance.now();
   // taskset execs the binary, so the pid stays the server's
@@ -94,14 +106,14 @@ export async function startInstance(o: StartOptions): Promise<Instance> {
       await sleep(10);
     }
     const coldStartMs = Math.round(performance.now() - t0);
-    return { base, port, pid: child.pid ?? 0, setupToken, coldStartMs, dataDir, output: () => log, stop };
+    return { base, pid: child.pid ?? 0, setupToken, coldStartMs, output: () => log, stop };
   } catch (e) {
     await stop();
     throw new Error(`${e instanceof Error ? e.message : e}\n--- server output ---\n${log}`);
   }
 }
 
-export class ApiError extends Error {
+class ApiError extends Error {
   status: number;
   body: string;
   constructor(method: string, url: string, status: number, body: string) {
@@ -174,13 +186,14 @@ export interface MemorySample {
   threads: number;
 }
 
-/** /proc/<pid>/status in KiB; Linux only (zeros elsewhere). */
+/** /proc/<pid>/status in KiB; Linux only (throws elsewhere, so a budget cannot pass with fake zeros). */
 export function readMemory(pid: number): MemorySample {
+  if (process.platform !== 'linux') throw new Error('memory budgets need Linux (/proc/<pid>/status)');
   let status = '';
   try {
     status = readFileSync(`/proc/${pid}/status`, 'utf8');
-  } catch {
-    return { rss: 0, hwm: 0, anon: 0, file: 0, threads: 0 };
+  } catch (e) {
+    throw new Error(`cannot read /proc/${pid}/status: ${e instanceof Error ? e.message : e}`);
   }
   const field = (name: string): number => Number(new RegExp(`^${name}:\\s+(\\d+)`, 'm').exec(status)?.[1] ?? 0);
   return {
@@ -190,6 +203,16 @@ export function readMemory(pid: number): MemorySample {
     file: field('RssFile'),
     threads: field('Threads'),
   };
+}
+
+/** Process CPU time (user + system) in milliseconds from /proc/<pid>/stat; Linux only. */
+export function readCpuMs(pid: number): number {
+  const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+  // The command name can contain spaces and parentheses; the fields follow the last ')'.
+  const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+  // field 14 (utime) and 15 (stime) after state; USER_HZ is 100 on Linux.
+  // shortcut: assumes USER_HZ=100, which is true on x86_64/aarch64 Linux.
+  return Math.round(((Number(fields[11]) + Number(fields[12])) / 100) * 1000);
 }
 
 /** Samples memory every `everyMs` and keeps the highest thread count seen. */

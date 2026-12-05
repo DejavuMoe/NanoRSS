@@ -1,8 +1,8 @@
-# NanoRSS 设计文档（v0.1）
+# NanoRSS 设计文档
 
-> 状态：草案 v0.1 · 2026-11-30
-> 背景与调研：`docs/research/00-synthesis.md`（决策记录见其 §11）及 01–05 原始报告。
-> 本文是实现的唯一依据；与调研报告冲突时以本文为准。
+> 状态：现行设计文档（随实现维护，当前对应 v0.2.x；初稿 2026-11-30）
+> 背景与调研：`docs/research/00-synthesis.md`（决策记录见其 §11）及 03（安全）、06（原生客户端）两份专题报告；其余调研原文见 git 历史。
+> 本文是实现的唯一依据；与调研报告冲突时以本文为准。行为或决策变化时在同一个 PR 里更新本文。
 
 ---
 
@@ -10,7 +10,7 @@
 
 **一句话**：单容器、单二进制、只依赖 SQLite、默认安全的个人 RSS 阅读器；代理友好、GitHub 一等公民、可以只公开你想公开的那部分。
 
-### 1.1 v0.1 目标
+### 1.1 目标
 - 单用户登录（首启一次性 setup token）。
 - 订阅普通 Feed（RSS 0.9x/1.0/2.0、Atom、JSON Feed），一级文件夹。
 - 安全抓取：唯一出站入口 `safehttp`，SSRF 连接时校验，体积/时间上限。
@@ -21,9 +21,10 @@
 - OPML 导入/导出。
 - Svelte 5 SPA：三栏（桌面）/ 单栏（移动）、快捷键、暗色。
 - Docker：distroless static-debian13 nonroot、只读根文件系统。
+- 网站图标与文章全文抽取（§5.6、§5.7，v0.2 起）。
 
-### 1.2 非目标（v0.1 不做）
-多用户、第三方客户端 API（v0.2 GReader）、全文搜索（v0.2）、媒体代理（v0.2）、全文抓取（v0.2）、过滤规则（v0.2）、WebSub、AI、插件、多级文件夹、PWA 离线、跨平台客户端与设备令牌认证（规划中，未排期，评估见 `docs/research/06-native-client.md`）。
+### 1.2 非目标（当前不做）
+多用户、第三方客户端 API（GReader，规划中 / 未排期）、全文搜索（规划中 / 未排期）、媒体代理（规划中 / 未排期）、过滤规则（规划中 / 未排期）、WebSub、AI、插件、多级文件夹、PWA 离线、跨平台客户端与设备令牌认证（规划中，未排期，评估见 `docs/research/06-native-client.md`）。
 
 ### 1.3 预算（CI 校验）
 | 指标 | 上限 |
@@ -33,6 +34,8 @@
 | 冷启动到可服务 | 300 ms |
 | 前端产物（gzip，全部 JS+CSS） | 92 KiB |
 | 规模 | 500 feeds / 50 万条目，时间线翻页 p95 < 50 ms |
+
+所有发布和 CI 构建都用 `release` 配置（`opt-level = "s"`、fat LTO）；只有 `scale` 作业用 `--profile ci`（继承 `release`，thin LTO、并行代码生成）：它的耗时受 SQLite 限制，与链接方式无关。
 
 内存预算原为「空闲 RSS 25 MB」，只在容器刚启动、什么都没做时测量；而生产实例（117 个订阅）实测常驻 76 MiB、峰值 94 MiB，空闲指标管不到真正的开销。现改为**峰值**常驻内存（`/proc/<pid>/status` 的 VmHWM，含二进制映射），由 CI `load` 作业（`e2e/load/memory.ts`）在接近生产的负载下测量：4 个 CPU，120 个订阅分布在 40 个主机、经 SOCKS5h 代理抓取，含网站图标、手动与自动全文（含约 1 MiB 的文章页）、公开页、第二轮更新和登录。同一负载下 0.2.2 的峰值约 76 MiB，以下改动之后约 29 MiB（CI 上 release 构建为 28.0–29.8 MiB），离预算只有约 1 MiB 余量。`ci` 构建（thin LTO）的二进制更大，多映射约 1 MiB，所以 PR 也用 release 构建，预算只评判实际发布的二进制。同一二进制、同一负载，单次运行的峰值随分配器状态和机器相差两三 MiB（同一个 `ci` 构建在 CI 上为 28.9–32.5 MiB），所以 CI 连跑三次、按中位数判定。为此做的取舍：
 
@@ -44,16 +47,11 @@
 - release 按体积优化（`opt-level = "s"`，argon2 / blake2 仍为 3）：映射进内存的代码约占常驻的三分之一，二进制从 12.9 MB 降到约 10 MB、常驻少约 2.5 MiB，负载测试的抓取与解析耗时不变。
 - `FETCH_CONCURRENCY` 默认 8 → 4：解析一次只做一个，更多并发只是让下载完的正文排队占内存；负载测试中抓取耗时不变，峰值低约 4 MiB。
 - 不保留空闲 HTTP 连接（`pool_max_idle_per_host(0)`）：同一订阅下次抓取在几十分钟之后，连接池里的连接却一直占着读写缓冲（40 个主机时约 3 MiB）。代价是同一主机的连续请求各自握手。
+- 二次抓取跳过重复清洗（迁移 `0007` `entries.source_hash`）：按原始输入 + 清洗版本计算哈希，命中已入库哈希的条目直接跳过 `ammonia`；摘要抽取限长 64 KiB；公开页 `summary`/`title` 模式不查 `content_html`；裁剪未用 SQLite 扩展（`.cargo/config.toml` `LIBSQLITE3_FLAGS`，保留 JSON1 与 STAT4）及 `reqwest` `brotli` 解码窗口（回退 gzip）。
 
-前端预算原为 60 KiB，后改为 85 KiB，后改为 88 KiB，现为 92 KiB：第八版界面（原地确认、批量管理、网站图标、全文）实现并清理掉不再使用的样式后，全部 JS+CSS 实测 87,759 B gzip，超出 85 KiB 约 0.7 KiB，再压只能删功能。2026-12 界面审计一次修完约 70 项（各分区原位失败与重试、空状态、骨架、术语统一、提示气泡避让、按列放置的 toast 等）后实测 93,659 B，超出 88 KiB 约 3.5 KiB，同样只能靠删功能压回去。
+前端预算按「全部 JS+CSS 的 gzip 总和」计（CI 统计 `dist/assets`，现为 92 KiB）；它从 60 KiB 起，随界面实现几次上调，每次都是在清掉无用代码之后，只能删功能才能压回去时才调，历次数字与取舍见 git 历史。新增前端代码前先量 `dist/assets` 的 gzip 体积；省体积的做法优先于调预算：Vite 不生成 modulepreload polyfill、组件一律按 runes 模式编译、状态模型不依赖 Svelte。
 
-0.1.7 之后包体一度到 90,111 B，距上限只剩 1 B。状态模型重构（`web/src/lib/model/`）没有调高预算，而是先腾出空间：关闭 Vite 的 modulepreload polyfill（只有一个 chunk、没有动态 import，永远没有可处理的预加载链接）和 Svelte 的版本披露，忙碌状态只保留 `aria-busy` 一种写法，把 7 处“句子里嵌一段标记”的手写循环收成 `ui/Rich.svelte`。重构并修复竞态之后实测 89,943 B，比改动前小 168 B。新增前端代码时先量 `dist/assets` 的 gzip 体积。
-
-第十二版界面（面板的「栏 + 滚动区」结构、文章加载中 / 失败、三个设置页的加载与失败状态、文件夹一次保存顺序）同样没有调高预算。腾出的空间来自三处，都不改变行为：组件一律按 runes 模式编译（去掉 legacy 辅助代码，249 B）；`bind:group` 和 `svelte/reactivity` 的 `MediaQuery` 各只有两三处使用，换成显式的 `checked` / `onchange` 和一个十行的 `media()`（451 B）；四个包装控件（`IconButton`、`Confirm`、`NumInput`、`PassInput`）和三处输入框不再用 `{...rest}` 展开属性，改为逐个列出调用方实际会传的属性（2,762 B：Svelte 的通用展开要带上 `<select>`、自定义元素、样式与类名合并等这里用不到的运行时）。实施完第十二版后实测 87,687 B，余量 2,425 B。约定：**组件不展开属性**，需要透传的属性写进 props 类型，类型检查会拒绝清单之外的属性。
-
-第十三版（未保存的设置在分区之间保留、清除代理密码、文件夹重命名不改变行高）增加 699 B，实测 88,687 B，余量 1,425 B。
-
-以下是从 60 KiB 改为 85 KiB 时的记录。前端预算原为 60 KiB。按批准的界面原型实现后（双语界面、命令面板、设置分区堆栈、公开页面设置、完整的空/错/加载状态），全部 JS+CSS 实测约 79 KiB gzip，其中 Svelte 运行时约 22 KiB。懒加载设置页后首屏仍约 65 KiB，删功能才能压回 60 KiB，因此改为 85 KiB 并保持“全部产物”口径（CI 统计 `dist/assets` 下全部 JS 与 CSS），为后续小改动留约 6 KiB 余量。
+约定：**组件不展开属性**（不用 `{...rest}`），需要透传的属性写进 props 类型，类型检查会拒绝清单之外的属性；Svelte 的通用展开会带上 `<select>`、自定义元素、样式与类名合并等这里用不到的运行时（四个包装控件逐个列出属性后省了约 2.7 KB）。
 
 ---
 
@@ -90,7 +88,7 @@
 
 ### 3.1 容器
 - 运行镜像：`gcr.io/distroless/static-debian13:nonroot`（UID/GID 65532），ENTRYPOINT `/nanorss`，默认子命令 `serve`。
-- 数据卷：`/data`（SQLite、WAL、自动生成的 KEK）。**必须是本地文件系统**，禁止 NFS/SMB（WAL 不支持网络文件系统）；启动时检测 `statfs` magic，命中网络 FS 拒绝启动（可用 `NANORSS_ALLOW_NETWORK_FS=1` 强制）。
+- 数据卷：`/data`（SQLite、WAL、自动生成的 KEK）。**必须是本地文件系统**，禁止 NFS/SMB（WAL 不支持网络文件系统）；计划在启动时检测 `statfs` magic，命中网络 FS 拒绝启动（可用 `NANORSS_ALLOW_NETWORK_FS=1` 强制）——**尚未实现**，见 §13。
 - 健康检查：`/nanorss healthcheck`（请求本地 `/healthz`，退出码 0/1）。
 - compose 加固：`read_only: true`、`cap_drop: [ALL]`、`no-new-privileges`、`tmpfs /tmp`、`pids_limit`、`mem_limit`、端口仅绑定 `127.0.0.1`（前置反代做 TLS）。
 
@@ -99,11 +97,11 @@
 |---|---|
 | `nanorss serve` | 默认，启动服务 |
 | `nanorss healthcheck` | 容器健康检查 |
-| `nanorss reset-password` | 交互/从 stdin 重置管理员密码并撤销全部会话 |
-| `nanorss rotate-key` | 生成新 DEK，重加密机密字段（v0.1 可只做 KEK 重包裹） |
 | `nanorss version` | 打印版本 |
+| `nanorss reset-password` | **未实现 / 规划中**：交互/从 stdin 重置管理员密码并撤销全部会话 |
+| `nanorss rotate-key` | **未实现 / 规划中**：生成新 DEK，重加密机密字段（可先只做 KEK 重包裹） |
 
-参数解析手写（子命令 + 环境变量），不引入 clap。
+当前 `src/cli.rs` 只实现 `serve`、`healthcheck`、`version`、`help`；标「未实现」的两项在落地前没有对应的恢复途径。参数解析手写（子命令 + 环境变量），不引入 clap。
 
 ### 3.3 配置（环境变量，`NANORSS_` 前缀）
 | 变量 | 默认 | 说明 |
@@ -142,9 +140,9 @@
 - 迁移：`PRAGMA user_version` + `migrations/NNNN_*.sql`（`include_str!` 嵌入），启动时单事务依次执行；失败即退出。
 - 内部 ID 为整数；对外暴露的公开标识只有 Collection slug。
 - 定期维护：每日 `PRAGMA optimize`；保留清理后 `PRAGMA incremental_vacuum`（`auto_vacuum=INCREMENTAL` 于首次建库设置）；`wal_checkpoint(TRUNCATE)` 在空闲时执行。
-- 备份：`VACUUM INTO '/data/backup-YYYYMMDD.db'`（v0.1 提供 API/CLI 触发）。
+- 备份：`VACUUM INTO '/data/backup-YYYYMMDD.db'`（管理端 API 触发）。
 
-### 4.2 Schema（`migrations/0001_init.sql`）
+### 4.2 Schema（`migrations/0001`–`0006`）
 
 ```sql
 -- 运行时设置（键值）
@@ -411,7 +409,7 @@ safehttp.get(url, proxy, {If-None-Match, If-Modified-Since})
 
 ### 5.5 HTML 清洗（ammonia）
 - 允许：`p br hr h1-h6 blockquote pre code em strong b i u s sub sup small ul ol li dl dt dd a img figure figcaption table thead tbody tfoot tr th td caption picture source video audio details summary abbr cite q time mark del ins`。
-- 属性：`a[href title]`、`img[src alt title width height]`、`source[src srcset type media]`（v0.1 先去除 `srcset`）、`video/audio[src controls poster]`、`td/th[colspan rowspan]`、`time[datetime]`。
+- 属性：`a[href title]`、`img[src alt title width height]`、`source[src srcset type media]`（`srcset` 一律丢弃：每个候选地址都要逐个校验）、`video/audio[src controls poster]`、`td/th[colspan rowspan]`、`time[datetime]`。
 - URL scheme 仅 `http`/`https`（`mailto` 仅限 `a`）；相对 URL 先解析为绝对。
 - `a` 强制 `rel="noopener noreferrer nofollow"`、`target="_blank"`；`img` 加 `loading="lazy" referrerpolicy="no-referrer"`，顺序固定。
 - 同一输入的输出必须完全相同：`content_hash`（§4.3）据此判断条目是否更新。ammonia 按每次新建的 `HashMap` 的顺序追加属性，两个属性的先后会随调用变化，所以输出统一成上面的顺序（v0.2.3 之前，带图片的条目在订阅更新时有一半概率被误判为已更新并重写）。
@@ -495,7 +493,7 @@ safehttp.get(url, proxy, {If-None-Match, If-Modified-Since})
 - 外链：离开 NanoRSS 的链接（原文、来源站点、正文里的链接、附件）一律新标签页打开（`target="_blank"` + `rel="noopener noreferrer nofollow"`）；站内链接（单篇页、翻页、上一篇 / 下一篇）留在当前页。
 - 页脚：公开页面和管理端（设置导航底部、登录 / 初始化页底部）统一显示居中的 `Powered by [标志] NanoRSS`，链接到项目仓库；固定文案，不翻译。阅读侧栏不显示署名：每天使用的界面只放和阅读有关的东西。
 - 语言：HTML 页面的界面文字（标题、日期分组、翻页、空状态）按 `Accept-Language` 选择简体中文或英文（都不匹配时用英文），并加 `Vary: accept-language`；feed/OPML 输出与语言无关。
-- 管理界面：v0.1 的设置页只管理一个公开页面（“设置 → 公开页面”，即第一个集合）；数据模型与 API 仍支持多个集合。
+- 管理界面：设置页目前只管理一个公开页面（“设置 → 公开页面”，即第一个集合）；数据模型与 API 仍支持多个集合。
 
 ---
 
@@ -525,7 +523,7 @@ safehttp.get(url, proxy, {If-None-Match, If-Modified-Since})
 - KEK：`KEK_FILE` 读取（32 字节；支持 raw/base64/hex）；缺失时生成 `${DATA_DIR}/kek`（0400）并 `WARN`：“KEK 与数据库同卷，仅防单独泄露 DB 文件”。
 - DEK：首次启动生成，AES-256-GCM(KEK) 包裹存 `keyring`。启动时解包全部 DEK；KEK 不匹配则拒绝启动（明确报错，而不是让加密字段静默失效）。AES-GCM 与随机数均用 ring（已在依赖树中），不额外引入 aes-gcm。
 - 字段加密：`Sealed = version(1B) | key_id(4B) | nonce(12B) | ciphertext+tag`；AAD = `"{table}.{column}:{row_id}"`。
-- 覆盖字段：`proxies.password_enc`、`github_token.token_enc`（v0.2 起：Feed 自定义认证头）。
+- 覆盖字段：`proxies.password_enc`、`github_token.token_enc`（Feed 自定义认证头：规划中 / 未排期）。
 - 内存中解密后的机密用 `zeroize`/`secrecy` 包装，`Debug` 输出 `***`。
 
 ### 8.4 安全响应头（管理端）
@@ -540,7 +538,7 @@ Cross-Origin-Opener-Policy: same-origin
 Strict-Transport-Security: max-age=31536000   (仅 https)
 Cache-Control: no-store                        (/api/v1/*)
 ```
-说明：v0.1 无媒体代理，Feed 图片直接从源加载（`referrerpolicy=no-referrer`），因此 `img-src` 放开 http/https；v0.2 媒体代理上线后收紧为 `'self'`（可配置）。
+说明：目前没有媒体代理，Feed 图片直接从源加载（`referrerpolicy=no-referrer`），因此 `img-src` 放开 http/https；媒体代理（规划中 / 未排期）上线后收紧为 `'self'`（可配置）。
 
 ---
 
@@ -637,7 +635,7 @@ web/
     dialogs/                 添加订阅、命令面板、快捷键帮助
     ui/                      自有控件（按钮、下拉、开关、分段、数字框、分组行、加载失败块 Failure……）；不展开属性（§1.3）
     styles/tokens.css        设计令牌：唯一写原始值（颜色、字重、层级……）的文件；tokens.test.ts 约束两份样式表
-    styles/app.css           应用样式；基线原型 designs/nanorss/ 直接使用它的快照
+    styles/app.css           应用样式；界面约定见 `docs/ui/foundations.md`
     styles/                  tokens.css（设计令牌）app.css
 ```
 
@@ -715,33 +713,36 @@ web/
 ```
 NanoRSS/
   mise.toml                工具链与任务（唯一入口）
-  Cargo.toml  Cargo.lock
+  Cargo.toml  Cargo.lock   release 与 ci 两个配置（§1.3）
   build.rs                 确保 web/dist 存在（rust-embed 需要）
-  migrations/0001_init.sql
+  migrations/              0001_init … 0006_user_agent（`PRAGMA user_version` 迁移）
   src/
-    main.rs  cli.rs  config.rs  error.rs
-    store/{mod.rs, writer.rs, migrate.rs, queries/…}
-    safehttp/{mod.rs, addr.rs, resolver.rs, proxy.rs}
-    fetch/{scheduler.rs, worker.rs, interval.rs}
-    feed/{parse.rs, sanitize.rs, normalize.rs}
-    github/  secret/  auth/  opml/
-    api/v1/{mod.rs, auth.rs, feeds.rs, …}
-    public/{mod.rs, style.css}  （手写渲染，无模板引擎）
-    web/{mod.rs, security_headers.rs, static_files.rs}
-  web/                     Svelte SPA
+    main.rs  cli.rs  config.rs  secret.rs  opml.rs  testutil.rs
+    store/                 mod.rs  migrate.rs  settings.rs  folders.rs  feeds.rs  entries.rs  reading.rs
+                           collections.rs  proxies.rs  github.rs  icons.rs  maintenance.rs  scale_tests.rs
+    safehttp/              mod.rs  addr.rs  resolver.rs  ua.rs  tests.rs   （代理在 mod.rs 内）
+    fetch/                 mod.rs  schedule.rs  fulltext.rs  icon.rs  tests.rs
+    feed/                  mod.rs  discover.rs  sanitize.rs  tests.rs
+    github/                mod.rs  tests.rs
+    auth/                  mod.rs  session.rs  throttle.rs
+    public/                mod.rs  style.css  tests.rs   （手写渲染，无模板引擎）
+    web/                   mod.rs  security.rs  static_files.rs  auth.rs  admin.rs  feeds.rs  reading.rs
+                           collections.rs  github.rs  public.rs  api_tests.rs   （axum 路由，管理端 JSON API）
+  web/                     Svelte SPA（`pnpm test` 为 `node --test`，见 §11.4）
+  e2e/                     Playwright 浏览器测试与负载 / 内存测试（独立的包）
   docs/  compose.yaml  Dockerfile  .dockerignore
 ```
-v0.1 单 crate；超过约 15k 行再拆 workspace。
+单 crate；超过约 15k 行再拆 workspace。
 
 ### 11.2 工具链（mise）
 `mise.toml` 固定：`rust`（含 `x86_64/aarch64-unknown-linux-musl` targets、clippy、rustfmt）、`node`（LTS 26）、`pnpm`、`zig`、`cargo-zigbuild`。Windows 与 WSL 共用同一文件；**Rust 编译/测试在 WSL 进行**（Windows 未装 MSVC，rusqlite bundled 需要 C 编译器）。
 
-主要任务：`mise run dev`（axum + vite dev）、`mise run build`、`mise run test`、`mise run lint`、`mise run docker`。
+主要任务：`mise run dev-server` 与 `dev-web`（axum + vite dev）、`build`、`musl`、`test`、`web-test`、`lint`、`e2e`、`load`、`docker`。
 
 ### 11.3 供应链
 - `Cargo.lock`、`pnpm-lock.yaml` 入库；pnpm `minimumReleaseAge` = 7 天；CI 跑 `cargo deny`（许可证 + 漏洞）与 `pnpm audit`。
 - Dockerfile 基础镜像以 tag+digest 直接写在 `FROM` 行（Dependabot 不更新 `ARG` 默认值里的镜像）；Dependabot 各生态冷却期 7 天，PR 标题带 Conventional Commits 前缀。
-- 发布：buildx 多架构（amd64/arm64）、SBOM + provenance、cosign 签名（v0.3）。
+- 发布：buildx 多架构（amd64/arm64）、SBOM + provenance、cosign 签名（规划中 / 未排期）。
 
 ### 11.4 测试策略
 | 层 | 内容 |
@@ -749,7 +750,7 @@ v0.1 单 crate；超过约 15k 行再拆 workspace。
 | 单元 | 地址分类矩阵（含 NAT64/映射/元数据）、间隔计算、去重键、清洗白名单（含 XSS 语料）、Sealed 编解码、游标 |
 | 集成 | 内存 SQLite + 本地 `axum` 假源：304、429+Retry-After、重定向到内网、DNS 指向 127.0.0.1、超大 body、DOCTYPE 拒绝、tombstone 防复活 |
 | API | 会话/CSRF/Origin、setup 一次性、限速、公开页不泄露字段（快照测试） |
-| 前端 | `svelte-check` 类型检查；关键组件 vitest（v0.2） |
+| 前端 | `svelte-check` 类型检查；状态模型用 `node --test`（`web/src/lib/model/*.test.ts`，不引入测试框架）；浏览器端到端用 Playwright（`e2e/`） |
 | 性质 | `proptest`：空 Atom 文本、DTD 序言、调度边界、SSRF 地址分类、`redact`、清洗输出（详见 `docs/testing.md`） |
 | 手工 | Docker 只读根启动、SOCKS5（本地 `microsocks`/`dante` 容器）联调 |
 
@@ -760,7 +761,9 @@ v0.1 单 crate；超过约 15k 行再拆 workspace。
 
 ---
 
-## 12. v0.1 里程碑
+## 12. 初始里程碑（已完成，存档）
+
+v0.1 的实施顺序，全部达成；保留作为各模块验收标准的出处，不再维护。
 
 | # | 里程碑 | 内容 | 验收 |
 |---|---|---|---|
@@ -774,7 +777,7 @@ v0.1 单 crate；超过约 15k 行再拆 workspace。
 | M7 | 公开集合 | CRUD、手写 SSR 页面、4 种 feed 输出、缓存、限流 | 字段泄露测试；输出经 feed-rs 回读校验（W3C Validator 无法在 CI 中运行，发布前手动校验一次） |
 | M8 | 加固与发布 | 预算测量、compose 加固、README、镜像多架构 | 预算全部达标；安全基线 P0 清单逐项勾选 |
 
-### 12.1 v0.1 端到端验收
+### 12.1 端到端验收（v0.1 基线）
 1. `docker compose up` → 日志出现 setup token → 完成设置并登录。
 2. 添加 Feed，二次抓取命中 304，不重复入库。
 3. 429 + `Retry-After` 后 UI 显示下次重试时间。
@@ -787,7 +790,7 @@ v0.1 单 crate；超过约 15k 行再拆 workspace。
 
 ---
 
-## 13. 待验证 / 风险
+## 13. 待验证 / 风险（含已决事项）
 
 | 项 | 处理 |
 |---|---|
@@ -797,14 +800,14 @@ v0.1 单 crate；超过约 15k 行再拆 workspace。
 | zig 0.17 与 cargo-zigbuild 0.24 兼容性 | M0 验证，不兼容则回退 zig 版本 |
 | 镜像 12 MB 预算 | M0 起每个里程碑测量 |
 | 前后端类型漂移 | **已决定（M5）**：不用 ts-rs，手写 `types.ts`；`src/web/api_tests.rs` 固定 JSON 形状 |
-| 网络文件系统检测（§3.1 `statfs` + `ALLOW_NETWORK_FS`） | **未实现**：v0.1 仅在 README/compose 中提示数据卷必须是本地文件系统；检测留待后续版本 |
-| 规模预算（§1.3 500 feeds / 50 万条目） | M8 起由 CI `scale` 任务在 release 模式下测量时间线各视图分页的 p95（`src/store/scale_tests.rs`） |
+| 网络文件系统检测（§3.1 `statfs` + `ALLOW_NETWORK_FS`） | **未实现 / 规划中**：目前只在 README/compose 中提示数据卷必须是本地文件系统，没有启动时检测 |
+| 规模预算（§1.3 500 feeds / 50 万条目） | M8 起由 CI `scale` 作业用 `--profile ci`（release 优化、thin LTO）测量时间线各视图分页的 p95（`src/store/scale_tests.rs`） |
 
 ---
 
-## 14. 安全基线核对（v0.1，M8）
+## 14. 安全基线核对（现行检查清单）
 
-对照 `docs/research/03-security-opencode.md` P0 清单。✅ 已实现并有测试/CI 兜底；🟡 部分实现或依赖部署方；⏭ 推迟（注明版本）。
+对照 `docs/research/03-security-opencode.md` P0 清单，v0.1 发布时首次核对，之后随实现更新。✅ 已实现并有测试/CI 兜底；🟡 部分实现或依赖部署方；⏭ 推迟（规划中 / 未排期）。
 
 | P0 项 | 状态 | 落点 |
 |---|---|---|
@@ -819,7 +822,7 @@ v0.1 单 crate；超过约 15k 行再拆 workspace。
 | HTML allowlist 清洗 | ✅ | ammonia，含 XSS 语料测试 |
 | 标量字段上下文转义 | ✅ | SPA 只用文本插值；公开页手写渲染统一 `escape` |
 | CSP（`default-src`、`frame-ancestors 'none'`、`base-uri 'none'`、`object-src 'none'`） | ✅ | 管理端无内联脚本故不需 nonce；公开页 `default-src 'none'`、零脚本 |
-| 媒体代理 | ⏭ v0.2 | 目前图片直连源站（`no-referrer`，CSP `img-src https: http:`），见 §8 |
+| 媒体代理 | ⏭ 规划中 / 未排期 | 目前图片直连源站（`no-referrer`，CSP `img-src https: http:`），见 §8 |
 | Argon2id、修改密码要求旧密码 | ✅ | `src/auth/` |
 | `__Host-` cookie、Secure、HttpOnly、SameSite；登录轮换 | ✅ | HTTPS 下 `__Host-nanorss` |
 | CSRF token + Origin/Sec-Fetch-Site（含登录） | ✅ | `origin_guard` 覆盖全部 `/api/v1` 写请求 |
@@ -830,7 +833,7 @@ v0.1 单 crate；超过约 15k 行再拆 workspace。
 | 公开页独立域名 | ⏭ | 决策为同域 `/p/`（§11 决策 3）；`/p/` 不挂会话、不读 cookie、独立 CSP |
 | 容器非 root、只读 rootfs、`cap_drop: ALL`、`no-new-privileges`、默认 seccomp | ✅ | `compose.yaml`；CI `image` 任务加固冒烟测试 |
 | `/tmp` tmpfs、资源限制、日志轮转、无 shell 健康检查 | ✅ | `compose.yaml`（json-file 10m×3）；`HEALTHCHECK ["/nanorss","healthcheck"]` |
-| SBOM + provenance；镜像签名；compose digest 固定 | 🟡 | 发布镜像附 SBOM 与 provenance（buildx attestations）；cosign 签名 ⏭ v0.3；README 建议生产环境按 digest 固定 |
+| SBOM + provenance；镜像签名；compose digest 固定 | 🟡 | 发布镜像附 SBOM 与 provenance（buildx attestations）；cosign 签名 ⏭ 规划中 / 未排期；README 建议生产环境按 digest 固定 |
 | 依赖漏洞扫描、锁文件、Actions 最小权限与 SHA 固定 | ✅ | cargo-deny（advisories）、`pnpm audit`、Dependabot 告警与安全更新、`Cargo.lock`/`pnpm-lock.yaml`、全部 Action 按 SHA 固定，`permissions: contents: read` |
 | 代码扫描、密钥扫描、私密漏洞报告 | ✅ | `codeql.yml`（Rust、TypeScript、workflow；PR、`master` 推送、每周）；GitHub 密钥扫描与推送保护；`SECURITY.md` |
 | SSRF/XSS/认证/资源限制/公开页泄露测试 | ✅ | 各模块测试；规模预算另有 `scale` 任务（§1.3） |

@@ -32,16 +32,20 @@ export function createLoad<T>(read: () => Promise<T>) {
  * answer, not an error.
  */
 export function createShared<K extends string>() {
-  const read = new Set<K>();
+  let read = new Set<K>();
   return {
     failed: {} as Partial<Record<K, unknown>>,
     /** Read one part; a failure is recorded (if the part was never read) and thrown. */
-    async run(part: K, load: () => Promise<unknown>): Promise<void> {
+    async run<T>(part: K, load: () => Promise<T>, apply?: (value: T) => void): Promise<void> {
+      const owner = read;
       try {
-        await load();
+        const value = await load();
+        if (owner !== read) return;
+        apply?.(value);
         read.add(part);
         delete this.failed[part];
       } catch (error) {
+        if (owner !== read) return;
         if (!read.has(part)) this.failed[part] = error;
         throw error;
       }
@@ -53,7 +57,7 @@ export function createShared<K extends string>() {
     },
     /** Signed out: nothing read for the last session counts for the next one. */
     reset(): void {
-      read.clear();
+      read = new Set<K>();
       this.failed = {};
     },
   };

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { api } from '../../lib/api/client';
+  import { api, sessionEpoch } from '../../lib/api/client';
   import type { Folder } from '../../lib/api/types';
   import { errorText } from '../../lib/errors';
   import { tr } from '../../lib/i18n.svelte';
@@ -23,15 +23,17 @@
   let newName = $state('');
   let nameMissing = $state(false);
 
+  const epoch = sessionEpoch;
+
   async function run(fn: () => Promise<unknown>): Promise<boolean> {
     try {
       await fn();
-      return true;
+      return epoch === sessionEpoch;
     } catch (e) {
-      toast(errorText(e));
+      if (epoch === sessionEpoch) toast(errorText(e));
       return false;
     } finally {
-      await data.loadFolders();
+      if (epoch === sessionEpoch) await data.loadFolders();
     }
   }
   function create(ev: SubmitEvent): void {
@@ -42,7 +44,7 @@
         await api<Folder>('POST', '/folders', { name: name.trim() });
         name = '';
         v.reset();
-        await data.loadFolders();
+        if (epoch === sessionEpoch) await data.loadFolders();
       } catch (e) {
         v.fail('new-folder', errorText(e));
       }
@@ -74,9 +76,9 @@
   // if it cannot be saved the list goes back to the order the server last confirmed.
   const reorder = optimistic<Folder[]>({
     read: () => data.folders,
-    write: (list) => (data.folders = list),
-    save: (list) => api('PUT', '/folders/order', { ids: list.map((f) => f.id) }),
-    failed: (e) => toast(errorText(e)),
+    write: (list) => { if (epoch === sessionEpoch) data.folders = list; },
+    save: (list) => epoch === sessionEpoch ? api('PUT', '/folders/order', { ids: list.map((f) => f.id) }) : Promise.resolve(list),
+    failed: (e) => { if (epoch === sessionEpoch) toast(errorText(e)); },
   });
   function move(i: number, d: -1 | 1, el: HTMLButtonElement): void {
     const list = [...data.folders];
@@ -87,7 +89,7 @@
   }
   // The row going away is the result; nothing else is said on screen.
   async function remove(f: Folder, i: number): Promise<void> {
-    if (!(await run(() => api('DELETE', `/folders/${f.id}`)))) return;
+    if (!(await run(() => api('DELETE', `/folders/${f.id}`))) || epoch !== sessionEpoch) return;
     await data.loadFeeds();
     announce(tr('已删除文件夹 {name}', { name: f.name }));
     const n = data.folders[Math.min(i, data.folders.length - 1)];

@@ -1,9 +1,9 @@
 // Subscriptions, folders, unread counters and settings shared by all views.
 
-import { api } from '../api/client';
+import { api, sessionEpoch } from '../api/client';
 import type { Counters, Feed, Folder, Proxy, Settings, SystemStatus } from '../api/types';
 import { latest } from '../model/async.ts';
-import { hasProblem } from '../model/feeds.ts';
+import { bucketFeeds, hasProblem } from '../model/feeds.ts';
 import { createShared } from '../model/load.ts';
 
 /** The parts of the shared data; a view names the ones it needs (`failure`). */
@@ -26,6 +26,7 @@ class Data {
 
   feedById = $derived(new Map(this.feeds.map((f) => [f.id, f])));
   folderById = $derived(new Map(this.folders.map((f) => [f.id, f])));
+  #feedsByFolder = $derived(bucketFeeds(this.feeds));
   /** Feeds that failed their last fetch or were paused. */
   problems = $derived(this.feeds.filter(hasProblem));
 
@@ -52,12 +53,19 @@ class Data {
   /** Signed out: what was read for that session is gone. */
   reset(): void {
     this.#shared.reset();
+    this.#watch = 0;
+    this.#gone.clear();
+    this.feeds = [];
+    this.folders = [];
+    this.proxies = [];
+    this.settings = null;
+    this.unread = this.starred = 0;
+    this.feedUnread = {};
+    this.folderUnread = {};
   }
 
   async loadProxies(): Promise<void> {
-    await this.#shared.run('proxies', async () => {
-      this.proxies = await api<Proxy[]>('GET', '/proxies');
-    });
+    await this.#shared.run('proxies', () => api<Proxy[]>('GET', '/proxies'), (value) => (this.proxies = value));
   }
 
   /** 0: idle, 1: following queued fetches, 2: asked again meanwhile. */
@@ -73,23 +81,26 @@ class Data {
       return;
     }
     this.#watch = 1;
+    const epoch = sessionEpoch;
     void (async () => {
       try {
         let until = Date.now() + WATCH_MAX;
         for (let busy = true; busy && Date.now() < until; ) {
           await new Promise((r) => setTimeout(r, WATCH_EVERY));
+          if (epoch !== sessionEpoch) return;
           if (this.#watch === 2) until = Date.now() + WATCH_MAX;
           const again = this.#watch === 2;
           this.#watch = 1;
           const st = await api<SystemStatus>('GET', '/system/status');
+          if (epoch !== sessionEpoch) return;
           await this.loadFeeds();
           busy = again || st.fetching + st.queued > 0;
         }
-        await this.loadCounters();
+        if (epoch === sessionEpoch) await this.loadCounters();
       } catch {
         // signed out or offline: the next reload catches up
       } finally {
-        this.#watch = 0;
+        if (epoch === sessionEpoch) this.#watch = 0;
       }
     })();
   }
@@ -99,6 +110,12 @@ class Data {
     const i = this.feeds.findIndex((x) => x.id === f.id);
     if (i >= 0) this.feeds[i] = f;
     else this.feeds.push(f);
+  }
+
+  putFeeds(updates: Feed[]): void {
+    const byId = new Map(this.feeds.map((f) => [f.id, f]));
+    for (const feed of updates) byId.set(feed.id, feed);
+    this.feeds = [...byId.values()];
   }
 
   /** Unsubscribed feeds: gone from the list now, and from any list that was requested before they went. */
@@ -113,29 +130,23 @@ class Data {
   #counterLoads = latest();
 
   async loadFolders(): Promise<void> {
-    await this.#shared.run('folders', async () => {
-      this.folders = await api<Folder[]>('GET', '/folders');
-    });
+    await this.#shared.run('folders', () => api<Folder[]>('GET', '/folders'), (value) => (this.folders = value));
   }
 
   async loadFeeds(): Promise<void> {
     const current = this.#feedLoads.begin();
-    await this.#shared.run('feeds', async () => {
-      const feeds = await api<Feed[]>('GET', '/feeds');
+    await this.#shared.run('feeds', () => api<Feed[]>('GET', '/feeds'), (feeds) => {
       if (current()) this.feeds = feeds.filter((f) => !this.#gone.has(f.id));
     });
   }
 
   async loadSettings(): Promise<void> {
-    await this.#shared.run('settings', async () => {
-      this.settings = await api<Settings>('GET', '/settings');
-    });
+    await this.#shared.run('settings', () => api<Settings>('GET', '/settings'), (value) => (this.settings = value));
   }
 
   async loadCounters(): Promise<void> {
     const current = this.#counterLoads.begin();
-    await this.#shared.run('counters', async () => {
-      const c = await api<Counters>('GET', '/counters');
+    await this.#shared.run('counters', () => api<Counters>('GET', '/counters'), (c) => {
       if (!current()) return;
       this.unread = c.unread;
       this.starred = c.starred;
@@ -145,7 +156,7 @@ class Data {
   }
 
   feedsIn(folderId: number | null): Feed[] {
-    return this.feeds.filter((f) => f.folder_id === folderId);
+    return this.#feedsByFolder.get(folderId) ?? [];
   }
 
   /** Optimistic counter update when one entry changes read state. */

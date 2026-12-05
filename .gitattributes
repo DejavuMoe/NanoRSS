@@ -3,6 +3,4 @@
 *.png binary
 
 # GitHub language statistics count only the product (src/, web/, migrations/).
-.agents/** linguist-vendored
-designs/** linguist-documentation
 docs/** linguist-documentation

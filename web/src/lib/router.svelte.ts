@@ -19,6 +19,7 @@ class Router {
   search = $state(location.search);
   /** Path before the latest navigation (for focus placement). */
   from = '';
+  revision = 0;
 
   constructor() {
     window.addEventListener('popstate', () => this.go(location.pathname, () => undefined));
@@ -41,6 +42,7 @@ class Router {
     const run = async (): Promise<void> => {
       write();
       this.from = before;
+      this.revision++;
       this.path = location.pathname;
       this.search = location.search;
       await tick();

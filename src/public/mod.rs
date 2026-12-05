@@ -570,12 +570,12 @@ pub fn entry_html(v: &View<'_>, e: &PublicEntry, newer: Option<&PublicEntry>, ol
             write!(out, "<a class=\"entry__orig\" href=\"{}\" {OUT}>{}{ICON_EXTERNAL}</a>", escape(u), escape(&host));
     }
     out.push_str("</p>\n</header>\n");
-    let summary = || e.summary_text.as_deref().map(|s| format!("<p>{}</p>", escape(s)));
+    let summary = || e.summary_text.as_deref().map(|s| std::borrow::Cow::Owned(format!("<p>{}</p>", escape(s))));
     let body = match v.show() {
         ShowContent::Title => None,
         ShowContent::Summary => summary(),
         // Sanitized with ammonia before storage (docs/design.md §5.4).
-        ShowContent::Full => e.content_html.clone().or_else(summary),
+        ShowContent::Full => e.content_html.as_deref().map(std::borrow::Cow::Borrowed).or_else(summary),
     };
     if let Some(b) = body {
         let _ = writeln!(out, "<div class=\"prose\" dir=\"auto\">{b}</div>");
@@ -705,54 +705,98 @@ pub fn atom(v: &View<'_>) -> String {
 
 // ---- JSON Feed 1.1 ----
 
+// Written straight from the entries, borrowed: up to `max_items` bodies are not copied into a value tree first. Keys
+// are declared in alphabetical order, the order the output has always had.
+
+#[derive(serde::Serialize)]
+struct JsonFeed<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<&'a str>,
+    feed_url: String,
+    home_page_url: &'a str,
+    items: JsonItems<'a>,
+    title: &'a str,
+    version: &'static str,
+}
+
+struct JsonItems<'a>(&'a View<'a>);
+
+impl serde::Serialize for JsonItems<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let v = self.0;
+        s.collect_seq(v.entries.iter().map(|e| {
+            // One of content_html / content_text is required.
+            let (content_html, content_text) = match (v.show(), &e.content_html, &e.summary_text) {
+                (ShowContent::Full, Some(h), _) => (Some(h.as_str()), None),
+                (ShowContent::Summary | ShowContent::Full, _, Some(s)) => (None, Some(s.as_str())),
+                _ => (None, Some(e.title.as_str())),
+            };
+            JsonItem {
+                nanorss: JsonExtension {
+                    source: JsonSource { home_page_url: v.site_url(&e.source), title: &e.source.title },
+                },
+                authors: e.author.as_deref().map(|name| [JsonAuthor { name }]),
+                content_html,
+                content_text,
+                date_modified: e.updated_at.map(rfc3339),
+                date_published: e.published_at.map(rfc3339),
+                id: item_id(e),
+                title: &e.title,
+                url: link(e),
+            }
+        }))
+    }
+}
+
+#[derive(serde::Serialize)]
+struct JsonItem<'a> {
+    #[serde(rename = "_nanorss")]
+    nanorss: JsonExtension<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    authors: Option<[JsonAuthor<'a>; 1]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content_html: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content_text: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    date_modified: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    date_published: Option<String>,
+    id: String,
+    title: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<&'a str>,
+}
+
+#[derive(serde::Serialize)]
+struct JsonAuthor<'a> {
+    name: &'a str,
+}
+
+#[derive(serde::Serialize)]
+struct JsonExtension<'a> {
+    source: JsonSource<'a>,
+}
+
+#[derive(serde::Serialize)]
+struct JsonSource<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    home_page_url: Option<&'a str>,
+    title: &'a str,
+}
+
 pub fn json(v: &View<'_>) -> String {
     let c = &v.collection.settings;
     let home = v.home();
-    let items: Vec<serde_json::Value> = v
-        .entries
-        .iter()
-        .map(|e| {
-            let mut item = serde_json::json!({ "id": item_id(e), "title": e.title });
-            let obj = item.as_object_mut().expect("json object");
-            if let Some(u) = link(e) {
-                obj.insert("url".into(), u.into());
-            }
-            // One of content_html / content_text is required.
-            match (v.show(), &e.content_html, &e.summary_text) {
-                (ShowContent::Full, Some(h), _) => obj.insert("content_html".into(), h.as_str().into()),
-                (ShowContent::Summary | ShowContent::Full, _, Some(s)) => {
-                    obj.insert("content_text".into(), s.as_str().into())
-                }
-                _ => obj.insert("content_text".into(), e.title.as_str().into()),
-            };
-            if let Some(at) = e.published_at {
-                obj.insert("date_published".into(), rfc3339(at).into());
-            }
-            if let Some(at) = e.updated_at {
-                obj.insert("date_modified".into(), rfc3339(at).into());
-            }
-            if let Some(a) = &e.author {
-                obj.insert("authors".into(), serde_json::json!([{ "name": a }]));
-            }
-            let mut source = serde_json::json!({ "title": e.source.title });
-            if let Some(site) = v.site_url(&e.source) {
-                source["home_page_url"] = site.into();
-            }
-            obj.insert("_nanorss".into(), serde_json::json!({ "source": source }));
-            item
-        })
-        .collect();
-    let mut feed = serde_json::json!({
-        "version": "https://jsonfeed.org/version/1.1",
-        "title": c.title,
-        "home_page_url": home,
-        "feed_url": format!("{home}/feed.json"),
-        "items": items,
-    });
-    if let Some(d) = &c.description {
-        feed["description"] = d.as_str().into();
-    }
-    feed.to_string()
+    let feed = JsonFeed {
+        description: c.description.as_deref(),
+        feed_url: format!("{home}/feed.json"),
+        home_page_url: &home,
+        items: JsonItems(v),
+        title: &c.title,
+        version: "https://jsonfeed.org/version/1.1",
+    };
+    serde_json::to_string(&feed).expect("JSON Feed has only string keys")
 }
 
 // ---- OPML ----

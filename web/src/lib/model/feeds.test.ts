@@ -15,6 +15,7 @@ import {
   moved,
   network,
   networkValue,
+  bucketFeeds,
   problemIds,
   refetches,
   resubscription,
@@ -83,13 +84,16 @@ test('the folder filter and the search box narrow whichever tab is open', () => 
 /* ---------- grouping and picking ---------- */
 
 test('groups follow the order of the folders, then the feeds without one', () => {
-  const feeds = [feed(1, { folder_id: 7 }), feed(2), feed(3, { folder_id: 5 }), feed(4, { folder_id: 7 })];
+  const feeds = [feed(1, { folder_id: 7 }), feed(2), feed(3, { folder_id: 5 }), feed(4, { folder_id: 7 }), feed(5, { folder_id: 8 }), feed(6)];
+  const buckets = bucketFeeds(feeds);
+  assert.deepEqual(ids(buckets.get(8)!), [5]);
+  assert.equal(buckets.has(9), false);
   const g = grouped([{ id: 5, name: 'Design' }, { id: 7, name: 'Tech' }, { id: 9, name: 'Empty' }], feeds, 'No folder');
   assert.deepEqual(g.map((x) => [x.key, x.name, ids(x.feeds)]), [
     ['5', 'Design', [3]],
     ['7', 'Tech', [1, 4]],
     ['9', 'Empty', []],
-    ['none', 'No folder', [2]],
+    ['none', 'No folder', [2, 6]],
   ]);
 });
 

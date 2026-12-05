@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api } from '../../lib/api/client';
+  import { api, sessionEpoch } from '../../lib/api/client';
   import type { Backup, Settings, SystemStatus } from '../../lib/api/types';
   import { errorDetail, errorText } from '../../lib/errors';
   import { bytes, dateTime } from '../../lib/format';
@@ -63,16 +63,19 @@
 
   function save(): void {
     if (!v.check(root)) return;
+    const epoch = sessionEpoch;
     void saving.run(async () => {
       try {
         const rerouted = s.proxy !== base.proxy || s.user_agent.trim() !== base.user_agent;
-        data.settings = await api<Settings>('PATCH', '/settings', settingsPatch(s));
+        const saved = await api<Settings>('PATCH', '/settings', settingsPatch(s));
+        if (epoch !== sessionEpoch) return;
+        data.settings = saved;
         // a new default network or User-Agent makes the server retry the feeds that were failing
         if (rerouted) data.watchFetches();
         s = settingsForm(data.settings);
         saveText?.focus();
       } catch (e) {
-        toast(errorText(e));
+        if (epoch === sessionEpoch) toast(errorText(e));
       }
     });
   }
