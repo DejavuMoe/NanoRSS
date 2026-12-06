@@ -341,7 +341,7 @@ flowchart LR
   gate -- "tag vX.Y.Z" --> ghrel["GitHub Release: binaries, checksums, bilingual notes"]
 ```
 
-Pull requests build with a faster link profile. `master` and tags build the fully optimised release binary. A separate workflow runs CodeQL code scanning on pull requests, `master` and weekly.
+A separate workflow runs CodeQL code scanning on pull requests, `master` and weekly.
 
 Stack: Rust (axum · rusqlite · reqwest · ammonia · feed-rs) and a Svelte 5 SPA (Vite · TypeScript). Read [`CONTRIBUTING.md`](CONTRIBUTING.md) (workflow, tests, releases) and [`AGENTS.md`](AGENTS.md) before contributing; the test strategy is in [`docs/testing.md`](docs/testing.md). Report vulnerabilities privately as described in [`SECURITY.md`](SECURITY.md). Changes are listed in [`CHANGELOG.md`](CHANGELOG.md).
 

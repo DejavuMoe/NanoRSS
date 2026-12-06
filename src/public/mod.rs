@@ -161,6 +161,36 @@ impl View<'_> {
     }
 }
 
+/// Room for a document listing `v.entries`: its chrome and markup, plus each entry's text and the body it shows,
+/// times `escaped` (in percent) for documents that escape bodies again. A page of full articles no longer regrows
+/// (and copies) its buffer several times on the way.
+fn capacity(v: &View<'_>, escaped: usize) -> usize {
+    let show = v.show();
+    let per_entry: usize = v
+        .entries
+        .iter()
+        .map(|e| {
+            let text = e.title.len() + e.source.title.len() + e.url.as_ref().map_or(0, String::len);
+            let body = match show {
+                ShowContent::Title => 0,
+                ShowContent::Summary => e.summary_text.as_ref().map_or(0, String::len),
+                ShowContent::Full => body_len(e) * escaped / 100,
+            };
+            ENTRY_MARKUP + text + body
+        })
+        .sum();
+    PAGE_MARKUP + per_entry
+}
+
+/// Length of the body a full view shows: the content, else the summary.
+fn body_len(e: &PublicEntry) -> usize {
+    e.content_html.as_ref().or(e.summary_text.as_ref()).map_or(0, String::len)
+}
+
+/// Markup around the entries of a page or feed, and around one entry, in bytes (a little over what they take).
+const PAGE_MARKUP: usize = 6 * 1024;
+const ENTRY_MARKUP: usize = 768;
+
 fn entry_updated(e: &PublicEntry) -> i64 {
     e.updated_at.or(e.published_at).unwrap_or(e.sort_at)
 }
@@ -409,7 +439,7 @@ pub fn html(v: &View<'_>) -> String {
     let title = escape(c.title.as_str());
     let home = v.home();
     let [_, pagination, older, untitled, empty, _] = v.lang.text();
-    let mut out = String::with_capacity(16 * 1024);
+    let mut out = String::with_capacity(capacity(v, 100));
     v.open(&mut out, &title);
     out.push_str("<header class=\"pub__head\">\n<div class=\"pub__brand\">\n");
     let _ = writeln!(out, "<h1 dir=\"auto\"><a href=\"{home}\">{title}</a></h1>");
@@ -506,16 +536,21 @@ fn row(out: &mut String, v: &View<'_>, e: &PublicEntry, untitled: &str) {
         (None, None) => out.push_str(&et),
     }
     out.push_str("</h3>\n");
-    let summary = e.summary_text.as_deref().map(|s| format!("<p class=\"row__sum\" dir=\"auto\">{}</p>\n", escape(s)));
+    // Written only where it is shown: no throwaway string per row.
+    let summary = |out: &mut String| {
+        if let Some(s) = &e.summary_text {
+            let _ = writeln!(out, "<p class=\"row__sum\" dir=\"auto\">{}</p>", escape(s.as_str()));
+        }
+    };
     match v.show() {
         ShowContent::Title => {}
-        ShowContent::Summary => out.push_str(summary.as_deref().unwrap_or_default()),
+        ShowContent::Summary => summary(out),
         // Sanitized with ammonia before storage (docs/design.md §5.4).
         ShowContent::Full => match &e.content_html {
             Some(h) => {
                 let _ = writeln!(out, "<div class=\"row__content\" dir=\"auto\">{h}</div>");
             }
-            None => out.push_str(summary.as_deref().unwrap_or_default()),
+            None => summary(out),
         },
     }
     out.push_str("</div>\n</li>\n");
@@ -532,7 +567,7 @@ pub fn entry_html(v: &View<'_>, e: &PublicEntry, newer: Option<&PublicEntry>, ol
     let [nav_label, prev_label, next_label, none_label] = v.lang.entry_text();
     let blank = e.title.trim().is_empty();
     let et = if blank { untitled.into() } else { escape(e.title.as_str()) };
-    let mut out = String::with_capacity(16 * 1024);
+    let mut out = String::with_capacity(PAGE_MARKUP + 2 * ENTRY_MARKUP + 2 * e.title.len() + body_len(e));
     v.open(&mut out, &format!("{et} · {name}"));
     let _ = writeln!(
         out,
@@ -612,7 +647,7 @@ pub fn entry_html(v: &View<'_>, e: &PublicEntry, newer: Option<&PublicEntry>, ol
 pub fn rss(v: &View<'_>) -> String {
     let c = &v.collection.settings;
     let home = v.home();
-    let mut out = String::with_capacity(16 * 1024);
+    let mut out = String::with_capacity(capacity(v, 125));
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     out.push_str("<rss version=\"2.0\" xmlns:atom=\"http://www.w3.org/2005/Atom\">\n<channel>\n");
     let _ = writeln!(out, "<title>{}</title>", escape(c.title.as_str()));
@@ -658,7 +693,7 @@ pub fn atom(v: &View<'_>) -> String {
     let c = &v.collection.settings;
     let home = v.home();
     let title = escape(c.title.as_str());
-    let mut out = String::with_capacity(16 * 1024);
+    let mut out = String::with_capacity(capacity(v, 125));
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<feed xmlns=\"http://www.w3.org/2005/Atom\">\n");
     let _ = writeln!(out, "<id>{home}</id>\n<title>{title}</title>");
     if let Some(d) = &c.description {

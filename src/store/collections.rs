@@ -261,34 +261,48 @@ pub struct PublicFeed {
     pub site_url: Option<String>,
 }
 
-/// Entries sharing one `sort_at` (a page boundary inside such a group is
+/// Entries sharing one `sort_at` that are searched for an identity (a page boundary inside such a group is
 /// resolved by identity); bounded for safety.
 const MAX_TIES: i64 = 5000;
 
-/// Entries of the collection's visible members with `sort_at {cond} at`,
-/// newest first (or oldest first with `asc`). `content_html` is read only
-/// for `show = full`, the one mode that shows it: bodies are up to 1 MiB each.
+/// Which side of a `(sort_at, id)` position [`select`] reads.
+#[derive(Clone, Copy)]
+enum Side {
+    /// Listed after it (older), newest first.
+    Older,
+    /// Listed before it (newer), oldest first.
+    Newer,
+    /// The entry at the position itself.
+    At,
+}
+
+/// Up to `n` entries of the collection's visible members on `side` of the list position `(at, id)`, in the order
+/// that side is walked. `content_html` is read only for `show = full`, the one mode that shows it: bodies are up to
+/// 1 MiB each.
 fn select(
     conn: &Connection,
     collection_id: i64,
     show: ShowContent,
-    cond: &str,
-    at: i64,
+    side: Side,
+    (at, id): (i64, i64),
     n: i64,
-    asc: bool,
 ) -> anyhow::Result<Vec<PublicEntry>> {
-    let order = if asc { "ASC" } else { "DESC" };
+    let (cond, order) = match side {
+        Side::Older => ("<", "DESC"),
+        Side::Newer => (">", "ASC"),
+        Side::At => ("=", "DESC"),
+    };
     let content = if show == ShowContent::Full { "e.content_html" } else { "NULL" };
     let mut st = conn.prepare_cached(&format!(
         "{MEMBERS}
          SELECT e.dedupe_key, e.url, e.title, e.author, e.summary_text, {content}, e.published_at,
                 e.updated_at, e.sort_at, COALESCE(f.user_title, f.title), f.url, f.site_url
          FROM entries e JOIN visible v ON v.feed_id = e.feed_id JOIN feeds f ON f.id = e.feed_id
-         WHERE e.sort_at {cond} ?2
+         WHERE (e.sort_at, e.id) {cond} (?2, ?3)
          ORDER BY e.sort_at {order}, e.id {order}
-         LIMIT ?3"
+         LIMIT ?4"
     ))?;
-    let rows = st.query_map(params![collection_id, at, n], |r| {
+    let rows = st.query_map(params![collection_id, at, id, n], |r| {
         let dedupe_key: String = r.get(0)?;
         let feed_url: String = r.get(10)?;
         Ok(PublicEntry {
@@ -307,6 +321,27 @@ fn select(
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// Row id of the visible entry with `sort_at = at` and identity `ident`, if any. Reads only what an identity is made
+/// of (no titles, summaries or bodies) and stops at the match, so a page boundary inside a large group of entries
+/// sharing one timestamp costs a few short rows per entry, not up to [`MAX_TIES`] full ones.
+fn find_tie(conn: &Connection, collection_id: i64, at: i64, ident: &str) -> anyhow::Result<Option<i64>> {
+    let mut st = conn.prepare_cached(&format!(
+        "{MEMBERS}
+         SELECT e.id, e.dedupe_key, f.url
+         FROM entries e JOIN visible v ON v.feed_id = e.feed_id JOIN feeds f ON f.id = e.feed_id
+         WHERE e.sort_at = ?2
+         ORDER BY e.id DESC
+         LIMIT ?3"
+    ))?;
+    let mut rows = st.query(params![collection_id, at, MAX_TIES])?;
+    while let Some(r) = rows.next()? {
+        if identity(r.get_ref(2)?.as_str()?, r.get_ref(1)?.as_str()?) == ident {
+            return Ok(Some(r.get(0)?));
+        }
+    }
+    Ok(None)
+}
+
 /// Newest entries of the collection's visible members. `before` is the
 /// `(sort_at, identity)` of the last entry already shown.
 pub fn entries(
@@ -316,22 +351,12 @@ pub fn entries(
     before: Option<(i64, &str)>,
     limit: usize,
 ) -> anyhow::Result<Vec<PublicEntry>> {
-    let mut out = Vec::with_capacity(limit);
-    let upper = match before {
-        None => i64::MAX,
-        Some((at, ident)) => {
-            let ties = select(conn, collection_id, show, "=", at, MAX_TIES, false)?;
-            if let Some(i) = ties.iter().position(|e| e.identity == ident) {
-                out.extend(ties.into_iter().skip(i + 1).take(limit));
-            }
-            at
-        }
+    // `(at, i64::MIN)` is the position before every entry of `at`: an unknown identity skips its whole group.
+    let position = match before {
+        None => (i64::MAX, i64::MIN),
+        Some((at, ident)) => (at, find_tie(conn, collection_id, at, ident)?.unwrap_or(i64::MIN)),
     };
-    if out.len() < limit {
-        let more = select(conn, collection_id, show, "<", upper, (limit - out.len()) as i64, false)?;
-        out.extend(more);
-    }
-    Ok(out)
+    select(conn, collection_id, show, Side::Older, position, limit as i64)
 }
 
 /// One visible entry, found by `(sort_at, identity)`.
@@ -345,7 +370,8 @@ pub struct Located {
 }
 
 /// An entry of the collection with its neighbours in list order, or `None`
-/// when it is not (or no longer) visible there.
+/// when it is not (or no longer) visible there. The identity is resolved on metadata alone; only the entry and its
+/// two neighbours are read in full.
 pub fn locate(
     conn: &Connection,
     collection_id: i64,
@@ -353,17 +379,10 @@ pub fn locate(
     at: i64,
     ident: &str,
 ) -> anyhow::Result<Option<Located>> {
-    let mut ties = select(conn, collection_id, show, "=", at, MAX_TIES, false)?;
-    let Some(i) = ties.iter().position(|e| e.identity == ident) else { return Ok(None) };
-    let older = match ties.get(i + 1) {
-        Some(e) => Some(e.clone()),
-        None => select(conn, collection_id, show, "<", at, 1, false)?.pop(),
-    };
-    let newer = match i.checked_sub(1) {
-        Some(j) => Some(ties[j].clone()),
-        None => select(conn, collection_id, show, ">", at, 1, true)?.pop(),
-    };
-    let entry = ties.swap_remove(i);
+    let Some(id) = find_tie(conn, collection_id, at, ident)? else { return Ok(None) };
+    let Some(entry) = select(conn, collection_id, show, Side::At, (at, id), 1)?.pop() else { return Ok(None) };
+    let older = select(conn, collection_id, show, Side::Older, (at, id), 1)?.pop();
+    let newer = select(conn, collection_id, show, Side::Newer, (at, id), 1)?.pop();
     Ok(Some(Located { newer, entry, older }))
 }
 
@@ -385,4 +404,95 @@ fn identity(feed_url: &str, dedupe_key: &str) -> String {
     use ring::digest::{SHA256, digest};
     let d = digest(&SHA256, format!("{feed_url}\n{dedupe_key}").as_bytes());
     crate::hex(&d.as_ref()[..16])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A collection of feeds 1 and 2 (feed 3 is not a member) whose entries take their `sort_at` from `times`, so
+    /// equal values make groups of ties.
+    fn seeded(times: &[i64]) -> Connection {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::store::migrate::run(&mut conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO feeds (id, kind, url, title, next_fetch_at, created_at, updated_at) VALUES
+               (1, 'feed', 'https://a.example/rss', 'A', 1, 1, 1),
+               (2, 'feed', 'https://b.example/rss', 'B', 1, 1, 1),
+               (3, 'feed', 'https://c.example/rss', 'C', 1, 1, 1);
+             INSERT INTO collections (id, slug, title, enabled, show_content, created_at, updated_at)
+               VALUES (1, 'c', 'C', 1, 'full', 1, 1);
+             INSERT INTO collection_feeds (collection_id, feed_id) VALUES (1, 1), (1, 2);",
+        )
+        .unwrap();
+        for (i, at) in times.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO entries (feed_id, dedupe_key, title, content_html, content_hash, first_seen_at, sort_at)
+                 VALUES (?1, ?2, ?2, ?3, x'00', ?4, ?4)",
+                params![(i % 3 + 1) as i64, format!("k{i}"), format!("<p>body {i}</p>"), at],
+            )
+            .unwrap();
+        }
+        conn
+    }
+
+    /// Every visible entry in list order, read in one go: the reference for paging and neighbours.
+    fn everything(conn: &Connection) -> Vec<PublicEntry> {
+        entries(conn, 1, ShowContent::Full, None, 10_000).unwrap()
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(48))]
+
+        /// Whatever the ties, paging by `(sort_at, identity)` visits every visible entry once, in list order, and
+        /// every entry is located with the neighbours the list gives it, bodies included.
+        #[test]
+        fn paging_and_neighbours_follow_list_order(
+            times in proptest::collection::vec(0i64..6, 0..40),
+            page in 1usize..5,
+        ) {
+            let conn = seeded(&times);
+            let all = everything(&conn);
+            proptest::prop_assert_eq!(all.len(), times.iter().enumerate().filter(|(i, _)| i % 3 != 2).count());
+            proptest::prop_assert!(all.windows(2).all(|w| w[0].sort_at >= w[1].sort_at));
+            let own_body = |e: &PublicEntry| e.content_html.clone() == Some(format!("<p>body {}</p>", &e.title[1..]));
+            proptest::prop_assert!(all.iter().all(own_body));
+
+            let mut paged = Vec::new();
+            let mut before: Option<(i64, String)> = None;
+            loop {
+                let cursor = before.as_ref().map(|(at, ident)| (*at, ident.as_str()));
+                let got = entries(&conn, 1, ShowContent::Full, cursor, page).unwrap();
+                proptest::prop_assert!(got.len() <= page);
+                let Some(last) = got.last() else { break };
+                before = Some((last.sort_at, last.identity.clone()));
+                paged.extend(got);
+            }
+            proptest::prop_assert_eq!(&paged, &all);
+
+            for (i, e) in all.iter().enumerate() {
+                let found = locate(&conn, 1, ShowContent::Full, e.sort_at, &e.identity).unwrap().unwrap();
+                proptest::prop_assert_eq!(&found.entry, e);
+                proptest::prop_assert_eq!(found.newer.as_ref(), i.checked_sub(1).map(|j| &all[j]));
+                proptest::prop_assert_eq!(found.older.as_ref(), all.get(i + 1));
+            }
+        }
+    }
+
+    /// An identity that is not (or no longer) in the collection locates nothing, and a page after it starts below
+    /// its whole timestamp group.
+    #[test]
+    fn unknown_identities() {
+        let conn = seeded(&[5, 5, 4, 4, 3]);
+        let unknown = "0".repeat(32);
+        assert!(locate(&conn, 1, ShowContent::Full, 5, &unknown).unwrap().is_none());
+        // Entry k2 belongs to feed 3, outside the collection: its identity is not visible here.
+        let hidden = identity("https://c.example/rss", "k2");
+        assert!(locate(&conn, 1, ShowContent::Full, 4, &hidden).unwrap().is_none());
+        let after = entries(&conn, 1, ShowContent::Full, Some((5, &unknown)), 10).unwrap();
+        assert!(after.iter().all(|e| e.sort_at < 5), "{after:?}");
+        assert_eq!(after.len(), 2);
+        // Summary mode never reads bodies.
+        assert!(entries(&conn, 1, ShowContent::Summary, None, 10).unwrap().iter().all(|e| e.content_html.is_none()));
+    }
 }

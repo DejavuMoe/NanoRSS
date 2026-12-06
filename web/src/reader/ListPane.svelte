@@ -169,7 +169,7 @@
             <span class="status status--ok"><span class="status__dot" aria-hidden="true"></span>{flashes[`f${feed.id}`]}</span>
           {:else}
             {@const status = feedStatus(feed)}
-            <span class={STATUS_CLASS[status.kind]}><span class="status__dot" aria-hidden="true"></span><span class="status__text">{status.text}</span></span>
+            <span class="status {STATUS_CLASS[status.kind]}"><span class="status__dot" aria-hidden="true"></span><span class="status__text">{status.text}</span></span>
           {/if}
         </div>
       {/if}

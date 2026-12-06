@@ -4,6 +4,7 @@
   import type { Proxy, ProxyScheme, ProxyTest } from '../../lib/api/types';
   import { errorText } from '../../lib/errors';
   import { tr } from '../../lib/i18n.svelte';
+  import { CLOSED, closedFor, editingId, toggleProxyEditor, type ProxyEditor } from '../../lib/model/ops.ts';
   import { proxyBody, proxyForm } from '../../lib/model/proxies.ts';
   import { data } from '../../lib/stores/data.svelte';
   import { Task } from '../../lib/task.svelte';
@@ -28,13 +29,12 @@
   ];
   const v = new Validator();
   let form = $state<HTMLFormElement>();
-  // null: closed; 0: adding; id: editing that proxy
-  let editing = $state<number | null>(null);
+  let editor = $state<ProxyEditor>(CLOSED);
   let f = $state(proxyForm(null));
   // A stored password is never shown, so its box starts empty and an empty box means "keep it". Removing it is
   // asked for with a button of its own: the box is then off, and nothing is sent before Save.
   let clearing = $state(false);
-  const hasPassword = $derived(data.proxies.some((p) => p.id === editing && p.has_password));
+  const hasPassword = $derived(data.proxies.some((p) => p.id === editingId(editor) && p.has_password));
   const saving = new Task();
   let tests = $state<Record<number, ProxyTest | 'running'>>({});
   let blocked = $state<number | null>(null);
@@ -44,12 +44,10 @@
   onMount(reload);
 
   async function openForm(p: Proxy | null): Promise<void> {
-    if (editing != null && editing === (p?.id ?? 0)) {
-      editing = null;
-      return;
-    }
+    const next = toggleProxyEditor(editor, p ? { is: 'edit', id: p.id } : { is: 'create' });
+    editor = next;
+    if (next.is === 'closed') return;
     v.reset();
-    editing = p?.id ?? 0;
     f = proxyForm(p);
     clearing = false;
     await tick();
@@ -59,18 +57,21 @@
     ev.preventDefault();
     if (!v.check(form)) return;
     const body = proxyBody(f, clearing);
+    // the form as it was submitted: the editor may be switched to another proxy while the server answers
+    const at = editor;
     const epoch = sessionEpoch;
     void saving.run(async () => {
       try {
-        if (editing) {
-          await api<Proxy>('PATCH', `/proxies/${editing}`, body);
+        if (at.is === 'edit') {
+          await api<Proxy>('PATCH', `/proxies/${at.id}`, body);
           if (epoch !== sessionEpoch) return;
           // an edited proxy makes the server retry the feeds that were failing; an earlier test was of the old one
           data.watchFetches();
-          delete tests[editing];
+          delete tests[at.id];
         } else await api<Proxy>('POST', '/proxies', body);
         if (epoch !== sessionEpoch) return;
-        editing = null;
+        // the form that was saved closes; one opened meanwhile (another proxy, or a new one) is not its to close
+        editor = closedFor(editor, at);
         await reload();
         if (epoch !== sessionEpoch) return;
         announce(tr('已保存'));
@@ -90,7 +91,10 @@
   }
   async function remove(p: Proxy): Promise<void> {
     try {
+      const was = editor;
       await api('DELETE', `/proxies/${p.id}`);
+      // the form of the proxy that is gone closes; any other stays as the user left it
+      if (editingId(was) === p.id) editor = closedFor(editor, was);
       await reload();
       document.querySelector<HTMLElement>('.pagehead__actions .btn')?.focus();
       announce(tr('已删除代理 {name}', { name: p.name }));
@@ -109,14 +113,14 @@
 <PageHead title={tr('代理')} desc={tr('为订阅抓取指定 SOCKS5 或 HTTP 代理')}>
   {#snippet actions()}
     <!-- while a form is open its own button commits it: one primary action on the screen -->
-    <button type="button" class="btn btn--primary" disabled={editing != null} onclick={() => openForm(null)}
+    <button type="button" class="btn btn--primary" disabled={editor.is !== 'closed'} onclick={() => openForm(null)}
       ><Icon id="plus" /><span class="btn__label">{tr('添加代理')}</span></button
     >
   {/snippet}
 </PageHead>
-{#if editing != null}
+{#if editor.is !== 'closed'}
   <form method="post" novalidate class="group" bind:this={form} use:v.attach onsubmit={save}>
-    <div class="group__head"><div class="group__title"><h2>{editing ? tr('编辑代理') : tr('添加代理')}</h2></div></div>
+    <div class="group__head"><div class="group__title"><h2>{editor.is === 'edit' ? tr('编辑代理') : tr('添加代理')}</h2></div></div>
     <div class="group__card">
       <div class="group__body">
         <p class="form__legend">
@@ -140,7 +144,7 @@
           <Field id="px-user" label={tr('用户名')}>
             <input class="input" id="px-user" autocomplete="off" bind:value={f.username} autocorrect="off" autocapitalize="none" spellcheck="false" />
           </Field>
-          <Field id="px-pass" label={tr('密码')} hint={!editing ? tr('加密存储') : clearing ? tr('保存后清除原密码') : tr('留空则保留原密码')}>
+          <Field id="px-pass" label={tr('密码')} hint={editor.is !== 'edit' ? tr('加密存储') : clearing ? tr('保存后清除原密码') : tr('留空则保留原密码')}>
             {#if hasPassword}
               <div class="inlinerow">
                 {@render pass()}
@@ -164,8 +168,8 @@
       <div class="group__foot">
         <p class="group__footnote">{tr('保存后可以在列表中测试连接')}</p>
         <div class="group__actions">
-          <button type="button" class="btn" onclick={() => (editing = null)}>{tr('取消')}</button>
-          <button class="btn btn--primary" aria-busy={saving.busy || undefined}>{editing ? tr('保存') : tr('添加代理')}</button>
+          <button type="button" class="btn" onclick={() => (editor = CLOSED)}>{tr('取消')}</button>
+          <button class="btn btn--primary" aria-busy={saving.busy || undefined}>{editor.is === 'edit' ? tr('保存') : tr('添加代理')}</button>
         </div>
       </div>
     </div>
@@ -198,7 +202,7 @@
       </div>
       <div class="table__actions">
         <IconButton icon="activity" label={tr('测试连接 {name}', { name: p.name })} busy={t === 'running'} onclick={() => test(p)} />
-        <IconButton icon="edit" label={tr('编辑 {name}', { name: p.name })} aria-expanded={editing === p.id} onclick={() => openForm(p)} />
+        <IconButton icon="edit" label={tr('编辑 {name}', { name: p.name })} aria-expanded={editingId(editor) === p.id} onclick={() => openForm(p)} />
         <Confirm
           key="proxy{p.id}"
           cls="iconbtn iconbtn--danger"
@@ -223,7 +227,7 @@
     </li>
   {/each}
 </ul>
-{:else if editing == null}
+{:else if editor.is === 'closed'}
   <div class="empty empty--inline">
     <Icon id="globe" cls="empty__icon" />
     <p class="empty__title">{tr('还没有代理')}</p>

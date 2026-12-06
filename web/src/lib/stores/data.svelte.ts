@@ -5,6 +5,7 @@ import type { Counters, Feed, Folder, Proxy, Settings, SystemStatus } from '../a
 import { latest } from '../model/async.ts';
 import { bucketFeeds, hasProblem } from '../model/feeds.ts';
 import { createShared } from '../model/load.ts';
+import { blocks, live, merged } from '../model/tombstones.ts';
 
 /** The parts of the shared data; a view names the ones it needs (`failure`). */
 export type Part = 'folders' | 'feeds' | 'counters' | 'settings' | 'proxies';
@@ -53,7 +54,7 @@ class Data {
   /** Signed out: what was read for that session is gone. */
   reset(): void {
     this.#shared.reset();
-    this.#watch = 0;
+    this.#watch = 'idle';
     this.#gone.clear();
     this.feeds = [];
     this.folders = [];
@@ -68,61 +69,83 @@ class Data {
     await this.#shared.run('proxies', () => api<Proxy[]>('GET', '/proxies'), (value) => (this.proxies = value));
   }
 
-  /** 0: idle, 1: following queued fetches, 2: asked again meanwhile. */
-  #watch = 0;
+  // a method, so that the state is read afresh after an `await` (the compiler narrows a field read before it)
+  #asked = (): boolean => this.#watch === 'again';
+
+  /** Following queued fetches, and whether another watch was asked for meanwhile. */
+  #watch: 'idle' | 'watching' | 'again' = 'idle';
 
   /**
    * Follow fetches the server runs on its own time (refresh all, a resumed feed, a new route, an import):
    * reload the subscriptions until none is queued, so each one turns to its result without a page reload.
    */
   watchFetches(): void {
-    if (this.#watch) {
-      this.#watch = 2;
+    if (this.#watch !== 'idle') {
+      this.#watch = 'again';
       return;
     }
-    this.#watch = 1;
+    this.#watch = 'watching';
     const epoch = sessionEpoch;
     void (async () => {
+      let asked = false;
       try {
         let until = Date.now() + WATCH_MAX;
-        for (let busy = true; busy && Date.now() < until; ) {
+        for (;;) {
           await new Promise((r) => setTimeout(r, WATCH_EVERY));
           if (epoch !== sessionEpoch) return;
-          if (this.#watch === 2) until = Date.now() + WATCH_MAX;
-          const again = this.#watch === 2;
-          this.#watch = 1;
+          const again = this.#asked();
+          if (again) until = Date.now() + WATCH_MAX;
+          this.#watch = 'watching';
           const st = await api<SystemStatus>('GET', '/system/status');
           if (epoch !== sessionEpoch) return;
           await this.loadFeeds();
-          busy = again || st.fetching + st.queued > 0;
+          if (epoch !== sessionEpoch) return;
+          // a watch asked for while this round ran gets a round of its own, whatever the queue says
+          const newer = this.#asked();
+          if (!(again || newer || st.fetching + st.queued > 0)) break;
+          if (!newer && Date.now() >= until) break;
         }
         if (epoch === sessionEpoch) await this.loadCounters();
       } catch {
         // signed out or offline: the next reload catches up
       } finally {
-        if (epoch === sessionEpoch) this.#watch = 0;
+        if (epoch === sessionEpoch) {
+          asked = this.#asked();
+          this.#watch = 'idle';
+        }
       }
+      // asked for while the counters were read (or after the last round): it must not be lost to the `idle`
+      if (asked && epoch === sessionEpoch) this.watchFetches();
     })();
   }
 
-  /** Replace one feed in place (after an edit or a refresh). */
+  /** Replace one feed in place (after an edit or a refresh). A late answer never brings back an unsubscribed feed. */
   putFeed(f: Feed): void {
+    if (blocks(this.#gone, f)) return;
     const i = this.feeds.findIndex((x) => x.id === f.id);
     if (i >= 0) this.feeds[i] = f;
     else this.feeds.push(f);
   }
 
+  /** Replace several feeds (a bulk change); an unsubscribed one stays gone. */
   putFeeds(updates: Feed[]): void {
-    const byId = new Map(this.feeds.map((f) => [f.id, f]));
-    for (const feed of updates) byId.set(feed.id, feed);
-    this.feeds = [...byId.values()];
+    this.feeds = merged(this.feeds, updates, this.#gone);
+  }
+
+  /**
+   * Feeds the server just created. One that took the id of an unsubscribed feed is told apart by its `created_at`
+   * (see `tombstones.ts`); only a feed with the very same identity, which no answer can tell from the old one, is let in.
+   */
+  addFeeds(created: Feed[]): void {
+    for (const f of created) if (blocks(this.#gone, f)) this.#gone.delete(f.id);
+    this.putFeeds(created);
   }
 
   /** Unsubscribed feeds: gone from the list now, and from any list that was requested before they went. */
-  #gone = new Set<number>();
-  removeFeeds(ids: number[]): void {
-    for (const id of ids) this.#gone.add(id);
-    this.feeds = this.feeds.filter((f) => !this.#gone.has(f.id));
+  #gone = new Map<number, number>();
+  removeFeeds(feeds: readonly Feed[]): void {
+    for (const f of feeds) this.#gone.set(f.id, f.created_at);
+    this.feeds = live(this.feeds, this.#gone);
   }
 
   // Lists are reloaded from several places (a refresh, the fetch watcher, a dialog): the newest request wins.
@@ -136,7 +159,7 @@ class Data {
   async loadFeeds(): Promise<void> {
     const current = this.#feedLoads.begin();
     await this.#shared.run('feeds', () => api<Feed[]>('GET', '/feeds'), (feeds) => {
-      if (current()) this.feeds = feeds.filter((f) => !this.#gone.has(f.id));
+      if (current()) this.feeds = live(feeds, this.#gone);
     });
   }
 

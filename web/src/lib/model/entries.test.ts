@@ -366,3 +366,44 @@ test('mark all read: sends the scope and the newest position seen, then every li
   assert.ok(entries.items.every((e) => e.read));
   assert.equal(counters.recounts, 1);
 });
+
+test('find and indexOf follow the list through every page, reload and reset', async () => {
+  const { entries, call } = harness();
+  const first = entries.load({ view: 'all' });
+  call('GET /entries').resolve(page([5, 6], 'c2'));
+  await first;
+  assert.equal(entries.indexOf(6), 1);
+  assert.equal(entries.indexOf(7), -1);
+  assert.equal(entries.indexOf(null), -1);
+  assert.equal(entries.find(7), undefined);
+  const more = entries.more();
+  call('cursor=c2').resolve(page([6, 7, 8], 'c3'));
+  await more;
+  // the repeated 6 keeps its place; 7 and 8 sit right after it
+  assert.deepEqual([5, 6, 7, 8].map((id) => entries.indexOf(id)), [0, 1, 2, 3]);
+  assert.equal(entries.find(8), entries.items[3]);
+  // a list reloaded in place forgets the old positions
+  const again = entries.load({ view: 'all' }, true);
+  call('GET /entries').resolve(page([8, 9]));
+  await again;
+  assert.deepEqual([5, 8, 9].map((id) => entries.indexOf(id)), [-1, 0, 1]);
+  entries.reset();
+  assert.equal(entries.indexOf(8), -1);
+  assert.equal(entries.find(9), undefined);
+});
+
+test('more: a page of only known entries adds nothing, and a late page keeps the positions after it', async () => {
+  const { entries, call } = harness();
+  const first = entries.load({ view: 'all' });
+  call('GET /entries').resolve(page([1, 2], 'c2'));
+  await first;
+  const dup = entries.more();
+  call('cursor=c2').resolve(page([1, 2], 'c3'));
+  await dup;
+  assert.equal(entries.items.length, 2);
+  const next = entries.more();
+  call('cursor=c3').resolve(page([3]));
+  await next;
+  assert.equal(entries.indexOf(3), 2);
+  assert.equal(entries.find(3)?.id, 3);
+});

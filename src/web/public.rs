@@ -12,39 +12,68 @@ use axum::response::{IntoResponse, Response};
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Requests per minute and client address.
 const PER_MINUTE: f64 = 120.0;
-/// Buckets kept before idle ones are dropped.
+/// Most buckets kept, whatever the traffic: one per client address up to here, then one shared by every other.
 const MAX_BUCKETS: usize = 10_000;
+/// Least time between two sweeps of a full map: a flood of new addresses never costs a sweep per request.
+const PRUNE_EVERY: Duration = Duration::from_secs(1);
 
 const CACHE: &str = "public, max-age=60, stale-while-revalidate=300";
 
-/// In-memory token bucket per client address.
+/// Tokens left and when they were counted.
+type Bucket = (f64, Instant);
+
+/// In-memory token bucket per client address, in at most [`MAX_BUCKETS`] buckets.
 #[derive(Default)]
 pub struct Limiter {
-    buckets: Mutex<HashMap<Option<IpAddr>, (f64, Instant)>>,
+    state: Mutex<Buckets>,
+}
+
+#[derive(Default)]
+struct Buckets {
+    by_ip: HashMap<Option<IpAddr>, Bucket>,
+    /// Shared by the addresses that found the map full: they are limited together until it has room again.
+    overflow: Option<Bucket>,
+    pruned_at: Option<Instant>,
 }
 
 impl Limiter {
     /// `Err(seconds)` when `ip` has to wait.
     fn take(&self, ip: Option<IpAddr>, now: Instant) -> Result<(), u64> {
-        let rate = PER_MINUTE / 60.0;
-        let mut map = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
-        if map.len() >= MAX_BUCKETS && !map.contains_key(&ip) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let Buckets { by_ip, overflow, pruned_at } = &mut *state;
+        if by_ip.len() >= MAX_BUCKETS
+            && !by_ip.contains_key(&ip)
+            && pruned_at.is_none_or(|at| now.duration_since(at) >= PRUNE_EVERY)
+        {
             // Full buckets carry no state worth keeping.
-            map.retain(|_, (tokens, at)| *tokens + now.duration_since(*at).as_secs_f64() * rate < PER_MINUTE);
+            by_ip.retain(|_, (tokens, at)| *tokens + now.duration_since(*at).as_secs_f64() * RATE < PER_MINUTE);
+            *pruned_at = Some(now);
         }
-        let (tokens, at) = map.entry(ip).or_insert((PER_MINUTE, now));
-        *tokens = (*tokens + now.duration_since(*at).as_secs_f64() * rate).min(PER_MINUTE);
-        *at = now;
-        if *tokens >= 1.0 {
-            *tokens -= 1.0;
-            Ok(())
+        let bucket = if by_ip.len() < MAX_BUCKETS || by_ip.contains_key(&ip) {
+            by_ip.entry(ip).or_insert((PER_MINUTE, now))
         } else {
-            Err(((1.0 - *tokens) / rate).ceil() as u64)
-        }
+            overflow.get_or_insert((PER_MINUTE, now))
+        };
+        spend(bucket, now)
+    }
+}
+
+/// Tokens per second.
+const RATE: f64 = PER_MINUTE / 60.0;
+
+/// Refill `bucket` up to `now`, then take one token from it.
+fn spend((tokens, at): &mut Bucket, now: Instant) -> Result<(), u64> {
+    *tokens = (*tokens + now.duration_since(*at).as_secs_f64() * RATE).min(PER_MINUTE);
+    *at = now;
+    if *tokens >= 1.0 {
+        *tokens -= 1.0;
+        Ok(())
+    } else {
+        Err(((1.0 - *tokens) / RATE).ceil() as u64)
     }
 }
 
@@ -276,7 +305,6 @@ fn too_many(wait: u64) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[test]
     fn limiter_refills() {
@@ -293,6 +321,41 @@ mod tests {
         assert!(l.take(ip, t0 + Duration::from_secs(1)).is_ok());
         assert!(l.take(ip, t0 + Duration::from_secs(1)).is_ok());
         assert!(l.take(ip, t0 + Duration::from_secs(1)).is_err());
+    }
+
+    /// However many addresses show up, the map never holds more than [`MAX_BUCKETS`]: the addresses that find it full
+    /// (with nothing idle to drop) share one bucket, and get their own again once idle buckets can be dropped.
+    #[test]
+    fn limiter_map_has_a_hard_cap() {
+        let l = Limiter::default();
+        let addr = |i: u32| Some(IpAddr::from((0x0a00_0000 + i).to_be_bytes()));
+        let t0 = Instant::now();
+        for i in 0..MAX_BUCKETS as u32 {
+            assert!(l.take(addr(i), t0).is_ok());
+        }
+        let len = |l: &Limiter| l.state.lock().unwrap().by_ip.len();
+        assert_eq!(len(&l), MAX_BUCKETS);
+
+        // Every bucket is in use: newcomers share the overflow bucket, the map does not grow.
+        let newcomer = |i: u32| addr(MAX_BUCKETS as u32 + i);
+        for i in 0..PER_MINUTE as u32 {
+            assert!(l.take(newcomer(i), t0).is_ok(), "{i}");
+        }
+        assert!(l.take(newcomer(1_000_000), t0).is_err(), "the overflow bucket is shared");
+        assert_eq!(len(&l), MAX_BUCKETS);
+        // Known addresses keep their own buckets meanwhile.
+        assert!(l.take(addr(7), t0).is_ok());
+
+        // A flood within the sweep interval does not sweep again (nothing would be dropped anyway); 0.2 s refills
+        // less than one token of the shared bucket.
+        let pruned = l.state.lock().unwrap().pruned_at;
+        assert!(l.take(newcomer(2_000_000), t0 + Duration::from_millis(200)).is_err());
+        assert_eq!(l.state.lock().unwrap().pruned_at, pruned);
+
+        // A minute later every bucket is full again (idle): they are dropped and a newcomer gets its own.
+        let later = t0 + Duration::from_secs(61);
+        assert!(l.take(newcomer(3_000_000), later).is_ok());
+        assert_eq!(len(&l), 1);
     }
 
     #[test]

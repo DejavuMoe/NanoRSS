@@ -147,3 +147,95 @@ fn backfill_and_atom_share_keys() {
     assert_eq!(c.author.as_deref(), Some("Octo Cat"));
     assert_eq!(c.published_at, parse_time("2026-11-01T00:00:00Z"));
 }
+
+/// The REST backfill writes only into the feed it was started for. When that feed is replaced while the call is in
+/// flight (deleted, and its id taken by a new feed), the history is dropped instead of landing in the new feed.
+#[tokio::test]
+async fn backfill_into_a_replaced_feed_is_dropped() {
+    use crate::safehttp::{Options, Policy, SafeHttp};
+    use crate::testutil::{http_server, path, resp};
+    use std::sync::OnceLock;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let swap_store: Arc<OnceLock<Store>> = Arc::default();
+    let swap = swap_store.clone();
+    let api_json = |body: String| {
+        let rate = "X-RateLimit-Limit: 5000\r\nX-RateLimit-Remaining: 4990\r\nX-RateLimit-Reset: 2000000000\r\n\
+                    Content-Type: application/json\r\n";
+        resp("200 OK", rate, body.as_bytes())
+    };
+    let release = |repo: &str| {
+        let at = crate::public::rfc3339(store::now() - 3600);
+        format!(
+            r#"[{{"html_url": "https://github.com/o/{repo}/releases/tag/v1", "tag_name": "v1", "name": "v1",
+                 "body": "notes", "draft": false, "published_at": "{at}"}}]"#
+        )
+    };
+    let (keep, swapped) = (release("keep"), release("swap"));
+    let addr = http_server(move |head| {
+        Some(match path(head) {
+            "/user" => api_json(r#"{"login": "octocat"}"#.to_owned()),
+            "/repos/o/keep/releases?per_page=30" => api_json(keep.clone()),
+            "/repos/o/swap/releases?per_page=30" => {
+                // While the call is in flight, feed 2 is deleted and a new feed takes its id.
+                let c = swap.get().unwrap().connect().unwrap();
+                c.execute_batch(
+                    "DELETE FROM feeds WHERE id = 2;
+                     INSERT INTO feeds (id, kind, url, title, next_fetch_at, created_at, updated_at)
+                       VALUES (2, 'feed', 'https://other.example/rss', 'Other', 1, 99, 99);",
+                )
+                .unwrap();
+                api_json(swapped.clone())
+            }
+            _ => resp("404 Not Found", "", b""),
+        })
+    })
+    .await;
+    swap_store.set(store.clone()).ok().unwrap();
+
+    let policy = Policy { allow_cidrs: vec!["127.0.0.0/8".parse().unwrap()], allow_ports: vec![addr.port()] };
+    let opts = Options { timeout: std::time::Duration::from_secs(3), ..Default::default() };
+    let http = SafeHttp::for_tests(policy, opts, &[("api.github.test", "127.0.0.1")]);
+    let kek = crate::secret::Kek::from_bytes(&[7u8; 32]).unwrap();
+    let keyring = store.write(move |tx| crate::secret::Keyring::init(tx, &kek, 1)).await.unwrap();
+    let fetcher = Fetcher::new(store.clone(), Arc::new(http), Arc::new(keyring), 4, 2);
+    let endpoints = Endpoints {
+        api: format!("http://api.github.test:{}/", addr.port()).parse().unwrap(),
+        web: format!("http://github.test:{}/", addr.port()).parse().unwrap(),
+    };
+    let gh = GitHub::new(store.clone(), fetcher, endpoints);
+    gh.set_token(Zeroizing::new("ghp_test".into())).await.unwrap().unwrap();
+    store
+        .write(|tx| {
+            tx.execute_batch(
+                "INSERT INTO feeds (id, kind, url, title, next_fetch_at, created_at, updated_at) VALUES
+                   (1, 'github', 'https://github.com/o/keep/releases.atom', 'keep', 1, 1, 1),
+                   (2, 'github', 'https://github.com/o/swap/releases.atom', 'swap', 1, 1, 1);",
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let meta = |name: &str| RepoMeta {
+        gh_id: None,
+        owner: "o".into(),
+        name: name.into(),
+        default_branch: Some("main".into()),
+        is_private: false,
+    };
+    let count = |feed: i64| {
+        store.read(move |c| {
+            Ok(c.query_row("SELECT COUNT(*) FROM entries WHERE feed_id = ?1", [feed], |r| r.get::<_, i64>(0))?)
+        })
+    };
+
+    gh.backfill(1, &meta("keep"), SourceKind::Releases, None).await.unwrap();
+    assert_eq!(count(1).await.unwrap(), 1, "an unchanged feed gets its history");
+
+    gh.backfill(2, &meta("swap"), SourceKind::Releases, None).await.unwrap();
+    assert_eq!(count(2).await.unwrap(), 0, "the feed now under id 2 got another feed's history");
+    let url: String =
+        store.read(|c| Ok(c.query_row("SELECT url FROM feeds WHERE id = 2", [], |r| r.get(0))?)).await.unwrap();
+    assert_eq!(url, "https://other.example/rss");
+}

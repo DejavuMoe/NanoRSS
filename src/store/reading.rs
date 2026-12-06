@@ -5,6 +5,7 @@ use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 pub const MAX_LIMIT: i64 = 100;
 pub const MAX_IDS: usize = 1000;
@@ -18,13 +19,54 @@ pub enum View {
     Starred,
 }
 
-/// Which entries: a view, optionally limited to a feed or a folder.
-#[derive(Debug, Clone, Copy, Default, Deserialize)]
+/// Which subscriptions: all of them, one feed, the feeds of one folder, or one feed only while it sits in
+/// a given folder. The last is what a request naming both ids has always meant (their intersection), so a
+/// client that sends both keeps working; a feed outside that folder simply matches nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScopeFilter {
+    #[default]
+    All,
+    Feed(i64),
+    Folder(i64),
+    FeedInFolder {
+        feed_id: i64,
+        folder_id: i64,
+    },
+}
+
+impl ScopeFilter {
+    /// The filter from the wire's two optional ids (`null` and absent are the same).
+    pub fn from_ids(feed_id: Option<i64>, folder_id: Option<i64>) -> Self {
+        match (feed_id, folder_id) {
+            (None, None) => Self::All,
+            (Some(feed), None) => Self::Feed(feed),
+            (None, Some(folder)) => Self::Folder(folder),
+            (Some(feed_id), Some(folder_id)) => Self::FeedInFolder { feed_id, folder_id },
+        }
+    }
+}
+
+/// Which entries: a view, optionally limited by a [`ScopeFilter`]. On the wire
+/// `{"view": .., "feed_id": .., "folder_id": ..}`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(from = "ScopeWire")]
 pub struct Scope {
-    #[serde(default)]
     pub view: View,
-    pub feed_id: Option<i64>,
-    pub folder_id: Option<i64>,
+    pub filter: ScopeFilter,
+}
+
+#[derive(Deserialize)]
+struct ScopeWire {
+    #[serde(default)]
+    view: View,
+    feed_id: Option<i64>,
+    folder_id: Option<i64>,
+}
+
+impl From<ScopeWire> for Scope {
+    fn from(w: ScopeWire) -> Self {
+        Self { view: w.view, filter: ScopeFilter::from_ids(w.feed_id, w.folder_id) }
+    }
 }
 
 /// Position in the `(sort_at, id)` order; opaque to clients.
@@ -100,14 +142,38 @@ fn scope_filter(scope: &Scope, sql: &mut Vec<String>, args: &mut Vec<Value>) {
         View::Unread => sql.push("e.read_at IS NULL".into()),
         View::Starred => sql.push("e.starred_at IS NOT NULL".into()),
     }
-    if let Some(feed) = scope.feed_id {
-        sql.push("e.feed_id = ?".into());
-        args.push(Value::Integer(feed));
+    match scope.filter {
+        ScopeFilter::All => {}
+        ScopeFilter::Feed(feed) => {
+            sql.push("e.feed_id = ?".into());
+            args.push(Value::Integer(feed));
+        }
+        ScopeFilter::Folder(folder) => {
+            sql.push("e.feed_id IN (SELECT id FROM feeds WHERE folder_id = ?)".into());
+            args.push(Value::Integer(folder));
+        }
+        ScopeFilter::FeedInFolder { feed_id, folder_id } => {
+            sql.push("e.feed_id = ?".into());
+            args.push(Value::Integer(feed_id));
+            sql.push("e.feed_id IN (SELECT id FROM feeds WHERE folder_id = ?)".into());
+            args.push(Value::Integer(folder_id));
+        }
     }
-    if let Some(folder) = scope.folder_id {
-        sql.push("e.feed_id IN (SELECT id FROM feeds WHERE folder_id = ?)".into());
-        args.push(Value::Integer(folder));
+}
+
+/// The `SELECT` of one [`list`] page and its parameters (the row limit last).
+fn list_query(scope: &Scope, after: Option<Cursor>, limit: i64, ascending: bool) -> (String, Vec<Value>) {
+    let mut sql = Vec::new();
+    let mut args = Vec::new();
+    scope_filter(scope, &mut sql, &mut args);
+    if let Some(c) = after {
+        sql.push(format!("(e.sort_at, e.id) {} (?, ?)", if ascending { ">" } else { "<" }));
+        args.extend([Value::Integer(c.sort_at), Value::Integer(c.id)]);
     }
+    let filter = if sql.is_empty() { String::new() } else { format!("WHERE {}", sql.join(" AND ")) };
+    let dir = if ascending { "ASC" } else { "DESC" };
+    args.push(Value::Integer(limit + 1));
+    (format!("SELECT {SUMMARY_COLUMNS} FROM entries e {filter} ORDER BY e.sort_at {dir}, e.id {dir} LIMIT ?"), args)
 }
 
 /// One page of entries, newest first unless `ascending`, and the cursor
@@ -120,18 +186,7 @@ pub fn list(
     ascending: bool,
 ) -> anyhow::Result<(Vec<EntrySummary>, Option<Cursor>)> {
     let limit = limit.clamp(1, MAX_LIMIT);
-    let mut sql = Vec::new();
-    let mut args = Vec::new();
-    scope_filter(scope, &mut sql, &mut args);
-    if let Some(c) = after {
-        sql.push(format!("(e.sort_at, e.id) {} (?, ?)", if ascending { ">" } else { "<" }));
-        args.extend([Value::Integer(c.sort_at), Value::Integer(c.id)]);
-    }
-    let filter = if sql.is_empty() { String::new() } else { format!("WHERE {}", sql.join(" AND ")) };
-    let dir = if ascending { "ASC" } else { "DESC" };
-    args.push(Value::Integer(limit + 1));
-    let query =
-        format!("SELECT {SUMMARY_COLUMNS} FROM entries e {filter} ORDER BY e.sort_at {dir}, e.id {dir} LIMIT ?");
+    let (query, args) = list_query(scope, after, limit, ascending);
     // The query shapes are few (view, feed, folder, cursor, direction); the reader's cache keeps the common ones.
     let mut st = conn.prepare_cached(&query)?;
     let mut items: Vec<EntrySummary> = st.query_map(params_from_iter(args), summary)?.collect::<Result<_, _>>()?;
@@ -145,12 +200,15 @@ pub fn list(
 }
 
 pub fn get(conn: &Connection, id: i64) -> anyhow::Result<Option<EntryDetail>> {
-    let query = format!(
-        "SELECT {SUMMARY_COLUMNS}, e.updated_at, COALESCE(f.user_title, f.title), e.content_html, e.full_html
-         FROM entries e JOIN feeds f ON f.id = e.feed_id WHERE e.id = ?1"
-    );
+    static QUERY: LazyLock<String> = LazyLock::new(|| {
+        format!(
+            "SELECT {SUMMARY_COLUMNS}, e.updated_at, COALESCE(f.user_title, f.title), e.content_html, e.full_html
+             FROM entries e JOIN feeds f ON f.id = e.feed_id WHERE e.id = ?1"
+        )
+    });
     Ok(conn
-        .query_row(&query, [id], |r| {
+        .prepare_cached(&QUERY)?
+        .query_row([id], |r| {
             Ok(EntryDetail {
                 summary: summary(r)?,
                 updated_at: r.get(11)?,
@@ -171,13 +229,14 @@ pub fn set_flags(
     now: i64,
 ) -> anyhow::Result<bool> {
     let flag = |v: Option<bool>| v.map(i64::from);
-    let n = conn.execute(
-        "UPDATE entries SET
-           read_at    = CASE ?2 WHEN 1 THEN COALESCE(read_at, ?4)    WHEN 0 THEN NULL ELSE read_at END,
-           starred_at = CASE ?3 WHEN 1 THEN COALESCE(starred_at, ?4) WHEN 0 THEN NULL ELSE starred_at END
-         WHERE id = ?1",
-        params![id, flag(read), flag(starred), now],
-    )?;
+    let n = conn
+        .prepare_cached(
+            "UPDATE entries SET
+               read_at    = CASE ?2 WHEN 1 THEN COALESCE(read_at, ?4)    WHEN 0 THEN NULL ELSE read_at END,
+               starred_at = CASE ?3 WHEN 1 THEN COALESCE(starred_at, ?4) WHEN 0 THEN NULL ELSE starred_at END
+             WHERE id = ?1",
+        )?
+        .execute(params![id, flag(read), flag(starred), now])?;
     Ok(n == 1)
 }
 
@@ -239,11 +298,128 @@ pub fn counters(conn: &Connection) -> anyhow::Result<Counters> {
     }
     let mut folders: Vec<Count> = folders.into_iter().map(|(id, unread)| Count { id, unread }).collect();
     folders.sort_by_key(|c| c.id);
-    let starred = conn.query_row("SELECT COUNT(*) FROM entries WHERE starred_at IS NOT NULL", [], |r| r.get(0))?;
+    let starred = conn
+        .prepare_cached("SELECT COUNT(*) FROM entries WHERE starred_at IS NOT NULL")?
+        .query_row([], |r| r.get(0))?;
     Ok(Counters {
         unread: rows.iter().map(|r| r.2).sum(),
         starred,
         feeds: rows.into_iter().map(|(id, _, unread)| Count { id, unread }).collect(),
         folders,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 50 feeds in 5 folders, 5,000 entries of which 70% are read, with statistics: the shape the planner sees on
+    /// a real database.
+    fn seeded() -> Connection {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::store::migrate::run(&mut conn).unwrap();
+        let tx = conn.transaction().unwrap();
+        for f in 1..=5 {
+            tx.execute("INSERT INTO folders (id, name, created_at) VALUES (?1, ?2, 1)", params![f, format!("F{f}")])
+                .unwrap();
+        }
+        for f in 1..=50i64 {
+            tx.execute(
+                "INSERT INTO feeds (id, kind, url, title, folder_id, next_fetch_at, created_at, updated_at)
+                 VALUES (?1, 'feed', ?2, 'T', ?3, 1, 1, 1)",
+                params![f, format!("https://f{f}.example/rss"), f % 5 + 1],
+            )
+            .unwrap();
+        }
+        for i in 0..5_000i64 {
+            let at = 1_800_000_000 - i * 60;
+            tx.execute(
+                "INSERT INTO entries (feed_id, dedupe_key, title, content_hash, first_seen_at, sort_at, read_at)
+                 VALUES (?1, ?2, 'E', x'00', ?3, ?3, ?4)",
+                params![i % 50 + 1, format!("k{i}"), at, (i % 10 < 7).then_some(at)],
+            )
+            .unwrap();
+        }
+        tx.execute_batch("ANALYZE").unwrap();
+        tx.commit().unwrap();
+        conn
+    }
+
+    fn plan(conn: &Connection, scope: &Scope, after: Option<Cursor>, ascending: bool) -> String {
+        let (query, args) = list_query(scope, after, 50, ascending);
+        let mut st = conn.prepare(&format!("EXPLAIN QUERY PLAN {query}")).unwrap();
+        let rows = st.query_map(params_from_iter(args), |r| r.get::<_, String>(3)).unwrap();
+        rows.collect::<Result<Vec<_>, _>>().unwrap().join(" | ")
+    }
+
+    /// Every page of the timeline, the unread view and one feed is read from an index in list order and stops after
+    /// the page: no sort of every matching row. The unread view's next page used to sort all unread entries.
+    #[test]
+    fn list_pages_read_an_index_in_list_order() {
+        let conn = seeded();
+        let cursor = Some(Cursor { sort_at: 1_800_000_000 - 1000 * 60, id: 1001 });
+        for view in [View::All, View::Unread] {
+            for filter in [ScopeFilter::All, ScopeFilter::Feed(7)] {
+                for after in [None, cursor] {
+                    for ascending in [false, true] {
+                        let scope = Scope { view, filter };
+                        let plan = plan(&conn, &scope, after, ascending);
+                        assert!(!plan.contains("TEMP B-TREE"), "{scope:?} after={after:?} asc={ascending}: {plan}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn scope_filter_from_ids() {
+        assert_eq!(ScopeFilter::from_ids(None, None), ScopeFilter::All);
+        assert_eq!(ScopeFilter::from_ids(Some(3), None), ScopeFilter::Feed(3));
+        assert_eq!(ScopeFilter::from_ids(None, Some(4)), ScopeFilter::Folder(4));
+        assert_eq!(ScopeFilter::from_ids(Some(3), Some(4)), ScopeFilter::FeedInFolder { feed_id: 3, folder_id: 4 });
+    }
+
+    #[test]
+    fn scope_wire_format() {
+        let parse = |v: serde_json::Value| serde_json::from_value::<Scope>(v);
+        let scope = |view, filter| Scope { view, filter };
+        assert_eq!(parse(serde_json::json!({})).unwrap(), scope(View::All, ScopeFilter::All));
+        assert_eq!(
+            parse(serde_json::json!({"view": "unread", "feed_id": 7})).unwrap(),
+            scope(View::Unread, ScopeFilter::Feed(7))
+        );
+        // What the SPA sends: the unused id as an explicit null.
+        assert_eq!(
+            parse(serde_json::json!({"view": "unread", "feed_id": null, "folder_id": 3})).unwrap(),
+            scope(View::Unread, ScopeFilter::Folder(3))
+        );
+        assert_eq!(
+            parse(serde_json::json!({"view": "starred", "feed_id": null, "folder_id": null})).unwrap(),
+            scope(View::Starred, ScopeFilter::All)
+        );
+        // Both ids: their intersection, as before the filter became an enum.
+        assert_eq!(
+            parse(serde_json::json!({"feed_id": 1, "folder_id": 2})).unwrap(),
+            scope(View::All, ScopeFilter::FeedInFolder { feed_id: 1, folder_id: 2 })
+        );
+    }
+
+    #[test]
+    fn scope_filter_sql() {
+        let build = |filter| {
+            let (mut sql, mut args) = (Vec::new(), Vec::new());
+            scope_filter(&Scope { view: View::Unread, filter }, &mut sql, &mut args);
+            (sql, args)
+        };
+        assert_eq!(build(ScopeFilter::All), (vec!["e.read_at IS NULL".to_owned()], vec![]));
+        let (sql, args) = build(ScopeFilter::Feed(5));
+        assert_eq!(sql[1], "e.feed_id = ?");
+        assert_eq!(args, vec![Value::Integer(5)]);
+        let (sql, args) = build(ScopeFilter::Folder(6));
+        assert_eq!(sql[1], "e.feed_id IN (SELECT id FROM feeds WHERE folder_id = ?)");
+        assert_eq!(args, vec![Value::Integer(6)]);
+        let (sql, args) = build(ScopeFilter::FeedInFolder { feed_id: 5, folder_id: 6 });
+        assert_eq!(sql[1..], ["e.feed_id = ?", "e.feed_id IN (SELECT id FROM feeds WHERE folder_id = ?)"]);
+        assert_eq!(args, vec![Value::Integer(5), Value::Integer(6)]);
+    }
 }

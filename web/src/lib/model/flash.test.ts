@@ -1,0 +1,80 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { flasher } from './flash.ts';
+
+/** A clock the test turns by hand. */
+function clock() {
+  let now = 0;
+  const timers: { at: number; fn: () => void }[] = [];
+  return {
+    after: (fn: () => void, ms: number) => void timers.push({ at: now + ms, fn }),
+    advance(ms: number) {
+      now += ms;
+      for (const t of timers.filter((x) => x.at <= now)) {
+        timers.splice(timers.indexOf(t), 1);
+        t.fn();
+      }
+    },
+  };
+}
+
+test('a message is gone when its time is up', () => {
+  const c = clock();
+  const texts: Record<string, string> = {};
+  const f = flasher(texts, c.after);
+  f.say('bulk', 'Saved', 4000);
+  assert.equal(texts.bulk, 'Saved');
+  c.advance(3999);
+  assert.equal(texts.bulk, 'Saved');
+  c.advance(1);
+  assert.equal('bulk' in texts, false);
+});
+
+test('the same words said twice are one message from the second saying: the first timer does not cut it short', () => {
+  const c = clock();
+  const texts: Record<string, string> = {};
+  const f = flasher(texts, c.after);
+  f.say('bulk', 'Saved', 4000);
+  c.advance(3000);
+  f.say('bulk', 'Saved', 4000);
+  c.advance(1000); // the first timer fires here
+  assert.equal(texts.bulk, 'Saved');
+  c.advance(2999);
+  assert.equal(texts.bulk, 'Saved');
+  c.advance(1);
+  assert.equal('bulk' in texts, false);
+});
+
+test('a newer message of another text replaces the older one, and the older timer leaves it alone', () => {
+  const c = clock();
+  const texts: Record<string, string> = {};
+  const f = flasher(texts, c.after);
+  f.say('f1', 'Saved', 4000);
+  c.advance(1000);
+  f.say('f1', 'Failed', 4000);
+  c.advance(3000);
+  assert.equal(texts.f1, 'Failed');
+});
+
+test('keys do not affect each other', () => {
+  const c = clock();
+  const texts: Record<string, string> = {};
+  const f = flasher(texts, c.after);
+  f.say('a', 'One', 1000);
+  f.say('b', 'Two', 3000);
+  c.advance(1000);
+  assert.deepEqual(texts, { b: 'Two' });
+});
+
+test('signing out clears everything, and a timer started before does not touch what is said after', () => {
+  const c = clock();
+  const texts: Record<string, string> = {};
+  const f = flasher(texts, c.after);
+  f.say('bulk', 'Saved', 4000);
+  f.clear();
+  assert.deepEqual(texts, {});
+  c.advance(1000);
+  f.say('bulk', 'Saved', 4000);
+  c.advance(3000); // the timer of the first one fires
+  assert.equal(texts.bulk, 'Saved');
+});

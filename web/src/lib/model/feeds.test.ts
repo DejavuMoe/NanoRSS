@@ -150,19 +150,16 @@ test('the editor shows what the feed has: its own title or none, minutes, the ro
   assert.deepEqual(feedForm(f), { url: f.url, title: 'Mine', folder: '7', net: 'p4', interval: 90, enabled: false, fulltext: true, ua: 'Reader/1.0' });
 });
 
-test('saving sends seconds and null for what is empty, and names the address only when it changed', () => {
+test('saving sends seconds and null for what is empty, names the address only when it changed, and nothing the user left alone', () => {
   const was = stored();
-  const same = feedPatch(trimmed(feedForm(was)), was);
-  assert.deepEqual(same, { title: null, folder_id: null, proxy_mode: 'inherit', proxy_id: null, enabled: true, interval: null, fulltext: false, user_agent: null });
+  assert.deepEqual(feedPatch(trimmed(feedForm(was)), was), {});
   const sent = trimmed({ ...feedForm(was), url: '  https://example.test/new.xml ', title: ' Mine ', folder: '7', net: 'p4', interval: 90, ua: ' Reader/1.0 ' });
   assert.deepEqual(feedPatch(sent, was), {
     title: 'Mine',
     folder_id: 7,
     proxy_mode: 'proxy',
     proxy_id: 4,
-    enabled: true,
     interval: 5400,
-    fulltext: false,
     user_agent: 'Reader/1.0',
     url: 'https://example.test/new.xml',
   });
@@ -223,7 +220,40 @@ test('interval: adaptive is an empty box, never "every 0 minutes"; a fixed one s
   assert.equal(intervalFor(true, 60), 5);
   assert.equal(intervalFor(false, 1800), null);
   // adaptive is sent as no override
-  assert.equal(feedPatch(trimmed(feedForm(stored())), stored()).interval, null);
+  const fixed = stored({ interval_override: 5400 });
+  assert.deepEqual(feedPatch({ ...feedForm(fixed), interval: null }, fixed), { interval: null });
+  // an emptied box (0) is still a fixed interval waiting for its number, and never "every 0 minutes" on the wire
+  assert.equal(intervalFixed({ interval: 0 }), true);
+  assert.equal(feedPatch({ ...feedForm(fixed), interval: 0 }, fixed).interval, null);
+});
+
+test('a save names only what the user changed: a title edit never resumes a feed that auto-paused meanwhile', () => {
+  // the form was opened while the feed ran (`opened`); the server then paused it and a bulk action moved it
+  const opened = stored({ folder_id: null });
+  const form = { ...feedForm(opened), title: 'Renamed' };
+  const patch = feedPatch(trimmed(form), opened);
+  assert.deepEqual(patch, { title: 'Renamed' });
+  // neither the switch nor the folder is named, so neither is written over what the server has now
+  assert.equal('enabled' in patch, false);
+  assert.equal('folder_id' in patch, false);
+  // flipping the switch is a change, and names it
+  assert.deepEqual(feedPatch({ ...form, enabled: false }, opened), { title: 'Renamed', enabled: false });
+});
+
+test('dirty-only patch: each field is named alone when it alone changed', () => {
+  const was = stored({ user_title: 'Mine', folder_id: 7, proxy_mode: 'proxy', proxy_id: 4, interval_override: 5400, fulltext: false, user_agent: 'Reader/1.0' });
+  const form = feedForm(was);
+  assert.deepEqual(feedPatch(form, was), {});
+  assert.deepEqual(feedPatch({ ...form, title: '  ' }, was), { title: null });
+  assert.deepEqual(feedPatch({ ...form, folder: '' }, was), { folder_id: null });
+  assert.deepEqual(feedPatch({ ...form, enabled: false }, was), { enabled: false });
+  assert.deepEqual(feedPatch({ ...form, fulltext: true }, was), { fulltext: true });
+  assert.deepEqual(feedPatch({ ...form, interval: 30 }, was), { interval: 1800 });
+  assert.deepEqual(feedPatch({ ...form, ua: '' }, was), { user_agent: null });
+  // a route is always named whole: the server takes proxy_id only with proxy_mode
+  assert.deepEqual(feedPatch({ ...form, net: 'direct' }, was), { proxy_mode: 'direct', proxy_id: null });
+  assert.deepEqual(feedPatch({ ...form, net: 'p9' }, was), { proxy_mode: 'proxy', proxy_id: 9 });
+  assert.deepEqual(feedPatch(trimmed({ ...form, url: ' https://example.test/new.xml ' }), was), { url: 'https://example.test/new.xml' });
 });
 
 test('health: one word for the state column, the reason for the line under the name', () => {

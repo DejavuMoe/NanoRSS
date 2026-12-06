@@ -12,6 +12,7 @@
     onchange,
     menuLabel,
     cls = '',
+    disabled = false,
   }: {
     id: string;
     options: Opt[];
@@ -20,6 +21,8 @@
     /** The list is a set of actions: the button keeps this label, holds no value, and every pick fires onchange. */
     menuLabel?: string;
     cls?: string;
+    /** Off while something it would start is running: it neither opens nor reacts to keys (it stays focusable). */
+    disabled?: boolean;
   } = $props();
 
   let open = $state(false);
@@ -31,6 +34,7 @@
   const cur = $derived(options[idx] ?? (['', ''] as Opt));
 
   async function show(at: number): Promise<void> {
+    if (disabled) return;
     tipHide();
     active = at;
     open = true;
@@ -77,7 +81,7 @@
   }
   function onkeydown(ev: KeyboardEvent): void {
     const k = ev.key;
-    if (ev.isComposing) return;
+    if (ev.isComposing || disabled) return;
     const printable = k.length === 1 && /\S/.test(k) && !ev.ctrlKey && !ev.metaKey && !ev.altKey;
     if (open) {
       if (k === 'ArrowDown' || k === 'ArrowUp') move(active + (k === 'ArrowDown' ? 1 : -1));
@@ -129,6 +133,7 @@
   aria-haspopup="listbox"
   aria-controls="{id}-menu"
   aria-expanded={open}
+  aria-disabled={disabled || undefined}
   aria-activedescendant={open ? `${id}-opt-${active}` : undefined}
   onclick={() => (open ? hide() : void show(idx))}
   {onkeydown}><span class="dd__value" lang={menuLabel == null ? cur[2] : undefined}>{menuLabel ?? cur[1]}</span><Icon id="chevron-down" cls="dd__chev" /></button

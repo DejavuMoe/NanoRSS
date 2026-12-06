@@ -2,6 +2,7 @@
 // results that have no place on screen), tooltips (replacing native title) and transient scrollbars.
 
 import { tr } from './i18n.svelte';
+import { flasher } from './model/flash.ts';
 
 export const POPOVER = typeof HTMLElement !== 'undefined' && Object.hasOwn(HTMLElement.prototype, 'popover');
 export const MOD = /Mac|iPhone|iPad/.test(navigator.platform || '') ? '⌘' : 'Ctrl';
@@ -143,13 +144,13 @@ export function armed(
 
 /** A short result shown where the action was taken (a row, a header line), then gone. Not a toast. */
 export const flashes = $state<Record<string, string>>({});
+const flashing = flasher(flashes);
 export function flash(key: string, text: string, ms = 4000): void {
-  flashes[key] = text;
+  flashing.say(key, text, ms);
   announce(text);
-  setTimeout(() => {
-    if (flashes[key] === text) delete flashes[key];
-  }, ms);
 }
+/** Signed out: nothing said before is shown to the next session. */
+export const clearFlashes = (): void => flashing.clear();
 
 /* ---------- placement ---------- */
 

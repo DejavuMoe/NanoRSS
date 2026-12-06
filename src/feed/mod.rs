@@ -119,10 +119,9 @@ fn convert(feed: model::Feed, feed_url: &Url, known: &Known, version: &str) -> P
         }
     }
     // Each parsed entry is dropped once it is converted, for the same reason.
-    let mut sanitizer = sanitize::Sanitizer::new();
     let (mut entries, mut unchanged) = (Vec::new(), Vec::new());
     for e in feed.entries.into_iter().take(MAX_ENTRIES) {
-        match entry(&e, feed_url, &mut sanitizer, known, &repeated, version) {
+        match entry(&e, feed_url, known, &repeated, version) {
             Converted::New(n) => entries.push(n),
             Converted::Same(u) => unchanged.push(u),
         }
@@ -136,9 +135,15 @@ enum Converted {
     Same(Unchanged),
 }
 
-/// Base for an entry's relative links: its `xml:base`, else the feed URL.
+/// Base for an entry's relative links: its `xml:base` when that is a plain http(s) URL without credentials
+/// ([`sanitize::usable_base`]), else the feed URL. A `javascript:` or `data:` base would otherwise become the prefix
+/// of every relative link of the entry.
 fn entry_base(e: &model::Entry, feed_url: &Url) -> Url {
-    e.base.as_deref().and_then(|b| feed_url.join(b).ok()).unwrap_or_else(|| feed_url.clone())
+    e.base
+        .as_deref()
+        .and_then(|b| feed_url.join(b).ok())
+        .filter(sanitize::usable_base)
+        .unwrap_or_else(|| feed_url.clone())
 }
 
 /// The dedupe key when it needs no sanitised text: the entry's own id, else its normalised link. `None` for
@@ -151,14 +156,7 @@ fn cheap_key(e: &model::Entry, base: &Url) -> Option<String> {
     }
 }
 
-fn entry(
-    e: &model::Entry,
-    feed_url: &Url,
-    sanitizer: &mut sanitize::Sanitizer,
-    known: &Known,
-    repeated: &HashSet<String>,
-    version: &str,
-) -> Converted {
+fn entry(e: &model::Entry, feed_url: &Url, known: &Known, repeated: &HashSet<String>, version: &str) -> Converted {
     let base = entry_base(e, feed_url);
     let url = pick_link(&e.links, &base);
     let published_at = e.published.as_ref().or(e.updated.as_ref()).map(|t| t.timestamp().as_second());
@@ -177,7 +175,7 @@ fn entry(
         .iter()
         .flat_map(|m| &m.content)
         .filter_map(|c| {
-            let u = c.url.as_ref().filter(|u| matches!(u.scheme(), "http" | "https"))?;
+            let u = c.url.clone().filter(|u| matches!(u.scheme(), "http" | "https")).map(without_credentials)?;
             Some(serde_json::json!({
                 "url": u.as_str(),
                 "type": c.content_type.as_ref().map(|t| t.to_string()),
@@ -210,8 +208,7 @@ fn entry(
         return Converted::Same(Unchanged { dedupe_key: key.clone(), published_at, source_hash });
     }
 
-    let mut render =
-        |raw: &str, html: bool| if html { sanitizer.html(raw, &base) } else { sanitize::text_to_html(raw) };
+    let render = |raw: &str, html: bool| if html { sanitize::html(raw, &base) } else { sanitize::text_to_html(raw) };
     let content_html = match (body, summary) {
         (Some((raw, html)), _) if raw.len() <= MAX_CONTENT_BYTES => Some(render(raw, html)),
         (Some(_), _) => None,
@@ -310,13 +307,26 @@ pub fn content_hash(e: &NewEntry) -> [u8; 32] {
 /// Preferred human-facing link (`alternate` or no rel), resolved against
 /// `base`, http(s) only.
 fn pick_link(links: &[model::Link], base: &Url) -> Option<String> {
-    let resolve = |l: &model::Link| base.join(&l.href).ok().filter(|u| matches!(u.scheme(), "http" | "https"));
+    let resolve = |l: &model::Link| {
+        base.join(&l.href).ok().filter(|u| matches!(u.scheme(), "http" | "https")).map(without_credentials)
+    };
     links
         .iter()
         .filter(|l| l.rel.as_deref().is_none_or(|r| r == "alternate"))
         .find_map(resolve)
         .or_else(|| links.iter().find_map(resolve))
         .map(String::from)
+}
+
+/// `u` without a user name or password. feed-rs resolves links against `xml:base` itself, so one carrying
+/// credentials would otherwise end up in stored (and published) entry links.
+fn without_credentials(mut u: Url) -> Url {
+    if !u.username().is_empty() || u.password().is_some() {
+        // Only URLs that cannot be a base refuse these, and http(s) URLs always can.
+        let _ = u.set_username("");
+        let _ = u.set_password(None);
+    }
+    u
 }
 
 fn is_html(t: &model::Text) -> bool {

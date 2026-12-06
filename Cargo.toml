@@ -7,6 +7,12 @@ license = "Apache-2.0"
 description = "A tiny, secure, fast self-hosted RSS reader"
 publish = false
 
+[lints.clippy]
+unwrap_used = "deny"
+todo = "deny"
+dbg_macro = "deny"
+unimplemented = "deny"
+
 [dependencies]
 ammonia = "4.2.5"
 anyhow = "1.0"

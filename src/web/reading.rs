@@ -2,7 +2,7 @@
 
 use super::{ApiError, ApiJson, ApiQuery, AppState};
 use crate::store;
-use crate::store::reading::{self, Counters, Cursor, EntryDetail, EntrySummary, Scope, View};
+use crate::store::reading::{self, Counters, Cursor, EntryDetail, EntrySummary, Scope, ScopeFilter, View};
 use crate::store::settings::Settings;
 use axum::Json;
 use axum::extract::{Path, State};
@@ -51,7 +51,7 @@ pub async fn list_entries(
     ApiQuery(q): ApiQuery<ListQuery>,
 ) -> Result<Json<Page>, ApiError> {
     let after = cursor(q.cursor.as_deref())?;
-    let scope = Scope { view: q.view, feed_id: q.feed_id, folder_id: q.folder_id };
+    let scope = Scope { view: q.view, filter: ScopeFilter::from_ids(q.feed_id, q.folder_id) };
     let ascending = matches!(q.order, Order::Asc);
     let (items, next) = state
         .inner

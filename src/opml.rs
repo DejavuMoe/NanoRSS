@@ -167,12 +167,22 @@ pub fn import(conn: &Connection, items: &[(String, Outline)], now: i64) -> anyho
             Some(name) => Some(folders::find_or_create(conn, &name, now)?),
             None => None,
         };
-        let title = o.title.clone().unwrap_or_else(|| url.clone());
+        let title = o.title.clone().unwrap_or_else(|| fallback_title(url));
         let feed = NewFeed { url: url.clone(), title, folder_id, proxy_mode: ProxyMode::Inherit, proxy_id: None };
         feeds::insert(conn, &feed, now)?;
         stats.imported += 1;
     }
     Ok(stats)
+}
+
+/// Title of an outline that has none: the host of its URL. Never the URL itself, whose user name, password, path
+/// or query (a private feed's token) would show wherever the title does, public collections included.
+fn fallback_title(url: &str) -> String {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.trim_start_matches('[').trim_end_matches(']').to_owned()))
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "(untitled)".to_owned())
 }
 
 #[cfg(test)]
@@ -269,6 +279,31 @@ mod tests {
             (names.len(), feeds)
         };
         assert_eq!(snapshot(&c), snapshot(&c2));
+    }
+
+    /// An outline without a title or text is named after its host alone: no credentials, path or query of its URL
+    /// end up in the title (which public collections show).
+    #[test]
+    fn untitled_outlines_are_named_after_their_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let c = store.connect().unwrap();
+        let untitled = |url: &str| (url.to_owned(), Outline { url: url.into(), title: None, folder: None });
+        let items = [
+            untitled("https://user:secret@private.example/feed?token=abc123#frag"),
+            untitled("https://plain.example/rss.xml"),
+            untitled("http://[2001:db8::1]:8080/feed"),
+        ];
+        assert_eq!(import(&c, &items, 1).unwrap().imported, 3);
+        let mut titles: Vec<(String, String)> =
+            feeds::list(&c).unwrap().into_iter().map(|f| (f.url, f.title)).collect();
+        titles.sort();
+        let titles: Vec<&str> = titles.iter().map(|(_, t)| t.as_str()).collect();
+        assert_eq!(titles, ["2001:db8::1", "plain.example", "private.example"]);
+        for t in titles {
+            assert!(!t.contains("secret") && !t.contains("user") && !t.contains("token") && !t.contains('/'), "{t}");
+        }
+        assert_eq!(fallback_title("not a url"), "(untitled)");
     }
 
     fn with_outlines(n: usize) -> String {

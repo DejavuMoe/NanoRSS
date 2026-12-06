@@ -3,6 +3,7 @@
   // back gesture come from the platform; the caller's state decides when it closes (onclose). The
   // element stays mounted, so closing transitions out (overlay/display allow-discrete in the CSS).
   // Light dismiss (closedby="any") only where nothing typed would be lost.
+  // `class` is a template literal on purpose: a class set from a bare value pulls clsx into the bundle.
   import type { Snippet } from 'svelte';
 
   let {
@@ -55,7 +56,7 @@
 
 <dialog
   bind:this={d}
-  class={cls}
+  class={`${cls}`}
   closedby={dismissable ? 'any' : 'closerequest'}
   aria-labelledby={labelledby}
   aria-label={label}

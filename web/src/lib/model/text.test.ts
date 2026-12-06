@@ -19,6 +19,25 @@ test('a count reads the same in the list header and the sidebar', () => {
   assert.equal(compactCount(12345, 'en'), '12.3K');
 });
 
+test('a count is worded the same on every call, per language, also past the memo size', () => {
+  for (let round = 0; round < 2; round++) {
+    assert.equal(compactCount(12345, 'zh-CN'), '1.2 万');
+    assert.equal(compactCount(12345, 'en'), '12.3K');
+    assert.equal(compactCount(1500, 'en'), '1.5K');
+  }
+  for (let n = 1000; n < 1000 + 5000; n++) compactCount(n * 3, 'en');
+  assert.equal(compactCount(12345, 'en'), '12.3K');
+  assert.equal(compactCount(12345, 'zh-CN'), '1.2 万');
+});
+
+test('one pass leaves no space where the rule wants none and adds each one once', () => {
+  assert.equal(spaced('A中B'), 'A 中 B');
+  assert.equal(spaced('中A中'), '中 A 中');
+  assert.equal(spaced('3日星期三 周日'), '3 日 星期三 周日');
+  assert.equal(spaced('今天 12月2日周三'), '今天 12 月 2 日 周三');
+  assert.equal(spaced('日本語'), '日本語');
+});
+
 test('an enclosure is named by the file at the end of its URL', () => {
   assert.equal(fileName('https://example.com/shows/ep%2012.mp3?x=1'), 'ep 12.mp3');
   assert.equal(fileName('https://example.com/'), '');

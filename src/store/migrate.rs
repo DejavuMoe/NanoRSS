@@ -12,6 +12,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0005_fulltext", include_str!("../../migrations/0005_fulltext.sql")),
     ("0006_user_agent", include_str!("../../migrations/0006_user_agent.sql")),
     ("0007_source_hash", include_str!("../../migrations/0007_source_hash.sql")),
+    ("0008_unread_timeline", include_str!("../../migrations/0008_unread_timeline.sql")),
 ];
 
 pub fn latest_version() -> i64 {

@@ -28,11 +28,17 @@ struct Server {
     routes: Mutex<HashMap<String, Vec<u8>>>,
     /// Request heads seen, in order.
     seen: Mutex<Vec<String>>,
+    /// path -> run once on the first request for it, before the response goes out (the fetch is in flight).
+    on_request: Mutex<HashMap<String, Box<dyn FnOnce() + Send>>>,
 }
 
 impl Server {
     fn set(&self, path: &str, response: Vec<u8>) {
         lock(&self.routes).insert(path.to_owned(), response);
+    }
+
+    fn on_request(&self, path: &str, hook: impl FnOnce() + Send + 'static) {
+        lock(&self.on_request).insert(path.to_owned(), Box::new(hook));
     }
 
     fn last_head(&self) -> String {
@@ -60,6 +66,10 @@ impl Env {
         let addr = http_server(move |head| {
             lock(&s.seen).push(head.to_owned());
             let p = path(head);
+            let hook = lock(&s.on_request).remove(p);
+            if let Some(hook) = hook {
+                hook();
+            }
             // RFC 9110: a matching If-None-Match yields 304.
             if p == "/etag" && header(head, "if-none-match") == Some("\"v1\"") {
                 return Some(resp("304 Not Modified", "ETag: \"v1\"\r\n", b""));
@@ -434,4 +444,57 @@ async fn a_busy_host_never_holds_global_permits() {
     for q in queued {
         q.abort();
     }
+}
+
+/// Delete feed `id` and subscribe `url` in its place, from inside the server while `id`'s fetch waits for the
+/// response. The write runs to completion before the response goes out: on a helper thread with its own
+/// runtime, since the store's writer is a thread of its own and the test runtime has a single thread.
+fn replace_during_fetch(env: &Env, path: &str, id: i64, url: String) {
+    let db = env.store.clone();
+    env.server.on_request(path, move || {
+        let replace = db.write(move |tx| {
+            assert!(feeds::delete(tx, id)?);
+            let feed =
+                NewFeed { url, title: "B".into(), folder_id: None, proxy_mode: ProxyMode::Inherit, proxy_id: None };
+            let b = feeds::insert(tx, &feed, store::now())?;
+            assert_eq!(b, id, "the new subscription takes the deleted feed's id");
+            tx.execute("UPDATE feeds SET etag = 'b-etag' WHERE id = ?1", [b])?;
+            Ok(())
+        });
+        std::thread::scope(|s| {
+            s.spawn(|| tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(replace).unwrap());
+        });
+    });
+}
+
+#[tokio::test]
+async fn a_fetch_in_flight_never_writes_into_a_feed_that_took_its_id() {
+    let env = Env::new().await;
+    env.server.set("/a", ok_feed("", &rss(&[("a1", "from A"), ("a2", "from A")])));
+    let a = env.add_feed("/a").await;
+    replace_during_fetch(&env, "/a", a, format!("{}/b", env.base));
+
+    assert_eq!(env.fetcher.fetch_one(a).await.unwrap(), Outcome::Skipped);
+    let b = a;
+    assert!(env.entries(b).await.is_empty(), "A's entries must not land in B");
+    assert_eq!(env.feed_row::<String>("title", b).await, "B");
+    assert_eq!(env.feed_row::<Option<String>>("etag", b).await.as_deref(), Some("b-etag"));
+    assert_eq!(env.feed_row::<Option<Vec<u8>>>("body_hash", b).await, None);
+    assert_eq!(env.feed_row::<Option<i64>>("last_success_at", b).await, None);
+    assert_eq!(env.feed_row::<Option<i64>>("last_fetched_at", b).await, None);
+
+    // A failure in flight is dropped the same way.
+    env.sql("DELETE FROM feeds WHERE id = ?1", b).await;
+    env.server.set("/c", resp("500 Internal Server Error", "", b""));
+    let c = env.add_feed("/c").await;
+    replace_during_fetch(&env, "/c", c, format!("{}/d", env.base));
+    assert_eq!(env.fetcher.fetch_one(c).await.unwrap(), Outcome::Skipped);
+    assert_eq!(env.feed_row::<i64>("error_count", c).await, 0);
+    assert_eq!(env.feed_row::<Option<String>>("last_error", c).await, None);
+    assert_eq!(env.feed_row::<Option<i64>>("last_fetched_at", c).await, None);
+
+    // The new subscription itself fetches normally.
+    env.server.set("/d", ok_feed("", &rss(&[("d1", "from D")])));
+    updated(env.fetcher.fetch_one(c).await.unwrap());
+    assert_eq!(env.entries(c).await.len(), 1);
 }

@@ -341,7 +341,7 @@ flowchart LR
   gate -- "tag vX.Y.Z" --> ghrel["GitHub Release：二进制、校验和、中英文说明"]
 ```
 
-PR 使用链接更快的构建配置；`master` 和版本 tag 使用完整优化的 release 构建。另有独立的 workflow 在 PR、`master` 推送和每周定时运行 CodeQL 代码扫描。
+另有独立的 workflow 在 PR、`master` 推送和每周定时运行 CodeQL 代码扫描。
 
 技术栈：Rust（axum · rusqlite · reqwest · ammonia · feed-rs）+ Svelte 5 SPA（Vite · TypeScript）。参与开发前请阅读 [`CONTRIBUTING.md`](CONTRIBUTING.md)（流程、测试、发版）和 [`AGENTS.md`](AGENTS.md)，测试策略见 [`docs/testing.md`](docs/testing.md)。安全漏洞请按 [`SECURITY.md`](SECURITY.md) 私下报告。变更记录见 [`CHANGELOG.md`](CHANGELOG.md)。
 

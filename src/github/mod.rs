@@ -286,7 +286,7 @@ pub struct TokenStatus {
     pub last4: Option<String>,
     pub login: Option<String>,
     /// `valid`, `invalid` or `unchecked`.
-    pub state: Option<String>,
+    pub state: Option<gh::TokenState>,
     pub validated_at: Option<i64>,
     pub rate: Option<Rate>,
     pub cooldown_until: Option<i64>,
@@ -697,6 +697,12 @@ impl GitHub {
         kind: SourceKind,
         branch: Option<&str>,
     ) -> anyhow::Result<()> {
+        // The feed as it is before the (slow) REST call. Deleted or replaced by the time the call returns (its id
+        // reused by another feed, or moved to a renamed repository's URL): the history belongs to nothing that
+        // exists, and is dropped.
+        let Some(identity) = self.store.read(move |c| feeds::fetch_state(c, feed_id)).await? else {
+            return Ok(());
+        };
         let base = format!("repos/{}/{}", repo.owner, repo.name);
         let found: Result<Vec<NewEntry>, RestError> = match kind {
             SourceKind::Releases => self
@@ -721,6 +727,9 @@ impl GitHub {
         let stats = self
             .store
             .write(move |tx| {
+                if !feeds::is_current(tx, &identity)? {
+                    return Ok(None);
+                }
                 let now = store::now();
                 let oldest_allowed = now - Settings::load(tx)?.retain_unread_days * DAY;
                 let mut fresh = Vec::with_capacity(list.len());
@@ -735,9 +744,13 @@ impl GitHub {
                 }
                 let stats = entries::upsert(tx, feed_id, &fresh, now, oldest_allowed)?;
                 gh::set_backfilled(tx, feed_id, now)?;
-                Ok(stats)
+                Ok(Some(stats))
             })
             .await?;
+        let Some(stats) = stats else {
+            tracing::info!(feed = feed_id, "GitHub backfill dropped: the feed was removed or replaced meanwhile");
+            return Ok(());
+        };
         tracing::info!(feed = feed_id, inserted = stats.inserted, "GitHub backfill done");
         Ok(())
     }
