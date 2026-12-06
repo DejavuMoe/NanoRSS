@@ -1027,6 +1027,10 @@ a.table__name:hover { text-decoration: underline; text-underline-offset: 0.2em; 
 .savebar.is-dirty, .bulkdock { --below: calc(var(--s4) + env(safe-area-inset-bottom, 0px)); }
 .savebar.is-dirty { position: sticky; bottom: var(--below); z-index: var(--z-bar); background: var(--raised); box-shadow: 0 0 0 1px var(--line-control), var(--shadow-pop); }
 :is(.savebar.is-dirty, .bulkdock)::after { content: ""; position: absolute; inset-inline: 0; top: 100%; height: var(--below); background: var(--surface); pointer-events: none; }
+/* the mask hides the rows passing under the bar, not the bar's own edge and shadow: behind the bar where the dock
+   wraps it, and one pixel lower where the bar itself carries the ring */
+.bulkdock::after { z-index: -1; }
+.savebar.is-dirty::after { top: calc(100% + 1px); height: calc(var(--below) - 1px); }
 .savebar__text { flex: 1 1 8rem; color: var(--ink-3); font-size: var(--fs-sm); }
 .savebar.is-dirty .savebar__text { color: var(--ink); }
 
