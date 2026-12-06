@@ -11,18 +11,21 @@ import { flash, toast } from '../lib/ui.svelte';
 
 export type StatusKind = 'paused' | 'error' | 'pending' | 'ok';
 
-// The server's pause reason is a fixed English string: map the known form, show anything else verbatim.
-function pausedText(reason: string | null): string {
-  if (!reason) return tr('已停用');
-  const m = /^paused after (\d+) consecutive failures$/.exec(reason);
-  return m ? tr('已暂停：连续失败 {n} 次后自动暂停', { n: Number(m[1]) }) : tr('已暂停：{reason}', { reason });
-}
-
+/** The sentence for a feed's health, shown where one line has room (the list header, the editor's notice). */
 export function feedStatus(f: Feed): { kind: StatusKind; text: string } {
-  if (!f.enabled) return { kind: 'paused', text: pausedText(f.paused_reason) };
-  if (f.error_count > 0) return { kind: 'error', text: tr('出错 {n} 次：{error}', { n: f.error_count, error: f.last_error ?? '' }) };
-  if (f.last_success_at == null) return { kind: 'pending', text: tr('等待首次抓取') };
-  return { kind: 'ok', text: tr('正常，{time}更新', { time: relative(f.last_success_at) }) };
+  const h = health(f);
+  switch (h.is) {
+    case 'disabled':
+      return { kind: 'paused', text: tr('已停用') };
+    case 'paused':
+      return { kind: 'paused', text: h.after == null ? tr('已暂停：{reason}', { reason: h.reason }) : tr('已暂停：连续失败 {n} 次后自动暂停', { n: h.after }) };
+    case 'failed':
+      return { kind: 'error', text: tr('出错 {n} 次：{error}', { n: h.times, error: h.reason }) };
+    case 'pending':
+      return { kind: 'pending', text: tr('等待首次抓取') };
+    case 'ok':
+      return { kind: 'ok', text: tr('正常，{time}更新', { time: relative(f.last_success_at) }) };
+  }
 }
 
 /**

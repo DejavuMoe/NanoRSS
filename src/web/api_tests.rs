@@ -1356,3 +1356,63 @@ async fn public_pages_are_rate_limited() {
     assert_eq!(page.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(page.headers[header::RETRY_AFTER], "1");
 }
+
+#[tokio::test]
+async fn entries_scope_with_feed_and_folder_is_their_intersection() {
+    let api = Api::new().await;
+    let feed = api.subscribe("/f", &["one", "two"]).await;
+    let other = api.subscribe("/g", &["three"]).await;
+    let folder = api.post("/folders", json!({"name": "Tech"})).await.body["id"].as_i64().unwrap();
+    let elsewhere = api.post("/folders", json!({"name": "News"})).await.body["id"].as_i64().unwrap();
+    api.patch(&format!("/feeds/{feed}"), json!({"folder_id": folder})).await;
+    api.patch(&format!("/feeds/{other}"), json!({"folder_id": folder})).await;
+
+    // Both ids, matching folder: the feed's entries only, not the rest of the folder.
+    let r = api.get(&format!("/entries?view=unread&feed_id={feed}&folder_id={folder}")).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let items = r.body["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{:?}", r.body);
+    assert!(items.iter().all(|e| e["feed_id"] == feed), "{items:?}");
+    // Both ids, mismatched folder: nothing, and not an error.
+    let r = api.get(&format!("/entries?view=unread&feed_id={feed}&folder_id={elsewhere}")).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["items"].as_array().unwrap().len(), 0, "{:?}", r.body);
+    let r = api.get(&format!("/entries?view=unread&folder_id={folder}")).await;
+    assert_eq!(r.body["items"].as_array().unwrap().len(), 3, "{:?}", r.body);
+
+    let mismatched = json!({"scope": {"view": "unread", "feed_id": feed, "folder_id": elsewhere}});
+    let r = api.post("/entries/mark-read", mismatched).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["marked"], 0, "{:?}", r.body);
+    assert_eq!(api.get("/counters").await.body["unread"], 3, "a mismatched folder marks nothing");
+
+    let matching = json!({"scope": {"view": "unread", "feed_id": feed, "folder_id": folder}});
+    let r = api.post("/entries/mark-read", matching).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["marked"], 2, "{:?}", r.body);
+    assert_eq!(api.get("/counters").await.body["unread"], 1, "the folder's other feed stays unread");
+
+    // The SPA's shape: the unused id as an explicit null.
+    let r = api
+        .post("/entries/mark-read", json!({"scope": {"view": "unread", "feed_id": null, "folder_id": folder}}))
+        .await;
+    assert_eq!(r.body["marked"], 1, "{:?}", r.body);
+}
+
+#[tokio::test]
+async fn resumed_feed_drops_the_error_that_paused_it() {
+    let api = Api::new().await;
+    let id = api.subscribe("/f", &["one"]).await;
+    api.sql("UPDATE feeds SET enabled = 0, error_count = 30, last_error = 'HTTP 500', paused_reason = 'failing'").await;
+    let f = api.get(&format!("/feeds/{id}")).await.body;
+    assert_eq!((f["enabled"].clone(), f["last_error"].clone()), (json!(false), json!("HTTP 500")));
+
+    let r = api.patch(&format!("/feeds/{id}"), json!({"enabled": true})).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    for f in [r.body, api.get(&format!("/feeds/{id}")).await.body] {
+        assert_eq!(f["enabled"], true);
+        assert_eq!(f["error_count"], 0);
+        assert!(f["paused_reason"].is_null(), "{f:?}");
+        assert!(f["last_error"].is_null(), "{f:?}");
+    }
+}

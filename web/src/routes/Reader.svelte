@@ -7,6 +7,7 @@
   import { errorLead, errorText } from '../lib/errors';
   import { tr, trc } from '../lib/i18n.svelte';
   import { shortcuts, type Action } from '../lib/keyboard';
+  import { withKey, withoutKey } from '../lib/model/ops.ts';
   import { match, router } from '../lib/router.svelte';
   import { data } from '../lib/stores/data.svelte';
   import { entries, type Scope } from '../lib/stores/entries.svelte';
@@ -21,8 +22,8 @@
   const drawer = media('(width < 64em)');
   let navOpen = $state(false);
   let zen = $state(false);
-  /** Key of the scope whose refresh is running: another scope can start its own. */
-  let refreshing = $state<string | null>(null);
+  /** Keys of the scopes whose refresh is running: each scope has its own, and coming back to one finds it still running. */
+  let refreshing = $state<ReadonlySet<string>>(new Set());
   const marking = new Task();
   let root = $state<HTMLElement>();
   let menuBtn = $state<HTMLButtonElement>();
@@ -182,9 +183,9 @@
   async function reload(resume = false): Promise<void> {
     const s = scope;
     const key = scopeKey;
-    if (!s || refreshing === key) return;
+    if (!s || refreshing.has(key)) return;
     const epoch = sessionEpoch;
-    refreshing = key;
+    refreshing = withKey(refreshing, key);
     try {
       const feed = s.feedId != null ? data.feedById.get(s.feedId) : undefined;
       if (feed && (feed.enabled || resume)) await refreshFeed(feed, resume);
@@ -192,7 +193,7 @@
       // loading this one now would put the wrong entries under its title.
       if (epoch === sessionEpoch && key === scopeKey) await attempt(() => Promise.all([entries.load(s, true), data.loadCounters(), data.loadFeeds()]));
     } finally {
-      if (refreshing === key) refreshing = null;
+      refreshing = withoutKey(refreshing, key);
     }
   }
   // The list itself shows the result (it empties, or every row turns read): no toast. One run at a time, whether
@@ -308,7 +309,7 @@
       {count}
       {entryId}
       {navOpen}
-      reloading={refreshing === scopeKey}
+      reloading={refreshing.has(scopeKey)}
       marking={marking.busy}
       bind:menuBtn
       onmenu={() => (navOpen = true)}

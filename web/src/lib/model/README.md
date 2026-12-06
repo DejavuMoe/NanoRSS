@@ -14,6 +14,9 @@ from outside (the API, counters, settings) is passed in, so `node --test` runs i
 | `public.ts` | The public page's form, what counts as a change to it (not the order of the ticks), and the form that waited without the feeds and folders deleted meanwhile |
 | `proxies.ts` | The proxy form and the body of a save: the password is left out (keep), a new value (replace) or `null` (remove) |
 | `feeds.ts` | The subscriptions page: what it lists (folder filter, search box, the problems tab, which keeps a feed that recovers in its row), how it groups and which picks a filter drops; the editor's form and what a save, a test fetch and "subscribe again" send |
+| `ops.ts` | What a control group is doing, as one value: the editor's `EditorOp` (saving and unsubscribing exclude each other), the bulk bar's `BulkOp` (one request at a time), the proxy page's form (`closed`, `create`, `edit`), the scopes whose refresh is running |
+| `tombstones.ts` | Unsubscribed feeds stay out, told apart by id and `created_at` (the server reuses ids): a late reply (an edit, a bulk answer, a list asked for before the delete) never brings one back, and a new feed that took the id is never held back |
+| `flash.ts` | A result said in place, then gone: a timer clears only the message it was started for |
 | `press.ts` | Work that waits for a press to end (a field error must not appear between mouse-down and mouse-up) |
 | `async.ts` | `latest()`: only the newest request writes its answer. `single()`: an action runs once at a time. `newest()`: saves run one at a time and only the last value handed over is sent. `optimistic()`: a change is on screen at once, and what the server last confirmed comes back when its save fails |
 

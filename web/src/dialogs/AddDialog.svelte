@@ -27,11 +27,11 @@
 
   const v = new Validator();
   let form = $state<HTMLFormElement>();
-  let step = $state<'input' | 'found'>('input');
+  // Typing an address, or the addresses found for it with the one picked: the candidates exist only in `found`.
+  type Stage = { is: 'input' } | { is: 'found'; candidates: Candidate[]; chosen: string };
+  let stage = $state<Stage>({ is: 'input' });
   let value = $state('');
   let netOpen = $state(false);
-  let candidates = $state<Candidate[]>([]);
-  let chosen = $state('');
   let kinds = $state<string[]>(['releases']);
   let folder = $state('');
   let net = $state('inherit');
@@ -40,7 +40,7 @@
   // every open starts fresh
   $effect(() => {
     void shell.addSeq;
-    step = 'input';
+    stage = { is: 'input' };
     value = '';
     netOpen = false;
     kinds = ['releases'];
@@ -50,25 +50,31 @@
     v.reset();
   });
 
-  const gh = $derived(step === 'input' ? GITHUB_RE.exec(value.trim()) : null);
+  const gh = $derived(stage.is === 'input' ? GITHUB_RE.exec(value.trim()) : null);
   const open = $derived(shell.dialog === 'add');
 
-  function done(feed: Feed, name: string, mine: boolean): void {
+  function done(feeds: Feed[], name: string, mine: boolean): void {
     if (mine) shell.close();
+    // the server reuses the id of the newest feed once it is gone: this one is not the unsubscribed feed that had it
+    data.addFeeds(feeds);
     void Promise.all([data.loadFeeds(), data.loadCounters()]);
-    toast(name, { label: tr('查看'), run: () => router.navigate(`/feed/${feed.id}`) });
+    toast(name, { label: tr('查看'), run: () => router.navigate(`/feed/${feeds[0]!.id}`) });
   }
 
   async function submit(ev: SubmitEvent): Promise<void> {
     ev.preventDefault();
     if (busy || !v.check(form)) return;
     busy = true;
+    const at = stage;
     const where = { folder_id: folderId(folder), ...network(net) };
     // An answer belongs to the dialog that asked. Once that one was closed (and maybe opened again, empty), a
     // subscription still counts, but nothing of the answer is put into the form.
     const epoch = sessionEpoch;
     const opened = shell.addSeq;
     const mine = (): boolean => epoch === sessionEpoch && opened === shell.addSeq && shell.dialog === 'add';
+    // A discovery answers for the address and route it was asked with: when either was edited meanwhile it is dropped.
+    const sent = { url: value.trim(), net };
+    const asked = (): boolean => mine() && value.trim() === sent.url && net === sent.net;
     try {
       if (gh) {
         const repo = `${gh[1]}/${gh[2]}`;
@@ -76,21 +82,20 @@
         if (epoch !== sessionEpoch) return;
         // repositories are only queued by the server: follow their first fetch
         data.watchFetches();
-        done(feeds[0]!, tr('已订阅 {repo} 的 {kinds}', { repo, kinds: KINDS.filter((k) => kinds.includes(k[0])).map((k) => k[1]).join(', ') }), mine());
-      } else if (step === 'input') {
-        const r = await api<{ candidates: Candidate[] }>('POST', '/feeds/discover', { url: value.trim(), ...network(net) });
-        if (!mine()) return;
-        candidates = r.candidates;
-        chosen = r.candidates[0]?.url ?? '';
-        step = 'found';
+        done(feeds, tr('已订阅 {repo} 的 {kinds}', { repo, kinds: KINDS.filter((k) => kinds.includes(k[0])).map((k) => k[1]).join(', ') }), mine());
+      } else if (at.is === 'input') {
+        const r = await api<{ candidates: Candidate[] }>('POST', '/feeds/discover', { url: sent.url, ...network(sent.net) });
+        if (!asked()) return;
+        stage = { is: 'found', candidates: r.candidates, chosen: r.candidates[0]?.url ?? '' };
       } else {
-        const feed = await api<Feed>('POST', '/feeds', { url: chosen, ...where });
+        const feed = await api<Feed>('POST', '/feeds', { url: at.chosen, ...where });
         if (epoch !== sessionEpoch) return;
-        done(feed, tr('已订阅 {name}', { name: feed.title }), mine());
+        done([feed], tr('已订阅 {name}', { name: feed.title }), mine());
       }
     } catch (e) {
-      if (!mine()) return;
-      step = 'input';
+      // a discovery that failed for an address that is no longer in the box says nothing about the one that is
+      if (at.is === 'input' && !gh ? !asked() : !mine()) return;
+      stage = { is: 'input' };
       v.fail('add-url', errorText(e));
     } finally {
       if (opened === shell.addSeq) busy = false;
@@ -111,7 +116,7 @@
 <Modal
   {open}
   labelledby="add-title"
-  dismissable={!value.trim() && step === 'input'}
+  dismissable={!value.trim() && stage.is === 'input'}
   onclose={() => shell.close()}
   onopen={(d) => d.querySelector<HTMLElement>('#add-url')?.focus()}
 >
@@ -136,7 +141,9 @@
           spellcheck="false"
           required
           bind:value
-          oninput={() => (step = 'input')}
+          oninput={() => {
+            if (stage.is !== 'input') stage = { is: 'input' };
+          }}
         />
       </Field>
       {#if gh}
@@ -162,24 +169,26 @@
           </div>
         </fieldset>
         {@render place()}
-      {:else if step === 'found' && candidates.length === 1}
+      {:else if stage.is === 'found' && stage.candidates.length === 1}
+        {@const only = stage.candidates[0]!}
         <!-- one address found: nothing to choose, the card says what will be subscribed -->
         <div>
           <p class="legend">{tr('找到这个订阅')}</p>
           <div class="choices">
             <div class="choice choice--only">
-              <Icon id="rss" /><span class="choice__text"><span>{candidates[0]!.title || candidates[0]!.url}</span><small>{candidates[0]!.url}</small></span>
+              <Icon id="rss" /><span class="choice__text"><span>{only.title || only.url}</span><small>{only.url}</small></span>
             </div>
           </div>
         </div>
         {@render place()}
-      {:else if step === 'found'}
+      {:else if stage.is === 'found'}
+        {@const found = stage}
         <fieldset>
-          <legend class="legend">{tr('找到 {n} 个订阅地址，选择一个', { n: candidates.length })}</legend>
+          <legend class="legend">{tr('找到 {n} 个订阅地址，选择一个', { n: found.candidates.length })}</legend>
           <div class="choices">
-            {#each candidates as c (c.url)}
+            {#each found.candidates as c (c.url)}
               <label class="choice"
-                ><input type="radio" name="candidate" value={c.url} checked={chosen === c.url} onchange={() => (chosen = c.url)} /><span class="choice__text"
+                ><input type="radio" name="candidate" value={c.url} checked={found.chosen === c.url} onchange={() => (found.chosen = c.url)} /><span class="choice__text"
                   ><span>{c.title || c.url}</span><small>{c.url}</small></span
                 ></label
               >
@@ -201,8 +210,8 @@
       {/if}
     </div>
     <div class="dialog__foot">
-      {#if step === 'found'}
-        <button type="button" class="btn" onclick={() => (step = 'input')}>{tr('返回')}</button>{@render primary(trc('verb', '订阅'))}
+      {#if stage.is === 'found'}
+        <button type="button" class="btn" onclick={() => (stage = { is: 'input' })}>{tr('返回')}</button>{@render primary(trc('verb', '订阅'))}
       {:else}
         <button type="button" class="btn" onclick={() => shell.close()}>{tr('取消')}</button>{@render primary(
           gh ? trc('verb', '订阅') : tr('查找订阅'),

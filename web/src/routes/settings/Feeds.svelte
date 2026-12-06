@@ -141,6 +141,8 @@
         const again = resubscription(f, data.folderById.has(f.folder_id ?? -1));
         let n = await api<Feed>('POST', '/feeds', again.create);
         if (epoch !== sessionEpoch) return;
+        // a new subscription may carry the id of the one just unsubscribed: it is not a late answer about that one
+        data.addFeeds([n]);
         if (again.then) n = await api<Feed>('PATCH', `/feeds/${n.id}`, again.then);
         if (epoch !== sessionEpoch) return;
         data.putFeed(n);
@@ -313,11 +315,13 @@
               <FeedEditor
                 feed={f}
                 onclose={(saved) => {
-                  editing = null;
+                  // a late save must not shut the editor of another feed opened meanwhile
+                  if (editing === f.id) editing = null;
                   if (saved) void focusEdit(f.id);
                 }}
                 ongone={(gone) => {
-                  editing = null;
+                  // the unsubscribed feed's editor closes; one opened meanwhile for another feed stays
+                  if (editing === gone.id) editing = null;
                   receipt([gone], groupKey(gone));
                 }}
               />
@@ -342,7 +346,7 @@
     search?.focus();
   }}
   ongone={(gone) => {
-    editing = null;
+    if (editing != null && gone.some((f) => f.id === editing)) editing = null;
     receipt(gone, 'top');
   }}
 />

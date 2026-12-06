@@ -3,7 +3,7 @@
 //! runs it in its own job with the optimised `ci` profile (see `Cargo.toml`):
 //! `cargo test --profile ci --locked -- --ignored --nocapture scale_`.
 
-use super::reading::{self, Cursor, Scope, View};
+use super::reading::{self, Cursor, Scope, ScopeFilter, View};
 use super::{Store, collections};
 use crate::store::collections::ShowContent;
 use rusqlite::{Connection, params};
@@ -132,17 +132,18 @@ async fn scale_timeline_paging() {
             let list = |scope: Scope, after: Option<Cursor>| -> anyhow::Result<usize> {
                 Ok(reading::list(c, &scope, after, PAGE, false)?.0.len())
             };
-            let scope = |view, feed_id, folder_id| Scope { view, feed_id, folder_id };
-            let folder = |i: usize| Some(i as i64 % FOLDERS + 1);
-            let feed = |i: usize| Some(i as i64 % FEEDS + 1);
+            let scope = |view, filter| Scope { view, filter };
+            let folder = |i: usize| ScopeFilter::Folder(i as i64 % FOLDERS + 1);
+            let feed = |i: usize| ScopeFilter::Feed(i as i64 % FEEDS + 1);
+            let all = ScopeFilter::All;
             Ok(vec![
-                measure("all", true, |i| list(scope(View::All, None, None), first_or_deep(i)))?,
-                measure("unread", true, |i| list(scope(View::Unread, None, None), first_or_deep(i)))?,
-                measure("starred", true, |_| list(scope(View::Starred, None, None), None))?,
-                measure("feed", true, |i| list(scope(View::All, feed(i), None), None))?,
-                measure("feed unread", true, |i| list(scope(View::Unread, feed(i), None), None))?,
-                measure("folder", true, |i| list(scope(View::All, None, folder(i)), first_or_deep(i)))?,
-                measure("folder unread", true, |i| list(scope(View::Unread, None, folder(i)), None))?,
+                measure("all", true, |i| list(scope(View::All, all), first_or_deep(i)))?,
+                measure("unread", true, |i| list(scope(View::Unread, all), first_or_deep(i)))?,
+                measure("starred", true, |_| list(scope(View::Starred, all), None))?,
+                measure("feed", true, |i| list(scope(View::All, feed(i)), None))?,
+                measure("feed unread", true, |i| list(scope(View::Unread, feed(i)), None))?,
+                measure("folder", true, |i| list(scope(View::All, folder(i)), first_or_deep(i)))?,
+                measure("folder unread", true, |i| list(scope(View::Unread, folder(i)), None))?,
                 measure("public collection", true, |_| {
                     Ok(collections::entries(c, 1, ShowContent::Full, None, 50)?.len())
                 })?,

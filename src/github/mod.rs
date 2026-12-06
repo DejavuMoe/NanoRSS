@@ -286,7 +286,7 @@ pub struct TokenStatus {
     pub last4: Option<String>,
     pub login: Option<String>,
     /// `valid`, `invalid` or `unchecked`.
-    pub state: Option<String>,
+    pub state: Option<gh::TokenState>,
     pub validated_at: Option<i64>,
     pub rate: Option<Rate>,
     pub cooldown_until: Option<i64>,

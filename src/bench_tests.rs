@@ -8,7 +8,7 @@ use crate::public::{self, Lang, View};
 use crate::store::Store;
 use crate::store::collections::{Collection, PublicEntry, PublicFeed, Settings, ShowContent};
 use crate::store::entries::{self, NewEntry};
-use crate::store::reading::{self, Cursor, Scope};
+use crate::store::reading::{self, Cursor, Scope, ScopeFilter};
 use rusqlite::params;
 use std::hint::black_box;
 use std::time::Instant;
@@ -208,10 +208,10 @@ async fn bench_store_reading_list_and_counters() {
         .unwrap();
 
     let scopes = [
-        ("all", Scope { view: reading::View::All, feed_id: None, folder_id: None }),
-        ("unread", Scope { view: reading::View::Unread, feed_id: None, folder_id: None }),
-        ("feed", Scope { view: reading::View::All, feed_id: Some(7), folder_id: None }),
-        ("folder", Scope { view: reading::View::All, feed_id: None, folder_id: Some(2) }),
+        ("all", Scope { view: reading::View::All, filter: ScopeFilter::All }),
+        ("unread", Scope { view: reading::View::Unread, filter: ScopeFilter::All }),
+        ("feed", Scope { view: reading::View::All, filter: ScopeFilter::Feed(7) }),
+        ("folder", Scope { view: reading::View::All, filter: ScopeFilter::Folder(2) }),
     ];
     for (name, scope) in scopes {
         let out = store

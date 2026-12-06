@@ -18,13 +18,54 @@ pub enum View {
     Starred,
 }
 
-/// Which entries: a view, optionally limited to a feed or a folder.
-#[derive(Debug, Clone, Copy, Default, Deserialize)]
+/// Which subscriptions: all of them, one feed, the feeds of one folder, or one feed only while it sits in
+/// a given folder. The last is what a request naming both ids has always meant (their intersection), so a
+/// client that sends both keeps working; a feed outside that folder simply matches nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScopeFilter {
+    #[default]
+    All,
+    Feed(i64),
+    Folder(i64),
+    FeedInFolder {
+        feed_id: i64,
+        folder_id: i64,
+    },
+}
+
+impl ScopeFilter {
+    /// The filter from the wire's two optional ids (`null` and absent are the same).
+    pub fn from_ids(feed_id: Option<i64>, folder_id: Option<i64>) -> Self {
+        match (feed_id, folder_id) {
+            (None, None) => Self::All,
+            (Some(feed), None) => Self::Feed(feed),
+            (None, Some(folder)) => Self::Folder(folder),
+            (Some(feed_id), Some(folder_id)) => Self::FeedInFolder { feed_id, folder_id },
+        }
+    }
+}
+
+/// Which entries: a view, optionally limited by a [`ScopeFilter`]. On the wire
+/// `{"view": .., "feed_id": .., "folder_id": ..}`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(from = "ScopeWire")]
 pub struct Scope {
-    #[serde(default)]
     pub view: View,
-    pub feed_id: Option<i64>,
-    pub folder_id: Option<i64>,
+    pub filter: ScopeFilter,
+}
+
+#[derive(Deserialize)]
+struct ScopeWire {
+    #[serde(default)]
+    view: View,
+    feed_id: Option<i64>,
+    folder_id: Option<i64>,
+}
+
+impl From<ScopeWire> for Scope {
+    fn from(w: ScopeWire) -> Self {
+        Self { view: w.view, filter: ScopeFilter::from_ids(w.feed_id, w.folder_id) }
+    }
 }
 
 /// Position in the `(sort_at, id)` order; opaque to clients.
@@ -100,13 +141,22 @@ fn scope_filter(scope: &Scope, sql: &mut Vec<String>, args: &mut Vec<Value>) {
         View::Unread => sql.push("e.read_at IS NULL".into()),
         View::Starred => sql.push("e.starred_at IS NOT NULL".into()),
     }
-    if let Some(feed) = scope.feed_id {
-        sql.push("e.feed_id = ?".into());
-        args.push(Value::Integer(feed));
-    }
-    if let Some(folder) = scope.folder_id {
-        sql.push("e.feed_id IN (SELECT id FROM feeds WHERE folder_id = ?)".into());
-        args.push(Value::Integer(folder));
+    match scope.filter {
+        ScopeFilter::All => {}
+        ScopeFilter::Feed(feed) => {
+            sql.push("e.feed_id = ?".into());
+            args.push(Value::Integer(feed));
+        }
+        ScopeFilter::Folder(folder) => {
+            sql.push("e.feed_id IN (SELECT id FROM feeds WHERE folder_id = ?)".into());
+            args.push(Value::Integer(folder));
+        }
+        ScopeFilter::FeedInFolder { feed_id, folder_id } => {
+            sql.push("e.feed_id = ?".into());
+            args.push(Value::Integer(feed_id));
+            sql.push("e.feed_id IN (SELECT id FROM feeds WHERE folder_id = ?)".into());
+            args.push(Value::Integer(folder_id));
+        }
     }
 }
 
@@ -246,4 +296,61 @@ pub fn counters(conn: &Connection) -> anyhow::Result<Counters> {
         feeds: rows.into_iter().map(|(id, _, unread)| Count { id, unread }).collect(),
         folders,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scope_filter_from_ids() {
+        assert_eq!(ScopeFilter::from_ids(None, None), ScopeFilter::All);
+        assert_eq!(ScopeFilter::from_ids(Some(3), None), ScopeFilter::Feed(3));
+        assert_eq!(ScopeFilter::from_ids(None, Some(4)), ScopeFilter::Folder(4));
+        assert_eq!(ScopeFilter::from_ids(Some(3), Some(4)), ScopeFilter::FeedInFolder { feed_id: 3, folder_id: 4 });
+    }
+
+    #[test]
+    fn scope_wire_format() {
+        let parse = |v: serde_json::Value| serde_json::from_value::<Scope>(v);
+        let scope = |view, filter| Scope { view, filter };
+        assert_eq!(parse(serde_json::json!({})).unwrap(), scope(View::All, ScopeFilter::All));
+        assert_eq!(
+            parse(serde_json::json!({"view": "unread", "feed_id": 7})).unwrap(),
+            scope(View::Unread, ScopeFilter::Feed(7))
+        );
+        // What the SPA sends: the unused id as an explicit null.
+        assert_eq!(
+            parse(serde_json::json!({"view": "unread", "feed_id": null, "folder_id": 3})).unwrap(),
+            scope(View::Unread, ScopeFilter::Folder(3))
+        );
+        assert_eq!(
+            parse(serde_json::json!({"view": "starred", "feed_id": null, "folder_id": null})).unwrap(),
+            scope(View::Starred, ScopeFilter::All)
+        );
+        // Both ids: their intersection, as before the filter became an enum.
+        assert_eq!(
+            parse(serde_json::json!({"feed_id": 1, "folder_id": 2})).unwrap(),
+            scope(View::All, ScopeFilter::FeedInFolder { feed_id: 1, folder_id: 2 })
+        );
+    }
+
+    #[test]
+    fn scope_filter_sql() {
+        let build = |filter| {
+            let (mut sql, mut args) = (Vec::new(), Vec::new());
+            scope_filter(&Scope { view: View::Unread, filter }, &mut sql, &mut args);
+            (sql, args)
+        };
+        assert_eq!(build(ScopeFilter::All), (vec!["e.read_at IS NULL".to_owned()], vec![]));
+        let (sql, args) = build(ScopeFilter::Feed(5));
+        assert_eq!(sql[1], "e.feed_id = ?");
+        assert_eq!(args, vec![Value::Integer(5)]);
+        let (sql, args) = build(ScopeFilter::Folder(6));
+        assert_eq!(sql[1], "e.feed_id IN (SELECT id FROM feeds WHERE folder_id = ?)");
+        assert_eq!(args, vec![Value::Integer(6)]);
+        let (sql, args) = build(ScopeFilter::FeedInFolder { feed_id: 5, folder_id: 6 });
+        assert_eq!(sql[1..], ["e.feed_id = ?", "e.feed_id IN (SELECT id FROM feeds WHERE folder_id = ?)"]);
+        assert_eq!(args, vec![Value::Integer(5), Value::Integer(6)]);
+    }
 }

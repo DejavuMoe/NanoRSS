@@ -111,7 +111,7 @@ export interface FeedForm {
   title: string;
   folder: string;
   net: string;
-  /** minutes; null (or 0) is adaptive: the server follows how often the feed updates */
+  /** minutes; null is adaptive (the server follows how often the feed updates), 0 a fixed interval not yet typed in */
   interval: number | null;
   enabled: boolean;
   fulltext: boolean;
@@ -132,8 +132,8 @@ export function feedForm(f: Feed): FeedForm {
   };
 }
 
-/** The interval box of the editor: adaptive (empty, switched off) or a fixed number of minutes. */
-export const intervalFixed = (form: Pick<FeedForm, 'interval'>): boolean => !!form.interval;
+/** The interval box of the editor: adaptive (`null`, switched off) or fixed (a number, 0 while the box is empty). The one source of truth. */
+export const intervalFixed = (form: Pick<FeedForm, 'interval'>): boolean => form.interval != null;
 
 /** Switching between adaptive and fixed: a fixed interval starts from the default one (seconds), in minutes. */
 export const intervalFor = (fixed: boolean, defaultSeconds: number | undefined): number | null =>
@@ -145,19 +145,28 @@ export const trimmed = (form: FeedForm): FeedForm => ({ ...form, url: form.url.t
 /** The address was changed. A GitHub feed's address is the repository's and never is. */
 export const moved = (sent: FeedForm, was: Feed): boolean => !was.github && sent.url !== was.url;
 
-/** The body of `PATCH /feeds/{id}` for a trimmed form. The address is only named when it changed. */
+/**
+ * The body of `PATCH /feeds/{id}` for a trimmed form: only what differs from `was`. A field the user did not touch is
+ * not named, so a save never overwrites what changed on the server meanwhile (a feed paused after repeated failures
+ * stays paused when only its title is edited), and an untouched route or User-Agent does not make the server refetch.
+ * A route is named whole: the server takes `proxy_id` only together with `proxy_mode`.
+ */
 export function feedPatch(sent: FeedForm, was: Feed): Record<string, unknown> {
+  const patch: Record<string, unknown> = {};
+  const title = sent.title.trim() || null;
+  if (title !== (was.user_title ?? null)) patch.title = title;
+  const folder = folderId(sent.folder);
+  if (folder !== was.folder_id) patch.folder_id = folder;
+  if (sent.net !== networkValue(was.proxy_mode, was.proxy_id)) Object.assign(patch, network(sent.net));
+  if (sent.enabled !== was.enabled) patch.enabled = sent.enabled;
   const minutes = Number(sent.interval) || 0;
-  return {
-    title: sent.title.trim() || null,
-    folder_id: folderId(sent.folder),
-    ...network(sent.net),
-    enabled: sent.enabled,
-    interval: minutes ? minutes * 60 : null,
-    fulltext: sent.fulltext,
-    user_agent: sent.ua || null,
-    ...(moved(sent, was) ? { url: sent.url } : {}),
-  };
+  const interval = minutes ? minutes * 60 : null;
+  if (interval !== (was.interval_override || null)) patch.interval = interval;
+  if (sent.fulltext !== was.fulltext) patch.fulltext = sent.fulltext;
+  const ua = sent.ua || null;
+  if (ua !== (was.user_agent ?? null)) patch.user_agent = ua;
+  if (moved(sent, was)) patch.url = sent.url;
+  return patch;
 }
 
 /** A save the server answers by fetching the feed at once: a new address, route or User-Agent, or a resumed feed. */
