@@ -6,6 +6,16 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 ## [Unreleased]
 
+### English
+
+**Fixed**
+- Show the bottom edge and shadow of the bulk toolbar on the subscriptions page, and the bottom edge of the unsaved-changes bar; the mask under them no longer covers it.
+
+### 中文
+
+**修复**
+- 订阅页批量操作栏的底边与投影、未保存修改栏的底边不再被下方的遮罩盖住。
+
 ## [0.2.4] - 2026-12-05
 
 ### English
