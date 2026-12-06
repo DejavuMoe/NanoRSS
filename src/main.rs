@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod arch_tests;
 mod auth;
 #[cfg(test)]
 mod bench_tests;

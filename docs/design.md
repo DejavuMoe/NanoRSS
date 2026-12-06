@@ -142,7 +142,7 @@
 - 定期维护：每日 `PRAGMA optimize`；保留清理后 `PRAGMA incremental_vacuum`（`auto_vacuum=INCREMENTAL` 于首次建库设置）；`wal_checkpoint(TRUNCATE)` 在空闲时执行。
 - 备份：`VACUUM INTO '/data/backup-YYYYMMDD.db'`（管理端 API 触发）。
 
-### 4.2 Schema（`migrations/0001`–`0006`）
+### 4.2 Schema（见 `migrations/`）
 
 ```sql
 -- 运行时设置（键值）
@@ -715,7 +715,7 @@ NanoRSS/
   mise.toml                工具链与任务（唯一入口）
   Cargo.toml  Cargo.lock   release 与 ci 两个配置（§1.3）
   build.rs                 确保 web/dist 存在（rust-embed 需要）
-  migrations/              0001_init … 0006_user_agent（`PRAGMA user_version` 迁移）
+  migrations/              按编号的 SQL 迁移（`PRAGMA user_version`），登记在 src/store/migrate.rs
   src/
     main.rs  cli.rs  config.rs  secret.rs  opml.rs  testutil.rs
     store/                 mod.rs  migrate.rs  settings.rs  folders.rs  feeds.rs  entries.rs  reading.rs
