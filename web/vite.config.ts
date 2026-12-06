@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
+import { projectClasses, renameClasses } from './scripts/compact-classes.ts';
 
 const backend = 'http://127.0.0.1:8080';
 
@@ -23,8 +25,23 @@ function compactTokens(): Plugin {
   };
 }
 
+// Class names are private to the sources too: the stylesheet, the views, the scripts and index.html that name them
+// (see scripts/compact-classes.ts for what is kept as it is). Source names stay readable; the build ships short ones.
+function compactClasses(): Plugin {
+  const { plan, rewritten } = projectClasses(new URL('./', import.meta.url));
+  return {
+    name: 'compact-classes',
+    apply: 'build',
+    enforce: 'pre',
+    transform(code, id) {
+      if (rewritten.has(pathToFileURL(id.split('?')[0]!).href)) return renameClasses(code, plan);
+    },
+    transformIndexHtml: (html) => renameClasses(html, plan),
+  };
+}
+
 export default defineConfig({
-  plugins: [svelte(), compactTokens()],
+  plugins: [svelte(), compactTokens(), compactClasses()],
   build: {
     outDir: 'dist',
     assetsDir: 'assets',

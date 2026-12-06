@@ -276,22 +276,33 @@ pub async fn login(
     // Rotate: the session presented with the login request (if any) ends.
     let old = cookie(&headers, state.cookie_name()).map(session::hash_token);
     let (ua, ip_text) = (user_agent(&headers), ip.map(|i| i.to_string()));
+    let username = body.username.clone();
     let new = state
         .inner
         .store
         .write(move |tx| {
+            // The password was verified against `phc` outside this transaction. Changed since (a password change
+            // that finished meanwhile): the password just checked is no longer the user's, so no session, and the
+            // new hash is not overwritten by a rehash of the old password.
+            if !session::credentials_unchanged(tx, &username, &phc)? {
+                return Ok(None);
+            }
             for key in &keys {
                 throttle::clear(tx, key)?;
             }
             if let Some(hash) = &rehash {
-                session::rehash(tx, hash)?;
+                session::rehash(tx, &phc, hash)?;
             }
             if let Some(old) = &old {
                 session::delete(tx, old)?;
             }
-            session::create(tx, now, ua.as_deref(), ip_text.as_deref())
+            session::create(tx, now, ua.as_deref(), ip_text.as_deref()).map(Some)
         })
         .await?;
+    let Some(new) = new else {
+        tracing::info!(ip = ?ip, "login refused: the password changed while it was being checked");
+        return Err(ApiError::new(StatusCode::UNAUTHORIZED, "invalid_credentials", "wrong username or password"));
+    };
     tracing::info!(ip = ?ip, "login");
     Ok(state.logged_in(new, body.username))
 }
@@ -325,7 +336,7 @@ pub async fn change_password(
         return Err(ApiError::new(StatusCode::UNAUTHORIZED, "unauthenticated", "login required"));
     };
     let plausible = body.current.chars().count() <= auth::MAX_PASSWORD_CHARS;
-    if !(plausible && state.inner.hasher.verify(body.current, Some(phc)).await?) {
+    if !(plausible && state.inner.hasher.verify(body.current, Some(phc.clone())).await?) {
         record_failures(&state, keys, now).await?;
         return Err(ApiError::new(StatusCode::FORBIDDEN, "wrong_password", "the current password is wrong"));
     }
@@ -337,13 +348,20 @@ pub async fn change_password(
         .inner
         .store
         .write(move |tx| {
+            // Only over the hash the current password was verified against: a change that finished meanwhile wins,
+            // and this one is refused like a wrong current password.
+            if !session::set_password(tx, &phc, &hash, now)? {
+                return Ok(None);
+            }
             for key in &keys {
                 throttle::clear(tx, key)?;
             }
-            session::set_password(tx, &hash, now)?;
-            session::delete_others(tx, &current.id_hash)
+            session::delete_others(tx, &current.id_hash).map(Some)
         })
         .await?;
+    let Some(revoked) = revoked else {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "wrong_password", "the current password is wrong"));
+    };
     tracing::info!(revoked_sessions = revoked, "password changed");
     Ok(StatusCode::NO_CONTENT)
 }

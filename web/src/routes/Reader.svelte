@@ -59,7 +59,7 @@
           : data.unread,
   );
   const entry = $derived(entryId == null ? null : (entries.find(entryId) ?? entries.detailOf(entryId)));
-  const idx = $derived(entry ? entries.items.findIndex((e) => e.id === entry.id) : -1);
+  const idx = $derived(entry ? entries.indexOf(entry.id) : -1);
   const zenOn = $derived(zen && !!entry);
   // the open entry shows its full text
   const full = $derived(!!entries.detailOf(entryId)?.full_html && entries.showFull);
@@ -138,14 +138,14 @@
   }
   function step(d: 1 | -1): void {
     const items = entries.items;
-    const i = items.findIndex((e) => e.id === (entryId ?? entries.selectedId));
+    const i = entries.indexOf(entryId ?? entries.selectedId);
     const n = i < 0 ? (d > 0 ? items[0] : undefined) : items[i + d];
     if (n) open(n.id);
     else if (d > 0 && entries.next) void entries.more();
   }
   function select(d: 1 | -1): void {
     const items = entries.items;
-    const i = items.findIndex((e) => e.id === (entries.selectedId ?? entryId));
+    const i = entries.indexOf(entries.selectedId ?? entryId);
     const n = i < 0 ? items[0] : items[i + d];
     if (!n) return;
     entries.selectedId = n.id;

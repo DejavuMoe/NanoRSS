@@ -1202,8 +1202,7 @@ a.table__name:hover { text-decoration: underline; text-underline-offset: 0.2em; 
  * Top-layer surfaces (modal dialogs, the command palette, popovers: menus, confirms, tooltips).
  * Open style = resting; @starting-style = where they enter from; the closed base style = where they leave to.
  * display and overlay transition discretely, so a closing surface stays in the top layer until it has faded.
- * Where that cannot work, app.js marks the popover [data-closing] (the open selectors exclude it) and closes
- * it after the fade; a modal dialog closes at once there.
+ * Where that cannot work, a surface simply closes at once.
  */
 dialog.dialog, dialog.palette, .dd-menu, .tip {
   opacity: 0;
@@ -1213,9 +1212,9 @@ dialog.dialog, dialog.palette, .dd-menu, .tip {
   transition-behavior: allow-discrete;
 }
 dialog.dialog, dialog.palette { transition-duration: var(--t-med); }
-:is(dialog.dialog, dialog.palette)[open]:where(:not([data-closing])) { opacity: 1; }
+:is(dialog.dialog, dialog.palette)[open] { opacity: 1; }
 @starting-style {
-  :is(dialog.dialog, dialog.palette)[open]:where(:not([data-closing])) { opacity: 0; }
+  :is(dialog.dialog, dialog.palette)[open] { opacity: 0; }
 }
 dialog::backdrop {
   background-color: transparent;
@@ -1224,15 +1223,15 @@ dialog::backdrop {
   transition-timing-function: var(--ease);
   transition-behavior: allow-discrete;
 }
-dialog[open]:where(:not([data-closing]))::backdrop { background-color: var(--scrim); }
+dialog[open]::backdrop { background-color: var(--scrim); }
 @starting-style {
-  dialog[open]:where(:not([data-closing]))::backdrop { background-color: transparent; }
+  dialog[open]::backdrop { background-color: transparent; }
 }
 /* popovers: separate rules, so a browser without :popover-open drops only these */
 .dd-menu:not(:popover-open), .tip:not(:popover-open) { display: none; }
-:is(.dd-menu, .tip):popover-open:where(:not([data-closing])) { opacity: 1; }
+:is(.dd-menu, .tip):popover-open { opacity: 1; }
 @starting-style {
-  :is(.dd-menu, .tip):popover-open:where(:not([data-closing])) { opacity: 0; }
+  :is(.dd-menu, .tip):popover-open { opacity: 0; }
 }
 /* no Popover API: these are plain fixed boxes, present only while open */
 @supports not selector(:popover-open) {
@@ -1241,9 +1240,9 @@ dialog[open]:where(:not([data-closing]))::backdrop { background-color: var(--scr
 @media (prefers-reduced-motion: no-preference) and (width < 48em) {
   /* phone: the dialog is a bottom sheet, so it rises from the bottom edge */
   dialog.dialog { translate: 0 2rem; }
-  dialog.dialog[open]:where(:not([data-closing])) { translate: 0; }
+  dialog.dialog[open] { translate: 0; }
   @starting-style {
-    dialog.dialog[open]:where(:not([data-closing])) { translate: 0 2rem; }
+    dialog.dialog[open] { translate: 0 2rem; }
   }
 }
 

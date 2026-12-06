@@ -5,6 +5,7 @@ use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 pub const MAX_LIMIT: i64 = 100;
 pub const MAX_IDS: usize = 1000;
@@ -160,16 +161,8 @@ fn scope_filter(scope: &Scope, sql: &mut Vec<String>, args: &mut Vec<Value>) {
     }
 }
 
-/// One page of entries, newest first unless `ascending`, and the cursor
-/// for the next page.
-pub fn list(
-    conn: &Connection,
-    scope: &Scope,
-    after: Option<Cursor>,
-    limit: i64,
-    ascending: bool,
-) -> anyhow::Result<(Vec<EntrySummary>, Option<Cursor>)> {
-    let limit = limit.clamp(1, MAX_LIMIT);
+/// The `SELECT` of one [`list`] page and its parameters (the row limit last).
+fn list_query(scope: &Scope, after: Option<Cursor>, limit: i64, ascending: bool) -> (String, Vec<Value>) {
     let mut sql = Vec::new();
     let mut args = Vec::new();
     scope_filter(scope, &mut sql, &mut args);
@@ -180,8 +173,20 @@ pub fn list(
     let filter = if sql.is_empty() { String::new() } else { format!("WHERE {}", sql.join(" AND ")) };
     let dir = if ascending { "ASC" } else { "DESC" };
     args.push(Value::Integer(limit + 1));
-    let query =
-        format!("SELECT {SUMMARY_COLUMNS} FROM entries e {filter} ORDER BY e.sort_at {dir}, e.id {dir} LIMIT ?");
+    (format!("SELECT {SUMMARY_COLUMNS} FROM entries e {filter} ORDER BY e.sort_at {dir}, e.id {dir} LIMIT ?"), args)
+}
+
+/// One page of entries, newest first unless `ascending`, and the cursor
+/// for the next page.
+pub fn list(
+    conn: &Connection,
+    scope: &Scope,
+    after: Option<Cursor>,
+    limit: i64,
+    ascending: bool,
+) -> anyhow::Result<(Vec<EntrySummary>, Option<Cursor>)> {
+    let limit = limit.clamp(1, MAX_LIMIT);
+    let (query, args) = list_query(scope, after, limit, ascending);
     // The query shapes are few (view, feed, folder, cursor, direction); the reader's cache keeps the common ones.
     let mut st = conn.prepare_cached(&query)?;
     let mut items: Vec<EntrySummary> = st.query_map(params_from_iter(args), summary)?.collect::<Result<_, _>>()?;
@@ -195,12 +200,15 @@ pub fn list(
 }
 
 pub fn get(conn: &Connection, id: i64) -> anyhow::Result<Option<EntryDetail>> {
-    let query = format!(
-        "SELECT {SUMMARY_COLUMNS}, e.updated_at, COALESCE(f.user_title, f.title), e.content_html, e.full_html
-         FROM entries e JOIN feeds f ON f.id = e.feed_id WHERE e.id = ?1"
-    );
+    static QUERY: LazyLock<String> = LazyLock::new(|| {
+        format!(
+            "SELECT {SUMMARY_COLUMNS}, e.updated_at, COALESCE(f.user_title, f.title), e.content_html, e.full_html
+             FROM entries e JOIN feeds f ON f.id = e.feed_id WHERE e.id = ?1"
+        )
+    });
     Ok(conn
-        .query_row(&query, [id], |r| {
+        .prepare_cached(&QUERY)?
+        .query_row([id], |r| {
             Ok(EntryDetail {
                 summary: summary(r)?,
                 updated_at: r.get(11)?,
@@ -221,13 +229,14 @@ pub fn set_flags(
     now: i64,
 ) -> anyhow::Result<bool> {
     let flag = |v: Option<bool>| v.map(i64::from);
-    let n = conn.execute(
-        "UPDATE entries SET
-           read_at    = CASE ?2 WHEN 1 THEN COALESCE(read_at, ?4)    WHEN 0 THEN NULL ELSE read_at END,
-           starred_at = CASE ?3 WHEN 1 THEN COALESCE(starred_at, ?4) WHEN 0 THEN NULL ELSE starred_at END
-         WHERE id = ?1",
-        params![id, flag(read), flag(starred), now],
-    )?;
+    let n = conn
+        .prepare_cached(
+            "UPDATE entries SET
+               read_at    = CASE ?2 WHEN 1 THEN COALESCE(read_at, ?4)    WHEN 0 THEN NULL ELSE read_at END,
+               starred_at = CASE ?3 WHEN 1 THEN COALESCE(starred_at, ?4) WHEN 0 THEN NULL ELSE starred_at END
+             WHERE id = ?1",
+        )?
+        .execute(params![id, flag(read), flag(starred), now])?;
     Ok(n == 1)
 }
 
@@ -289,7 +298,9 @@ pub fn counters(conn: &Connection) -> anyhow::Result<Counters> {
     }
     let mut folders: Vec<Count> = folders.into_iter().map(|(id, unread)| Count { id, unread }).collect();
     folders.sort_by_key(|c| c.id);
-    let starred = conn.query_row("SELECT COUNT(*) FROM entries WHERE starred_at IS NOT NULL", [], |r| r.get(0))?;
+    let starred = conn
+        .prepare_cached("SELECT COUNT(*) FROM entries WHERE starred_at IS NOT NULL")?
+        .query_row([], |r| r.get(0))?;
     Ok(Counters {
         unread: rows.iter().map(|r| r.2).sum(),
         starred,
@@ -301,6 +312,64 @@ pub fn counters(conn: &Connection) -> anyhow::Result<Counters> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 50 feeds in 5 folders, 5,000 entries of which 70% are read, with statistics: the shape the planner sees on
+    /// a real database.
+    fn seeded() -> Connection {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::store::migrate::run(&mut conn).unwrap();
+        let tx = conn.transaction().unwrap();
+        for f in 1..=5 {
+            tx.execute("INSERT INTO folders (id, name, created_at) VALUES (?1, ?2, 1)", params![f, format!("F{f}")])
+                .unwrap();
+        }
+        for f in 1..=50i64 {
+            tx.execute(
+                "INSERT INTO feeds (id, kind, url, title, folder_id, next_fetch_at, created_at, updated_at)
+                 VALUES (?1, 'feed', ?2, 'T', ?3, 1, 1, 1)",
+                params![f, format!("https://f{f}.example/rss"), f % 5 + 1],
+            )
+            .unwrap();
+        }
+        for i in 0..5_000i64 {
+            let at = 1_800_000_000 - i * 60;
+            tx.execute(
+                "INSERT INTO entries (feed_id, dedupe_key, title, content_hash, first_seen_at, sort_at, read_at)
+                 VALUES (?1, ?2, 'E', x'00', ?3, ?3, ?4)",
+                params![i % 50 + 1, format!("k{i}"), at, (i % 10 < 7).then_some(at)],
+            )
+            .unwrap();
+        }
+        tx.execute_batch("ANALYZE").unwrap();
+        tx.commit().unwrap();
+        conn
+    }
+
+    fn plan(conn: &Connection, scope: &Scope, after: Option<Cursor>, ascending: bool) -> String {
+        let (query, args) = list_query(scope, after, 50, ascending);
+        let mut st = conn.prepare(&format!("EXPLAIN QUERY PLAN {query}")).unwrap();
+        let rows = st.query_map(params_from_iter(args), |r| r.get::<_, String>(3)).unwrap();
+        rows.collect::<Result<Vec<_>, _>>().unwrap().join(" | ")
+    }
+
+    /// Every page of the timeline, the unread view and one feed is read from an index in list order and stops after
+    /// the page: no sort of every matching row. The unread view's next page used to sort all unread entries.
+    #[test]
+    fn list_pages_read_an_index_in_list_order() {
+        let conn = seeded();
+        let cursor = Some(Cursor { sort_at: 1_800_000_000 - 1000 * 60, id: 1001 });
+        for view in [View::All, View::Unread] {
+            for filter in [ScopeFilter::All, ScopeFilter::Feed(7)] {
+                for after in [None, cursor] {
+                    for ascending in [false, true] {
+                        let scope = Scope { view, filter };
+                        let plan = plan(&conn, &scope, after, ascending);
+                        assert!(!plan.contains("TEMP B-TREE"), "{scope:?} after={after:?} asc={ascending}: {plan}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn scope_filter_from_ids() {

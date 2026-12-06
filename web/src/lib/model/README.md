@@ -5,7 +5,7 @@ from outside (the API, counters, settings) is passed in, so `node --test` runs i
 
 | File | What it decides |
 |---|---|
-| `entries.ts` | The reader's list (`ListState`), the open entry (`DetailState`), its full text (`FullState`), optimistic read / star |
+| `entries.ts` | The reader's list (`ListState`), the open entry (`DetailState`), its full text (`FullState`), optimistic read / star, and where each loaded entry sits (`indexOf`, `find`: no scan, also to drop the repeats of a next page) |
 | `boot.ts` | The one phase the app is in before the reader: starting, failed (only the session read can fail it), setup, signed out, loading, ready |
 | `load.ts` | What a page reads when it opens: loading, ready or failed. A failure stays on screen until the retry is answered. `createShared()`: the shared data in parts; a part never read is failed for the views that need it, a later failed reload keeps what is on screen |
 | `errors.ts` | An error in the interface language: known codes in our words, anything else a sentence of ours with the server's words as a secondary detail |

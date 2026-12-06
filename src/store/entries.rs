@@ -15,29 +15,26 @@ pub struct FulltextJob {
 }
 
 pub fn fulltext_job(conn: &Connection, entry_id: i64) -> anyhow::Result<Option<FulltextJob>> {
-    Ok(conn
-        .query_row(
-            "SELECT e.url, f.proxy_mode, f.proxy_id, f.user_agent
-             FROM entries e JOIN feeds f ON f.id = e.feed_id WHERE e.id = ?1",
-            [entry_id],
-            |r| {
-                Ok(FulltextJob {
-                    url: r.get(0)?,
-                    proxy_mode: ProxyMode::parse(&r.get::<_, String>(1)?),
-                    proxy_id: r.get(2)?,
-                    user_agent: r.get(3)?,
-                })
-            },
-        )
+    let mut st = conn.prepare_cached(
+        "SELECT e.url, f.proxy_mode, f.proxy_id, f.user_agent
+         FROM entries e JOIN feeds f ON f.id = e.feed_id WHERE e.id = ?1",
+    )?;
+    Ok(st
+        .query_row([entry_id], |r| {
+            Ok(FulltextJob {
+                url: r.get(0)?,
+                proxy_mode: ProxyMode::parse(&r.get::<_, String>(1)?),
+                proxy_id: r.get(2)?,
+                user_agent: r.get(3)?,
+            })
+        })
         .optional()?)
 }
 
 /// Record an attempt. A failed attempt keeps full text found earlier.
 pub fn set_fulltext(conn: &Connection, entry_id: i64, html: Option<&str>, now: i64) -> anyhow::Result<()> {
-    conn.execute(
-        "UPDATE entries SET full_html = COALESCE(?2, full_html), full_at = ?3 WHERE id = ?1",
-        params![entry_id, html, now],
-    )?;
+    conn.prepare_cached("UPDATE entries SET full_html = COALESCE(?2, full_html), full_at = ?3 WHERE id = ?1")?
+        .execute(params![entry_id, html, now])?;
     Ok(())
 }
 

@@ -106,18 +106,35 @@ fn base_href(html: &str, lower: &str) -> Option<String> {
 }
 
 /// Attribute lists of every `<name …>` start tag, outside comments.
+///
+/// One pass over the page: the next tag opening and the next comment opening are each searched for once and kept
+/// until the scan moves past them. Searching the rest of the page for `<!--` at every tag made a page of many tags
+/// and no comment quadratic.
 fn tags<'a>(html: &'a str, lower: &'a str, name: &'a str) -> impl Iterator<Item = Vec<(String, String)>> + 'a {
     let open = format!("<{name}");
     let mut pos = 0;
+    // Absolute position of the next match at or after `pos` (`None` inside: there is none), once searched for.
+    let mut next_tag: Option<Option<usize>> = None;
+    let mut next_comment: Option<Option<usize>> = None;
+    let next = move |cache: &mut Option<Option<usize>>, pos: usize, needle: &str| -> Option<usize> {
+        match *cache {
+            Some(Some(at)) if at >= pos => Some(at),
+            Some(None) => None,
+            _ => {
+                let found = lower[pos..].find(needle).map(|i| pos + i);
+                *cache = Some(found);
+                found
+            }
+        }
+    };
     std::iter::from_fn(move || {
         loop {
-            let rest = &lower[pos..];
-            let tag = rest.find(&open)?;
-            if let Some(comment) = rest.find("<!--").filter(|c| *c < tag) {
-                pos += comment + rest[comment..].find("-->").map_or(rest.len() - comment, |e| e + 3);
+            let tag = next(&mut next_tag, pos, &open)?;
+            if let Some(comment) = next(&mut next_comment, pos, "<!--").filter(|c| *c < tag) {
+                pos = lower[comment..].find("-->").map_or(lower.len(), |e| comment + e + 3);
                 continue;
             }
-            let start = pos + tag + open.len();
+            let start = tag + open.len();
             let end = lower[start..].find('>').map_or(lower.len(), |e| start + e);
             pos = end;
             if lower[start..].starts_with(|c: char| c.is_ascii_whitespace() || c == '/') {
@@ -249,6 +266,47 @@ mod tests {
         assert_eq!(icons, ["https://site.test/i0.png", "https://site.test/i1.png", "https://site.test/i2.png"]);
     }
 
+    /// The scanner as it was before it became one pass: it searched the rest of the page for `<!--` at every tag.
+    /// Kept as the reference the one-pass scanner must agree with.
+    fn tags_reference(html: &str, name: &str) -> Vec<Vec<(String, String)>> {
+        let lower = html.to_ascii_lowercase();
+        let open = format!("<{name}");
+        let (mut pos, mut out) = (0, Vec::new());
+        loop {
+            let rest = &lower[pos..];
+            let Some(tag) = rest.find(&open) else { return out };
+            if let Some(comment) = rest.find("<!--").filter(|c| *c < tag) {
+                pos += comment + rest[comment..].find("-->").map_or(rest.len() - comment, |e| e + 3);
+                continue;
+            }
+            let start = pos + tag + open.len();
+            let end = lower[start..].find('>').map_or(lower.len(), |e| start + e);
+            pos = end;
+            if lower[start..].starts_with(|c: char| c.is_ascii_whitespace() || c == '/') {
+                out.push(attributes(&html[start..end]));
+            }
+        }
+    }
+
+    /// A page of 10,000 tags and no comment (and one of 10,000 comments before its only link) is scanned in linear
+    /// time. Searching the rest of the page for `<!--` at every tag took seconds on such pages.
+    #[test]
+    fn many_tags_scan_in_linear_time() {
+        let base = Url::parse("https://site.test/").unwrap();
+        let tags: String =
+            (0..10_000).map(|i| format!("<meta name=m{i} content=x><link rel=preload href=/a{i}.css>")).collect();
+        let comments = "<!-- x --><meta name=a>".repeat(10_000) + "<link rel=icon href=/i.png>";
+        let t = std::time::Instant::now();
+        assert!(links(&tags, &base).is_empty());
+        assert!(icons(&tags, &base).is_empty());
+        assert_eq!(icons(&comments, &base), [Url::parse("https://site.test/i.png").unwrap()]);
+        let lower = tags.to_ascii_lowercase();
+        assert_eq!(super::tags(&tags, &lower, "link").count(), 10_000);
+        // Quadratic scanning of these ~1 MB pages takes seconds even in release builds; linear takes milliseconds.
+        let took = t.elapsed();
+        assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+    }
+
     /// Pieces of real head markup, so generated pages reach every branch of the scanner.
     const PIECES: &[&str] = &[
         "<link",
@@ -312,6 +370,11 @@ mod tests {
                 proptest::prop_assert!(found[..i].iter().all(|d| d.url != c.url));
             }
             proptest::prop_assert_eq!(&found, &links(&html, &base));
+            let lower = html.to_ascii_lowercase();
+            for name in ["link", "base"] {
+                let got: Vec<_> = tags(&html, &lower, name).collect();
+                proptest::prop_assert_eq!(got, tags_reference(&html, name), "<{}> in {:?}", name, html);
+            }
 
             let icons = icons(&html, &base);
             proptest::prop_assert!(icons.len() <= MAX_ICONS);

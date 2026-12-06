@@ -55,11 +55,12 @@ export function errorHint(error: string | null): string {
   return '';
 }
 
+/** The colour of a `status` (the class is written next to it: a class built from a plain string keeps clsx out of the bundle). */
 export const STATUS_CLASS: Record<StatusKind, string> = {
-  paused: 'status status--warn',
-  error: 'status status--danger',
-  pending: 'status',
-  ok: 'status status--ok',
+  paused: 'status--warn',
+  error: 'status--danger',
+  pending: '',
+  ok: 'status--ok',
 };
 
 /** Wait (at most half a minute) for a fetch the server runs on its own, then show its result; `null`: still running. */

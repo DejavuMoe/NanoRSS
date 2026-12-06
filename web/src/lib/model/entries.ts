@@ -55,6 +55,13 @@ export function createEntries(io: EntriesIO) {
   /** Per entry and field, the number of its latest change: an older failure must not undo a newer change. */
   const changes = new Map<string, number>();
   let changeSeq = 0;
+  /**
+   * Where each loaded entry sits in `items`, so `more` drops repeats and `find` answers without a scan. Items are only
+   * ever appended or replaced as a whole (here), so a position never moves. It lives in this closure, not on the
+   * `$state` object: `items[i]` is read through the proxy, which keeps views tracking the entry they got.
+   */
+  const index = new Map<number, number>();
+  const place = (from: number, list: EntrySummary[]): void => list.forEach((e, i) => index.set(e.id, from + i));
 
   return {
     scope: { view: 'unread' } as Scope,
@@ -76,6 +83,7 @@ export function createEntries(io: EntriesIO) {
       this.scope = scope;
       if (!keep) {
         this.items = [];
+        index.clear();
         this.next = this.newest = this.selectedId = null;
       }
       this.list = { is: keep && this.items.length ? 'reloading' : 'loading' };
@@ -83,6 +91,8 @@ export function createEntries(io: EntriesIO) {
         const page = await io.api<EntryPage>('GET', `/entries?${query(scope)}`);
         if (!current()) return;
         this.items = page.items;
+        index.clear();
+        place(0, page.items);
         this.next = page.next_cursor;
         this.newest = page.newest_cursor;
         this.list = { is: 'ready' };
@@ -100,8 +110,9 @@ export function createEntries(io: EntriesIO) {
       try {
         const page = await io.api<EntryPage>('GET', `/entries?${q}`);
         if (!current()) return;
-        const seen = new Set(this.items.map((e) => e.id));
-        this.items.push(...page.items.filter((e) => !seen.has(e.id)));
+        const fresh = page.items.filter((e) => !index.has(e.id));
+        place(this.items.length, fresh);
+        this.items.push(...fresh);
         this.next = page.next_cursor;
         this.list = { is: 'ready' };
       } catch {
@@ -109,8 +120,15 @@ export function createEntries(io: EntriesIO) {
       }
     },
 
+    /** Position of an entry in `items`, -1 when it is not loaded. Reading `length` makes a caller follow later pages. */
+    indexOf(id: number | null): number {
+      void this.items.length;
+      return index.get(id ?? 0) ?? -1;
+    },
+
     find(id: number): EntrySummary | undefined {
-      return this.items.find((e) => e.id === id);
+      const i = this.indexOf(id);
+      return i < 0 ? undefined : this.items[i];
     },
 
     /** The loaded detail of this entry, if it is the one open. */
@@ -152,6 +170,7 @@ export function createEntries(io: EntriesIO) {
       changes.clear();
       this.close();
       this.items = [];
+      index.clear();
       this.next = this.newest = this.selectedId = null;
       this.list = { is: 'loading' };
     },

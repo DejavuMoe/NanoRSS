@@ -267,7 +267,6 @@
       {#if open}
         {#each g.feeds as f (f.id)}
           {@const editingThis = editing === f.id}
-          {@const key = `unsub${f.id}`}
           {@const st = feedState(f)}
           {@const note = flashes[`f${f.id}`]}
           {@const when = f.last_success_at == null ? '' : relative(f.last_success_at)}
@@ -296,7 +295,7 @@
                   {#if st.reason}<span class="table__why table__why--{st.kind}">{st.reason}</span>{/if}
                 {/if}
               </div>
-              <span class="table__state {STATUS_CLASS[st.kind]}"
+              <span class="table__state status {STATUS_CLASS[st.kind]}"
                 ><span class="status__dot" aria-hidden="true"></span><span class="status__text">{st.label}</span></span
               >
               <span class="table__when"
