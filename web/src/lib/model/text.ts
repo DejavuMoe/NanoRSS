@@ -2,22 +2,32 @@
 // writes; the views use the rest directly.
 
 const HAN = '\\u3400-\\u4dbf\\u4e00-\\u9fff\\uf900-\\ufaff';
-const AFTER_HAN = new RegExp(`([${HAN}])([A-Za-z0-9])`, 'g');
-const BEFORE_HAN = new RegExp(`([A-Za-z0-9])([${HAN}])`, 'g');
+const GAP = new RegExp(`([${HAN}])(?=[A-Za-z0-9])|([A-Za-z0-9])(?=[${HAN}])|(日)(?=星期|周)`, 'g');
 
 /**
  * A half-width space between Chinese and Latin letters or digits, the rule every string of the interface follows
  * («4 天前», «12 月 2 日 星期三»). Intl writes Chinese dates without it, so its output goes through here. The weekday
- * after a date is a word of its own and gets a space too.
+ * after a date is a word of its own and gets a space too. One pass: each match is the character before a gap.
  */
-export function spaced(s: string): string {
-  return s.replace(AFTER_HAN, '$1 $2').replace(BEFORE_HAN, '$1 $2').replace(/日(星期|周)/g, '日 $1');
-}
+export const spaced = (s: string): string => s.replace(GAP, '$1$2$3 ');
 
-/** A count in one form wherever it is shown (a list header, a sidebar badge): exact below 1000, then short («1.2 万», «1.2K»). */
+const compact = new Map<string, { nf: Intl.NumberFormat; text: Map<number, string> }>();
+
+/**
+ * A count in one form wherever it is shown (a list header, a sidebar badge): exact below 1000, then short («1.2 万»,
+ * «1.2K»). A formatter is built once per language, and the words once per count (the badges repeat on every redraw;
+ * the memo is dropped when it holds 2048).
+ */
 export function compactCount(n: number, lang: string): string {
   if (n < 1000) return String(n);
-  return spaced(new Intl.NumberFormat(lang, { notation: 'compact', maximumFractionDigits: 1 }).format(n));
+  let c = compact.get(lang);
+  if (!c) compact.set(lang, (c = { nf: new Intl.NumberFormat(lang, { notation: 'compact', maximumFractionDigits: 1 }), text: new Map() }));
+  let s = c.text.get(n);
+  if (s === undefined) {
+    if (c.text.size >= 2048) c.text.clear();
+    c.text.set(n, (s = spaced(c.nf.format(n))));
+  }
+  return s;
 }
 
 /** The file name at the end of a URL's path, decoded; empty when the path names no file. */
@@ -42,7 +52,7 @@ const WIDE = new RegExp('[\\u1100-\\u115f\\u2e80-\\ua4cf\\uac00-\\ud7a3\\uf900-\
 /** Length of a title in Latin-letter widths: a Chinese character is about two. */
 export function titleWidth(s: string): number {
   let n = 0;
-  for (const c of s) n += WIDE.test(c) ? 2 : 1;
+  for (const c of s) n += c >= '\u1100' && WIDE.test(c) ? 2 : 1;
   return n;
 }
 

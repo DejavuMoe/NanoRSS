@@ -141,6 +141,8 @@
         const again = resubscription(f, data.folderById.has(f.folder_id ?? -1));
         let n = await api<Feed>('POST', '/feeds', again.create);
         if (epoch !== sessionEpoch) return;
+        // a new subscription may carry the id of the one just unsubscribed: it is not a late answer about that one
+        data.addFeeds([n]);
         if (again.then) n = await api<Feed>('PATCH', `/feeds/${n.id}`, again.then);
         if (epoch !== sessionEpoch) return;
         data.putFeed(n);
@@ -265,7 +267,6 @@
       {#if open}
         {#each g.feeds as f (f.id)}
           {@const editingThis = editing === f.id}
-          {@const key = `unsub${f.id}`}
           {@const st = feedState(f)}
           {@const note = flashes[`f${f.id}`]}
           {@const when = f.last_success_at == null ? '' : relative(f.last_success_at)}
@@ -294,7 +295,7 @@
                   {#if st.reason}<span class="table__why table__why--{st.kind}">{st.reason}</span>{/if}
                 {/if}
               </div>
-              <span class="table__state {STATUS_CLASS[st.kind]}"
+              <span class="table__state status {STATUS_CLASS[st.kind]}"
                 ><span class="status__dot" aria-hidden="true"></span><span class="status__text">{st.label}</span></span
               >
               <span class="table__when"
@@ -313,11 +314,13 @@
               <FeedEditor
                 feed={f}
                 onclose={(saved) => {
-                  editing = null;
+                  // a late save must not shut the editor of another feed opened meanwhile
+                  if (editing === f.id) editing = null;
                   if (saved) void focusEdit(f.id);
                 }}
                 ongone={(gone) => {
-                  editing = null;
+                  // the unsubscribed feed's editor closes; one opened meanwhile for another feed stays
+                  if (editing === gone.id) editing = null;
                   receipt([gone], groupKey(gone));
                 }}
               />
@@ -342,7 +345,7 @@
     search?.focus();
   }}
   ongone={(gone) => {
-    editing = null;
+    if (editing != null && gone.some((f) => f.id === editing)) editing = null;
     receipt(gone, 'top');
   }}
 />

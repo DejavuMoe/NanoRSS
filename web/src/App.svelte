@@ -9,7 +9,7 @@
   import { drafts } from './lib/stores/drafts.svelte';
   import { session } from './lib/stores/session.svelte';
   import { shell } from './lib/stores/shell.svelte';
-  import { arm, flashes, toast, toasts } from './lib/ui.svelte';
+  import { arm, clearFlashes, toast, toasts } from './lib/ui.svelte';
   import Login from './routes/Login.svelte';
   import Reader from './routes/Reader.svelte';
   import Settings from './routes/Settings.svelte';
@@ -43,7 +43,7 @@
         arm.clear();
         drafts.clear();
         toasts.length = 0;
-        for (const key in flashes) delete flashes[key];
+        clearFlashes();
         return;
       }
       shared = 'loading';

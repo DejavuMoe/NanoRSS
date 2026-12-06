@@ -100,18 +100,36 @@ pub fn create_user(conn: &Connection, username: &str, password_hash: &str, now: 
     Ok(n == 1)
 }
 
-pub fn set_password(conn: &Connection, password_hash: &str, now: i64) -> anyhow::Result<()> {
-    conn.execute(
-        "UPDATE users SET password_hash = ?1, password_changed_at = ?2 WHERE id = 1",
-        params![password_hash, now],
+/// A new password, only while the stored hash is still `old` (the one the current password was verified against):
+/// `false`, and nothing written, when it changed meanwhile.
+pub fn set_password(conn: &Connection, old: &str, password_hash: &str, now: i64) -> anyhow::Result<bool> {
+    let n = conn.execute(
+        "UPDATE users SET password_hash = ?2, password_changed_at = ?3 WHERE id = 1 AND password_hash = ?1",
+        params![old, password_hash, now],
     )?;
-    Ok(())
+    Ok(n == 1)
 }
 
-/// Transparent upgrade to the current hash parameters (keeps `password_changed_at`).
-pub fn rehash(conn: &Connection, password_hash: &str) -> anyhow::Result<()> {
-    conn.execute("UPDATE users SET password_hash = ?1 WHERE id = 1", [password_hash])?;
-    Ok(())
+/// Whether the user is still `username` with the password hash `verified`. A password is verified outside the write
+/// transaction (hashing takes a while); a login or password change checks this inside it, so a password changed in
+/// between is never logged in with, nor overwritten.
+pub fn credentials_unchanged(conn: &Connection, username: &str, verified: &str) -> anyhow::Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM users WHERE id = 1 AND username = ?1 AND password_hash = ?2",
+            params![username, verified],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+/// Transparent upgrade to the current hash parameters (keeps `password_changed_at`), only while the stored hash is
+/// still `old`: `false` when the password changed meanwhile, which is then left as it is.
+pub fn rehash(conn: &Connection, old: &str, password_hash: &str) -> anyhow::Result<bool> {
+    let n =
+        conn.execute("UPDATE users SET password_hash = ?2 WHERE id = 1 AND password_hash = ?1", [old, password_hash])?;
+    Ok(n == 1)
 }
 
 #[cfg(test)]
@@ -147,5 +165,31 @@ mod tests {
         assert_eq!(delete_others(&c, &s.id_hash).unwrap(), 1);
         assert!(lookup(&c, &b.token, now + 1).unwrap().is_none());
         assert_eq!(purge_expired(&c, now + ABSOLUTE_TTL).unwrap(), 1);
+    }
+
+    /// A hash verified before a password change no longer counts after it: it neither matches nor is rehashed over
+    /// the new password.
+    #[tokio::test]
+    async fn verified_hash_goes_stale_when_the_password_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let c = store.connect().unwrap();
+        assert!(create_user(&c, "ann", "$old", 1).unwrap());
+        assert!(credentials_unchanged(&c, "ann", "$old").unwrap());
+        assert!(!credentials_unchanged(&c, "bob", "$old").unwrap());
+        assert!(!credentials_unchanged(&c, "ann", "$other").unwrap());
+
+        // Upgrade while nothing changed.
+        assert!(rehash(&c, "$old", "$upgraded").unwrap());
+        assert_eq!(user(&c).unwrap().unwrap().1, "$upgraded");
+
+        // A login (or a second password change) verified "$upgraded"; the password changes before its transaction.
+        assert!(set_password(&c, "$upgraded", "$new", 2).unwrap());
+        assert!(!credentials_unchanged(&c, "ann", "$upgraded").unwrap());
+        assert!(!rehash(&c, "$upgraded", "$stale-rehash").unwrap());
+        assert_eq!(user(&c).unwrap().unwrap().1, "$new");
+        assert!(!set_password(&c, "$upgraded", "$lost", 3).unwrap());
+        assert!(set_password(&c, "$new", "$newer", 3).unwrap());
+        assert_eq!(user(&c).unwrap().unwrap().1, "$newer");
     }
 }

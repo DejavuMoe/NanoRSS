@@ -78,6 +78,48 @@ fn atom_with_relative_links() {
     assert!(!html.contains("onclick"), "{html}");
 }
 
+/// An `xml:base` that is not a plain http(s) URL (a script or data URL, another scheme, or one carrying
+/// credentials) is ignored: relative links resolve against the feed URL and never take that scheme or user name.
+#[test]
+fn hostile_xml_base_is_ignored() {
+    let feed_url = Url::parse("https://site.example/atom.xml").unwrap();
+    for base in [
+        "javascript:alert(1)//",
+        "data:text/html;base64,PHNjcmlwdD4=/",
+        "file:///etc/",
+        "ftp://files.example/",
+        "https://user:secret@site.example/blog/",
+    ] {
+        let atom = format!(
+            r#"<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom"><title>F</title><id>urn:feed</id><updated>2026-11-01T00:00:00Z</updated>
+  <entry xml:base="{base}">
+    <title>Post</title><id>urn:post:1</id><link rel="alternate" href="posts/1"/>
+    <updated>2026-11-02T00:00:00Z</updated>
+    <content type="html">&lt;a href="next"&gt;n&lt;/a&gt;&lt;img src="pic.png"&gt;</content>
+  </entry>
+</feed>"#
+        );
+        let p = parse(atom.as_bytes(), &feed_url).unwrap();
+        let e = &p.entries[0];
+        let html = e.content_html.as_deref().unwrap();
+        for leak in ["javascript", "data:", "file:", "ftp:", "secret", "user"] {
+            assert!(!html.contains(leak), "{base}: {leak} in {html}");
+            assert!(!e.url.as_deref().unwrap_or_default().contains(leak), "{base}: {leak} in {:?}", e.url);
+        }
+        assert!(html.contains(r#"href="https://site.example/next""#), "{base}: {html}");
+        assert!(html.contains(r#"src="https://site.example/pic.png""#), "{base}: {html}");
+        // feed-rs resolves `<link href>` against `xml:base` itself: a link it turned into `file:` or `ftp:` is
+        // dropped (http(s) only), any other is the feed site's, without credentials.
+        if let Some(link) = e.url.as_deref().map(|u| Url::parse(u).unwrap()) {
+            assert!(link.scheme() == "https" && link.host_str() == Some("site.example"), "{base}: {link}");
+            assert!(link.username().is_empty() && link.password().is_none(), "{base}: {link}");
+        } else {
+            assert!(base.starts_with("file:") || base.starts_with("ftp:"), "{base}: no link");
+        }
+    }
+}
+
 #[test]
 fn json_feed() {
     let json = r#"{"version":"https://jsonfeed.org/version/1.1","title":"J","items":[

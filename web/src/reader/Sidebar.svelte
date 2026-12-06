@@ -4,6 +4,7 @@
   import type { Feed } from '../lib/api/types';
   import { badge } from '../lib/format';
   import { tr } from '../lib/i18n.svelte';
+  import { health, type Health } from '../lib/model/feeds.ts';
   import { data } from '../lib/stores/data.svelte';
   import type { Scope } from '../lib/stores/entries.svelte';
   import { shell } from '../lib/stores/shell.svelte';
@@ -24,12 +25,12 @@
   ] as const;
 </script>
 
-{#snippet flag(st: string)}
-  {#if st === 'error'}<Icon id="alert" cls="navitem__flag navitem__flag--error" /><span class="sr">{tr('（出错）')}</span
-    >{:else if st === 'paused'}<Icon id="pause" cls="navitem__flag navitem__flag--paused" /><span class="sr">{tr('（已暂停）')}</span>{/if}
+{#snippet flag(st: Health['is'])}
+  {#if st === 'failed'}<Icon id="alert" cls="navitem__flag navitem__flag--error" /><span class="sr">{tr('（出错）')}</span
+    >{:else if st === 'paused' || st === 'disabled'}<Icon id="pause" cls="navitem__flag navitem__flag--paused" /><span class="sr">{tr('（已暂停）')}</span>{/if}
 {/snippet}
 {#snippet feedItem(f: Feed)}
-  {@const st = !f.enabled ? 'paused' : f.error_count > 0 ? 'error' : ''}
+  {@const st = health(f).is}
   {@const n = badge(data.feedUnread[f.id])}
   <!-- with no count to show, the flag stands in the count column, so flags line up with the counts -->
   <li>

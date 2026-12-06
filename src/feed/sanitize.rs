@@ -2,6 +2,7 @@
 
 use ammonia::{Builder, UrlRelative};
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 use url::Url;
@@ -81,13 +82,27 @@ const TAG_ATTRIBUTES: &[(&str, &[&str])] = &[
 /// Sanitise untrusted feed HTML. Relative URLs are resolved against `base`;
 /// only http(s) URLs survive (plus `mailto:` on links).
 pub fn html(input: &str, base: &Url) -> String {
-    Sanitizer::new().html(input, base)
+    SANITIZER.with(|s| s.borrow_mut().html(input, base))
 }
 
-/// The ammonia configuration of [`html`], built once and reused for every entry of one feed: building it costs a
-/// few hash sets per call.
+thread_local! {
+    /// One configuration per thread, built on its first use: building one costs a dozen hash sets, and the few
+    /// blocking threads that sanitise are long-lived.
+    static SANITIZER: RefCell<Sanitizer> = RefCell::new(Sanitizer::new());
+}
+
+/// Whether relative URLs may be resolved against `base`: an http(s) URL without credentials. Anything else (an
+/// `xml:base` of `javascript:`, `data:` or `file:`, or one carrying a user name) could turn every relative link of
+/// an entry into a link of that kind, so relative URLs are dropped instead.
+pub fn usable_base(base: &Url) -> bool {
+    matches!(base.scheme(), "http" | "https") && base.username().is_empty() && base.password().is_none()
+}
+
+/// The ammonia configuration of [`html`], built once and reused: building it costs a few hash sets per call.
 pub struct Sanitizer {
     builder: Builder<'static>,
+    /// The base relative URLs are resolved against now (`None`: none yet, or one that is not [`usable_base`]).
+    base: Option<Url>,
 }
 
 impl Sanitizer {
@@ -101,6 +116,7 @@ impl Sanitizer {
             .tag_attributes(tag_attributes)
             .generic_attributes(HashSet::new())
             .url_schemes(["http", "https", "mailto"].into_iter().collect())
+            .url_relative(UrlRelative::Deny)
             .link_rel(Some("noopener noreferrer nofollow"))
             .set_tag_attribute_value("a", "target", "_blank")
             .set_tag_attribute_value("img", "loading", "lazy")
@@ -110,12 +126,21 @@ impl Sanitizer {
                 if mailto && !(element == "a" && attribute == "href") { None } else { Some(Cow::Borrowed(value)) }
             })
             .strip_comments(true);
-        Self { builder }
+        Self { builder, base: None }
     }
 
     /// [`html`] with this configuration.
     pub fn html(&mut self, input: &str, base: &Url) -> String {
-        let out = self.builder.url_relative(UrlRelative::RewriteWithBase(base.clone())).clean(input).to_string();
+        // Entries of one feed share a base: the builder is reconfigured only when it changes.
+        let usable = usable_base(base);
+        if self.base.as_ref() != usable.then_some(base) {
+            self.base = usable.then(|| base.clone());
+            self.builder.url_relative(match &self.base {
+                Some(b) => UrlRelative::RewriteWithBase(b.clone()),
+                None => UrlRelative::Deny,
+            });
+        }
+        let out = self.builder.clean(input).to_string();
         if out.contains(IMG_SET_SWAPPED) { out.replace(IMG_SET_SWAPPED, IMG_SET) } else { out }
     }
 }
@@ -294,6 +319,34 @@ mod tests {
         assert!(!img.contains("mailto"), "{img}");
         let srcset = html(r#"<picture><source srcset="https://x/a.png 2x"></picture>"#, &base());
         assert!(!srcset.contains("srcset"), "{srcset}");
+    }
+
+    /// A base that is not a plain http(s) URL (an `xml:base` of `javascript:` or `data:`, or one with credentials)
+    /// never becomes the prefix of a relative link: relative URLs are dropped, absolute http(s) ones stay.
+    #[test]
+    fn unusable_bases_resolve_nothing() {
+        let input = r#"<a href="x">rel</a><img src="/i.png"><a href="https://ok.example/a">abs</a>"#;
+        for bad in [
+            "javascript:alert(1)//",
+            "data:text/html,<script>alert(1)</script>/",
+            "file:///etc/",
+            "ftp://files.example/",
+            "https://user:pass@blog.example/",
+            "https://user@blog.example/",
+        ] {
+            let base = Url::parse(bad).unwrap();
+            assert!(!usable_base(&base), "{bad}");
+            let out = html(input, &base);
+            for leak in ["javascript", "data:", "file:", "ftp:", "user", "pass", "/i.png", "href=\"x\""] {
+                assert!(!out.contains(leak), "{bad}: {leak} in {out}");
+            }
+            assert!(out.contains(r#"href="https://ok.example/a""#), "{bad}: {out}");
+        }
+        // A good base after a bad one (and the other way round) on the same thread's sanitiser.
+        let out = html(input, &base());
+        assert!(out.contains(r#"href="https://blog.example/posts/x""#), "{out}");
+        assert!(out.contains(r#"src="https://blog.example/i.png""#), "{out}");
+        assert!(!html(input, &Url::parse("javascript:x//").unwrap()).contains("blog.example"));
     }
 
     #[test]

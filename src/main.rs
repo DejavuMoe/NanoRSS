@@ -1,4 +1,8 @@
+#[cfg(test)]
+mod arch_tests;
 mod auth;
+#[cfg(test)]
+mod bench_tests;
 mod cli;
 mod config;
 mod feed;

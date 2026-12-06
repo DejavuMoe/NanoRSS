@@ -8,13 +8,39 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 ### English
 
+**Performance**
+- Add a partial unread timeline index (migration `0008_unread_timeline.sql`), cutting unread next-page pagination about 4.4x–5x (148–177µs → 34µs); cache the `ammonia` sanitizer per thread and SQLite statements via `prepare_cached`; size public HTML/RSS/Atom buffers from content; resolve public collection timestamp ties from metadata before loading bodies; and rewrite `discover::tags` HTML scanning from O(N²) to O(N), offloaded to blocking threads.
+- Cache `Intl.NumberFormat` and memoize `compactCount` (>1,000x faster), index entry IDs in O(1) in `entries.ts`, collapse `spaced` CJK spacing into one regex, and add build-time `compactClasses` compression (guarded by `classes.test.ts` against `e2e/` selectors), keeping JS+CSS gzip under the 92 KiB CI budget.
+
 **Fixed**
 - Show the bottom edge and shadow of the bulk toolbar on the subscriptions page, and the bottom edge of the unsaved-changes bar; the mask under them no longer covers it.
+- Make implicit state machines explicit across backend and SPA: identity-keyed `(id, created_at)` deletion tombstones prevent late PATCH/bulk resurrection and reused-ID races; `FeedEditor` sends dirty-only PATCHes and never silently resumes auto-paused feeds; `EditorOp`/`BulkOp`/`ProxyEditor`/`AddDialog` stages are mutually exclusive; refresh is tracked per scope; flash timers are generation-counted; `TokenState` parses fail-closed; `FetchSuccess` has four variants; `ScopeFilter` is explicit; and resuming a feed clears `last_error`.
+
+**Security**
+- Verify the password hash inside the login and password-change transactions (preventing TOCTOU), and verify feed identity inside ordinary-fetch and GitHub-backfill write transactions.
+- Use the hostname as fallback title for untitled OPML outlines, require HTTP(S) without userinfo for Atom `xml:base`, and enforce a 10,000-bucket hard cap with a shared overflow bucket in the public rate limiter.
+
+**Development**
+- Enforce prose rules mechanically: `clippy.toml` denies `unwrap_used`/`todo`/`dbg_macro`/`unimplemented` outside tests; `src/arch_tests.rs` checks `safehttp`-only outbound HTTP, pnpm-only, Actions/Dockerfile SHA pins, contiguous migrations and README sync; frontend `purity.test.ts`, `html.test.ts` and `a11y.test.ts` guard the SPA.
+- Prune redundant agent prose from `AGENTS.md` and remove `web/src/lib/model/README.md`, based on a blinded ablation evaluation.
 
 ### 中文
 
+**性能**
+- 新增未读时间线部分索引（迁移 `0008_unread_timeline.sql`），未读下一页分页提速约 4.4–5 倍（148–177µs → 34µs）；按线程缓存 `ammonia` 清洗器，并以 `prepare_cached` 缓存 SQLite 语句；公开 HTML/RSS/Atom 缓冲区按内容预估容量；公开集合同时间戳并列项先用元数据裁决再加载正文；`discover::tags` 的 HTML 扫描由 O(N²) 重写为 O(N) 并移至阻塞线程。
+- 缓存 `Intl.NumberFormat` 并对 `compactCount` 做记忆化（快 1,000 倍以上）；`entries.ts` 以 O(1) 索引条目 ID；`spaced` 的 CJK 间距合并为单个正则；新增构建期 `compactClasses` 类名压缩（由 `classes.test.ts` 对照 `e2e/` 选择器校验），JS+CSS gzip 仍在 92 KiB 的 CI 预算内。
+
 **修复**
 - 订阅页批量操作栏的底边与投影、未保存修改栏的底边不再被下方的遮罩盖住。
+- 将后端与 SPA 中隐含的状态机显式化：以 `(id, created_at)` 为身份的删除 tombstone，防止迟到的 PATCH/批量操作使条目复活及 ID 复用竞态；`FeedEditor` 仅发送改动字段的 PATCH，不会悄悄恢复被自动暂停的订阅；`EditorOp`/`BulkOp`/`ProxyEditor`/`AddDialog` 各阶段互斥；按范围跟踪刷新；flash 计时器带代次计数；`TokenState` 解析失败即拒绝；`FetchSuccess` 四种变体；显式 `ScopeFilter`；恢复订阅时清除 `last_error`。
+
+**安全**
+- 登录与改密事务内重新校验密码哈希（避免 TOCTOU），普通抓取与 GitHub 回填的写事务内校验订阅身份。
+- 无标题 OPML 条目以主机名作为回退标题；Atom `xml:base` 须为不含 userinfo 的 HTTP(S)；公开页限速器设 10,000 桶硬上限，超出共用一个溢出桶。
+
+**开发**
+- 以机制强制文字规则：`clippy.toml` 在测试之外禁止 `unwrap_used`/`todo`/`dbg_macro`/`unimplemented`；`src/arch_tests.rs` 检查仅经 `safehttp` 发出站 HTTP、仅用 pnpm、Actions/Dockerfile SHA 固定、迁移编号连续与 README 同步；前端 `purity.test.ts`、`html.test.ts`、`a11y.test.ts` 约束 SPA。
+- 依据盲测消融评估，精简 `AGENTS.md` 中的冗余提示并删除 `web/src/lib/model/README.md`。
 
 ## [0.2.4] - 2026-12-05
 

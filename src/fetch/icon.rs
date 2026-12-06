@@ -55,7 +55,11 @@ impl Fetcher {
         if let Ok(Ok(page)) = get(Request::get(site.clone()).truncated_at(MAX_PAGE)).await
             && page.status.is_success()
         {
-            candidates = discover::icons(&String::from_utf8_lossy(&page.body), &page.url);
+            // Up to 256 KiB of markup: scanned on a blocking thread, not the one runtime thread that serves requests.
+            let (body, url) = (page.body, page.url);
+            candidates = crate::blocking(move || discover::icons(&String::from_utf8_lossy(&body), &url))
+                .await
+                .unwrap_or_default();
         }
         if let Ok(fallback) = site.join("/favicon.ico")
             && !candidates.contains(&fallback)

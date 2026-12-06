@@ -8,9 +8,9 @@
   import { relative } from '../../lib/format';
   import { tr, trc } from '../../lib/i18n.svelte';
   import { feedForm, feedPatch, intervalFixed, intervalFor, moved, refetches, testBody, trimmed } from '../../lib/model/feeds.ts';
+  import { busy, IDLE, type EditorOp } from '../../lib/model/ops.ts';
   import { folderOptions, networkOptions } from '../../lib/options';
   import { data } from '../../lib/stores/data.svelte';
-  import { Task } from '../../lib/task.svelte';
   import { announce, arm, armed, flash, toast } from '../../lib/ui.svelte';
   import { Validator } from '../../lib/validate.svelte';
   import { errorHint, feedStatus } from '../../reader/status';
@@ -36,16 +36,19 @@
   const key = $derived(`unsub${f.id}`);
   const v = new Validator();
   let form = $state<HTMLFormElement>();
-  let ed = $state(untrack(() => feedForm(f)));
+  // The feed as the form was opened with it: a save names what differs from this (see `feedPatch`), never what the
+  // server changed meanwhile (an automatic pause, a bulk move), which `f` follows.
+  const opened = untrack(() => ({ ...f }));
+  let ed = $state(feedForm(opened));
   // The interval is adaptive (the server follows how often the feed updates) or a fixed number of minutes. A fixed
   // one starts from the default interval; the minutes box keeps its place either way, switched off when adaptive.
-  let fixed = $state(untrack(() => intervalFixed(ed)));
+  // The mode is read off the value, never stored beside it: a cleared box (0) is still a fixed interval.
+  const fixed = $derived(intervalFixed(ed));
   function intervalMode(mode: string): void {
-    fixed = mode === 'fixed';
-    ed.interval = intervalFor(fixed, data.settings?.default_interval);
+    ed.interval = intervalFor(mode === 'fixed', data.settings?.default_interval);
   }
-  const saving = new Task();
-  const unsubbing = new Task();
+  // Saving and unsubscribing exclude each other: while one runs the other's controls are off.
+  let op = $state<EditorOp>(IDLE);
   let unsubFailed = $state(false);
   // the result of trying the form once without saving (see `testFetch`)
   let tested = $state<FeedTest | 'running' | null>(null);
@@ -85,12 +88,12 @@
 
   function save(ev: SubmitEvent): void {
     ev.preventDefault();
-    if (!v.check(form)) return;
-    // the form as submitted, and the feed as it was then: `f` is the saved feed once the server has answered
+    if (busy(op) || !v.check(form)) return;
     const sent = trimmed(ed);
-    const was = f;
+    const was = opened;
     const epoch = sessionEpoch;
-    void saving.run(async () => {
+    op = { is: 'saving' };
+    void (async () => {
       try {
         const saved = await api<Feed>('PATCH', `/feeds/${was.id}`, feedPatch(sent, was));
         if (epoch !== sessionEpoch) return;
@@ -105,20 +108,23 @@
         if (open && e instanceof ApiError && (e.code === 'duplicate' || e.code === 'invalid_url'))
           v.fail('ef-url', e.code === 'duplicate' ? tr('已经订阅了这个地址') : errorText(e));
         else toast(errorText(e));
+      } finally {
+        op = IDLE;
       }
-    });
+    })();
   }
 
   // Unsubscribing is confirmed in place; the page leaves a receipt where the row was.
   function unsubscribe(): void {
-    if (!arm.ready()) return;
+    if (!arm.ready() || busy(op)) return;
     const gone = f;
     const epoch = sessionEpoch;
-    void unsubbing.run(async () => {
+    op = { is: 'deleting' };
+    void (async () => {
       try {
         await api('DELETE', `/feeds/${gone.id}`);
         if (epoch !== sessionEpoch) return;
-        data.removeFeeds([gone.id]);
+        data.removeFeeds([gone]);
         void data.loadCounters();
         ongone(gone);
         announce(tr('已退订「{name}」，文章已删除', { name: gone.title }));
@@ -128,9 +134,10 @@
         void tick().then(() => document.querySelector<HTMLElement>('.table__edit [data-unsub]')?.focus());
         announce(tr('退订失败：{error}', { error: errorText(e) }));
       } finally {
+        op = IDLE;
         if (epoch === sessionEpoch) arm.clear();
       }
-    });
+    })();
   }
 </script>
 
@@ -195,7 +202,16 @@
           value={fixed ? 'fixed' : 'auto'}
           onchange={intervalMode}
         />
-        <NumInput id="ef-interval" unit={tr('分钟')} min="5" max="1440" required={fixed} disabled={!fixed} bind:value={ed.interval} />
+        <!-- an emptied box is a fixed interval waiting for its number (0), not a switch back to adaptive -->
+        <NumInput
+          id="ef-interval"
+          unit={tr('分钟')}
+          min="5"
+          max="1440"
+          required={fixed}
+          disabled={!fixed}
+          bind:value={() => ed.interval || null, (n) => (ed.interval = n ?? 0)}
+        />
       </div>
     </Field>
     <div class="formgrid__wide">
@@ -268,16 +284,27 @@
       <button
         type="button"
         class="btn btn--danger-solid arm__go"
-        aria-busy={unsubbing.busy || undefined}
+        aria-busy={op.is === 'deleting' || undefined}
+        aria-disabled={op.is === 'saving' || undefined}
         onclick={unsubscribe}>{tr('确认退订')}</button
       >
     </div>
   {:else}
     <div class="formactions">
-      <button type="button" class="btn btn--danger" data-unsub onclick={() => ((unsubFailed = false), arm.set(key))}>{tr('退订')}</button>
+      <button
+        type="button"
+        class="btn btn--danger"
+        data-unsub
+        aria-disabled={op.is === 'saving' || undefined}
+        onclick={() => {
+          if (busy(op)) return;
+          unsubFailed = false;
+          arm.set(key);
+        }}
+      >{tr('退订')}</button>
       <span class="spacer"></span>
       <button type="button" class="btn" onclick={() => onclose()}>{tr('取消')}</button>
-      <button class="btn btn--primary" aria-busy={saving.busy || undefined}>{tr('保存')}</button>
+      <button class="btn btn--primary" aria-busy={op.is === 'saving' || undefined} aria-disabled={op.is === 'deleting' || undefined}>{tr('保存')}</button>
     </div>
   {/if}
 </form>

@@ -142,7 +142,7 @@
 - 定期维护：每日 `PRAGMA optimize`；保留清理后 `PRAGMA incremental_vacuum`（`auto_vacuum=INCREMENTAL` 于首次建库设置）；`wal_checkpoint(TRUNCATE)` 在空闲时执行。
 - 备份：`VACUUM INTO '/data/backup-YYYYMMDD.db'`（管理端 API 触发）。
 
-### 4.2 Schema（`migrations/0001`–`0006`）
+### 4.2 Schema（见 `migrations/`）
 
 ```sql
 -- 运行时设置（键值）
@@ -264,6 +264,8 @@ CREATE TABLE entries (
 CREATE INDEX entries_timeline ON entries(sort_at DESC, id DESC);
 CREATE INDEX entries_feed     ON entries(feed_id, sort_at DESC, id DESC);
 CREATE INDEX entries_unread   ON entries(feed_id, sort_at DESC, id DESC) WHERE read_at IS NULL;
+-- 迁移 0008_unread_timeline.sql：全局未读时间线翻页（未读下一页约 148–177µs → 34µs）
+CREATE INDEX entries_unread_timeline ON entries(sort_at DESC, id DESC) WHERE read_at IS NULL;
 CREATE INDEX entries_starred  ON entries(starred_at DESC, id DESC)      WHERE starred_at IS NOT NULL;
 
 -- 被清理/删除的条目，防止源中旧条目“复活”为未读
@@ -345,6 +347,7 @@ CREATE TABLE collection_folders (
 - **插入**：`(feed_id, dedupe_key)` 已存在 → 若 `content_hash` 变化则更新内容，不改读状态；存在 tombstone → 跳过；`published_at` 早于保留窗口 → 跳过。
 - **保留**（默认，`settings` 可改）：已读且未星标 60 天、未读 180 天后删除并写 tombstone；星标永久。tombstone 保留 400 天。
 - **私有仓库**：`github_repos.is_private = 1` 的子源在公开查询中强制排除，且 UI 禁止加入集合。
+- **恢复订阅**（`enabled` 0→1，含解除自动暂停）清除 `last_error`，避免旧错误在恢复后继续显示。
 - **公开集合成员** = `collection_feeds` ∪ （`collection_folders` 下的全部 feeds），排除 `enabled=0` 的 feed 与私有仓库子源。
 
 ---
@@ -603,6 +606,8 @@ Svelte 5（runes）+ TypeScript 6 + Vite 8；pnpm；无 UI 框架、无 CSS 框�
 
 构建后由 `web/scripts/precompress.mjs` 为 ≥ 1 KiB 的 JS/CSS/HTML/SVG/JSON 生成 `.br`（brotli 11）与 `.gz`（gzip 9）同名文件（仅在更小时保留），随 `web/dist` 一起嵌入。服务端按 `Accept-Encoding` 优先返回 br、其次 gzip，`Content-Type` 取原文件，并带 `Vary: Accept-Encoding`；运行时不做压缩，不增加 CPU 与内存开销。
 
+构建期还有两个 Vite 插件缩小体积：`compactTokens` 缩短 CSS 自定义属性名；`compactClasses`（`web/scripts/compact-classes.ts`）缩短类名，`web/src/styles/classes.test.ts` 对照 `e2e/` 选择器校验，避免端到端用到的类名被改坏。两者都是为了让 JS+CSS gzip 留在 92 KiB 预算内（§1.3）。
+
 ### 10.2 结构
 ```
 web/
@@ -623,7 +628,7 @@ web/
                              optimistic 先显示后保存并可回退）、press（按下期间不做会改变布局的事：
                              字段错误等点击结束后再显示）、drafts（设置分区里未保存的表单，应用打开期间保留）、
                              public（公开页面的表单与「是否有改动」）、proxies（代理表单；保存时密码不发 / 发新值 / 发 null 清除）；
-                             约定见 model/README.md
+                             约定见各模块头部注释与 `model/purity.test.ts`（约束 model 不依赖 Svelte 与 DOM）
       stores/*.svelte.ts     session、data、entries、shell（对话框与阅读器动作）、drafts；entries、drafts 是 model 的 $state 包装
       task.svelte.ts         Task：一次只运行一个的操作及其 busy 状态
       ui.svelte.ts           原地确认（arm）、就地结果（flash）、toast、读屏播报、媒体查询（media）
@@ -715,7 +720,7 @@ NanoRSS/
   mise.toml                工具链与任务（唯一入口）
   Cargo.toml  Cargo.lock   release 与 ci 两个配置（§1.3）
   build.rs                 确保 web/dist 存在（rust-embed 需要）
-  migrations/              0001_init … 0006_user_agent（`PRAGMA user_version` 迁移）
+  migrations/              按编号的 SQL 迁移（`PRAGMA user_version`），登记在 src/store/migrate.rs
   src/
     main.rs  cli.rs  config.rs  secret.rs  opml.rs  testutil.rs
     store/                 mod.rs  migrate.rs  settings.rs  folders.rs  feeds.rs  entries.rs  reading.rs
@@ -753,6 +758,8 @@ NanoRSS/
 | 前端 | `svelte-check` 类型检查；状态模型用 `node --test`（`web/src/lib/model/*.test.ts`，不引入测试框架）；浏览器端到端用 Playwright（`e2e/`） |
 | 性质 | `proptest`：空 Atom 文本、DTD 序言、调度边界、SSRF 地址分类、`redact`、清洗输出（详见 `docs/testing.md`） |
 | 手工 | Docker 只读根启动、SOCKS5（本地 `microsocks`/`dante` 容器）联调 |
+
+架构边界由机制强制，而非靠文字约定：`clippy.toml`（测试之外禁 `unwrap_used`/`todo`/`dbg_macro`/`unimplemented`）、`src/arch_tests.rs`（仅经 `safehttp` 出站、仅用 pnpm、Actions/Dockerfile SHA 固定、迁移编号连续、README 同步）与前端 `purity.test.ts` / `html.test.ts` / `a11y.test.ts`。
 
 测试分层、性质测试约定与“修 bug 必带回归测试”规则见 `docs/testing.md`；贡献流程与 PR 检查见 `CONTRIBUTING.md`。
 

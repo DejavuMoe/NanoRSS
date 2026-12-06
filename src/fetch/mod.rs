@@ -57,7 +57,8 @@ pub enum Outcome {
     NotModified,
     Updated(entries::UpsertStats),
     Failed(String),
-    /// Feed vanished or was disabled meanwhile.
+    /// Feed vanished or was disabled before the fetch, or was deleted (its id possibly taken by a new
+    /// subscription) or given a new address while it was in flight; nothing was written.
     Skipped,
     /// Another fetch of this feed is already running.
     Busy,
@@ -332,11 +333,13 @@ impl Fetcher {
 
         if fetched.status == StatusCode::NOT_MODIFIED {
             let ok = feeds::Success {
+                result: feeds::FetchSuccess::NotModified,
                 permanent_redirect,
                 next_fetch_at: schedule::after_success(now, &plan, jitter()),
-                ..Default::default()
             };
-            self.store.write(move |tx| feeds::record_success(tx, &state, &ok, now)).await?;
+            if !self.store.write(move |tx| feeds::record_success(tx, &state, &ok, now)).await? {
+                return Ok(stale(id));
+            }
             tracing::debug!(feed = id, "not modified");
             return Ok(Outcome::NotModified);
         }
@@ -378,15 +381,15 @@ impl Fetcher {
         };
         let Some(parsed) = parsed else {
             let ok = feeds::Success {
-                etag,
-                last_modified,
-                ttl_floor: state.ttl_floor,
+                result: feeds::FetchSuccess::Unchanged {
+                    validators: feeds::Validators { etag, last_modified, ttl_floor: state.ttl_floor },
+                },
                 permanent_redirect,
                 next_fetch_at: schedule::after_success(now, &plan, jitter()),
-                full_response: true,
-                ..Default::default()
             };
-            self.store.write(move |tx| feeds::record_success(tx, &state, &ok, now)).await?;
+            if !self.store.write(move |tx| feeds::record_success(tx, &state, &ok, now)).await? {
+                return Ok(stale(id));
+            }
             tracing::debug!(feed = id, "body unchanged");
             return Ok(Outcome::NotModified);
         };
@@ -403,31 +406,35 @@ impl Fetcher {
         // A full response re-learns the floor (the feed may have dropped its ttl).
         let floor = cache_floor.max(parsed.ttl.unwrap_or(0)).min(schedule::MAX_WAIT);
         let ok = feeds::Success {
-            meta: Some(parsed.meta),
-            etag,
-            last_modified,
-            ttl_floor: (floor > 0).then_some(floor),
+            result: feeds::FetchSuccess::Updated {
+                meta: parsed.meta,
+                validators: feeds::Validators { etag, last_modified, ttl_floor: (floor > 0).then_some(floor) },
+                body_hash: hash,
+            },
             permanent_redirect,
             next_fetch_at: schedule::after_success(now, &schedule::Plan { floor, ..plan }, jitter()),
-            full_response: true,
-            body_hash: Some(hash),
         };
         let oldest_allowed = now - ctx.settings.retain_unread_days * DAY;
         let (new_entries, unchanged) = (parsed.entries, parsed.unchanged);
         let stats = self
             .store
             .write(move |tx| {
+                // Before any entry: a feed that went (or whose id now names another) must not get them.
+                if !feeds::is_current(tx, &state)? {
+                    return Ok(None);
+                }
                 let mut ok = ok;
                 let mut stats = entries::upsert(tx, id, &new_entries, now, oldest_allowed)?;
                 if !entries::confirm_unchanged(tx, id, &unchanged, oldest_allowed, &mut stats)? {
                     // A row left out changed under the parse: forget this response, so the next fetch gets the
                     // whole feed again and converts every entry.
-                    (ok.etag, ok.last_modified, ok.body_hash) = (None, None, None);
+                    ok.result = ok.result.uncache();
                 }
                 feeds::record_success(tx, &state, &ok, now)?;
-                Ok(stats)
+                Ok(Some(stats))
             })
             .await?;
+        let Some(stats) = stats else { return Ok(stale(id)) };
         tracing::info!(
             feed = id,
             url = %Url::parse(&ctx.state.url).map(|u| safehttp::redact(&u)).unwrap_or_default(),
@@ -469,13 +476,17 @@ impl Fetcher {
         }
         let next = schedule::after_failure(now, errors, f.retry_at);
         let id = state.id;
-        let (err, pause_c) = (error.clone(), pause.clone());
-        self.store
+        let (err, pause_c, state_c) = (error.clone(), pause.clone(), state.clone());
+        let recorded = self
+            .store
             .write(move |tx| {
                 let fail = feeds::Failure { error: &err, next_fetch_at: next, pause: pause_c.as_deref() };
-                feeds::record_failure(tx, id, &fail, now)
+                feeds::record_failure(tx, &state_c, &fail, now)
             })
             .await?;
+        if !recorded {
+            return Ok(stale(id));
+        }
         tracing::info!(feed = id, error = %error, errors, next_fetch_at = next, paused = pause.is_some(), "fetch failed");
         Ok(Outcome::Failed(error))
     }
@@ -496,6 +507,12 @@ impl Fetcher {
         tracing::info!(entries = purged.entries, tombstones = purged.tombstones, "maintenance done");
         Ok(purged)
     }
+}
+
+/// The outcome of a fetch whose feed went, or changed identity, while it was in flight.
+fn stale(id: i64) -> Outcome {
+    tracing::debug!(feed = id, "feed deleted or replaced during fetch; result dropped");
+    Outcome::Skipped
 }
 
 struct Context {

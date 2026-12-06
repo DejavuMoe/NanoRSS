@@ -37,13 +37,53 @@ impl SourceKind {
     }
 }
 
+/// What we know about the stored token (`github_token.state`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TokenState {
+    /// Stored but not yet validated.
+    Unchecked,
+    /// GitHub accepted it.
+    Valid,
+    /// GitHub rejected it (401): REST calls stop until it is replaced.
+    Invalid,
+}
+
+impl TokenState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unchecked => "unchecked",
+            Self::Valid => "valid",
+            Self::Invalid => "invalid",
+        }
+    }
+
+    /// `None` for anything but the three stored spellings.
+    pub fn from_db(s: &str) -> Option<Self> {
+        match s {
+            "unchecked" => Some(Self::Unchecked),
+            "valid" => Some(Self::Valid),
+            "invalid" => Some(Self::Invalid),
+            _ => None,
+        }
+    }
+
+    /// Fail-closed: only a state known not to be rejected allows REST calls.
+    pub fn is_usable(self) -> bool {
+        match self {
+            Self::Unchecked | Self::Valid => true,
+            Self::Invalid => false,
+        }
+    }
+}
+
 /// The stored token (still sealed) and what we know about it.
 #[derive(Debug, Clone)]
 pub struct TokenRow {
     pub token_enc: Vec<u8>,
     pub last4: String,
     pub login: Option<String>,
-    pub state: String,
+    pub state: TokenState,
     pub validated_at: Option<i64>,
     pub rate: Option<Rate>,
     pub cooldown_until: Option<i64>,
@@ -52,7 +92,7 @@ pub struct TokenRow {
 impl TokenRow {
     /// REST calls are allowed: not known to be invalid, not cooling down.
     pub fn usable(&self, now: i64) -> bool {
-        self.state != "invalid" && self.cooldown_until.is_none_or(|c| c <= now)
+        self.state.is_usable() && self.cooldown_until.is_none_or(|c| c <= now)
     }
 }
 
@@ -75,11 +115,17 @@ pub fn token(conn: &Connection) -> anyhow::Result<Option<TokenRow>> {
                     (Some(limit), Some(remaining), Some(reset_at)) => Some(Rate { limit, remaining, reset_at }),
                     _ => None,
                 };
+                let raw: String = r.get(3)?;
+                // A state we do not know (a damaged or foreign database) never makes the token usable.
+                let state = TokenState::from_db(&raw).unwrap_or_else(|| {
+                    tracing::warn!("unknown GitHub token state in the database; treating the token as invalid");
+                    TokenState::Invalid
+                });
                 Ok(TokenRow {
                     token_enc: r.get(0)?,
                     last4: r.get(1)?,
                     login: r.get(2)?,
-                    state: r.get(3)?,
+                    state,
                     validated_at: r.get(4)?,
                     rate,
                     cooldown_until: r.get(8)?,
@@ -103,8 +149,17 @@ pub fn set_token(
         "INSERT OR REPLACE INTO github_token
             (id, token_enc, last4, login, state, validated_at, rate_limit, rate_remaining, rate_reset_at,
              cooldown_until, updated_at)
-         VALUES (1, ?1, ?2, ?3, 'valid', ?4, ?5, ?6, ?7, NULL, ?4)",
-        params![sealed, last4, login, now, rate.map(|r| r.limit), rate.map(|r| r.remaining), rate.map(|r| r.reset_at)],
+         VALUES (1, ?1, ?2, ?3, ?8, ?4, ?5, ?6, ?7, NULL, ?4)",
+        params![
+            sealed,
+            last4,
+            login,
+            now,
+            rate.map(|r| r.limit),
+            rate.map(|r| r.remaining),
+            rate.map(|r| r.reset_at),
+            TokenState::Valid.as_str()
+        ],
     )?;
     Ok(())
 }
@@ -129,7 +184,10 @@ pub fn record_response(
         )?;
     }
     if invalid {
-        conn.execute("UPDATE github_token SET state = 'invalid', updated_at = ?1 WHERE id = 1", [now])?;
+        conn.execute(
+            "UPDATE github_token SET state = ?2, updated_at = ?1 WHERE id = 1",
+            params![now, TokenState::Invalid.as_str()],
+        )?;
     }
     if let Some(until) = cooldown_until {
         conn.execute("UPDATE github_token SET cooldown_until = ?1 WHERE id = 1", [until])?;
@@ -341,11 +399,13 @@ mod tests {
                 let rate = Rate { limit: 5000, remaining: 4999, reset_at: 99 };
                 set_token(tx, b"sealed", "abcd", "octo", Some(rate), 10)?;
                 let t = token(tx)?.unwrap();
+                assert_eq!(t.state, TokenState::Valid);
                 assert!(t.usable(10));
                 record_response(tx, None, false, Some(50), 11)?;
                 assert!(!token(tx)?.unwrap().usable(20));
                 assert!(token(tx)?.unwrap().usable(50));
                 record_response(tx, None, true, None, 12)?;
+                assert_eq!(token(tx)?.unwrap().state, TokenState::Invalid);
                 assert!(!token(tx)?.unwrap().usable(100));
 
                 let meta = RepoMeta {
@@ -366,6 +426,45 @@ mod tests {
                 assert_eq!(repo(tx, id)?.unwrap().name, "demo2");
                 assert!(repos_due(tx, 4, 10)?.is_empty());
                 assert_eq!(purge_orphans(tx)?, 1);
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    #[test]
+    fn token_state_round_trips_and_fails_closed() {
+        for state in [TokenState::Unchecked, TokenState::Valid, TokenState::Invalid] {
+            assert_eq!(TokenState::from_db(state.as_str()), Some(state));
+            assert_eq!(serde_json::to_value(state).unwrap(), state.as_str());
+        }
+        assert!(TokenState::Unchecked.is_usable());
+        assert!(TokenState::Valid.is_usable());
+        assert!(!TokenState::Invalid.is_usable());
+        for junk in ["", "VALID", "Valid", " valid", "valid ", "ok", "revoked", "null"] {
+            assert_eq!(TokenState::from_db(junk), None, "{junk:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn unknown_stored_token_state_is_not_usable() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store
+            .write_untransacted(|c| {
+                set_token(c, b"sealed", "abcd", "octo", None, 10)?;
+                assert!(token(c)?.unwrap().usable(10));
+                // A damaged or foreign database: bypass the CHECK constraint that normally prevents it.
+                c.execute_batch(
+                    "PRAGMA ignore_check_constraints = ON;
+                     UPDATE github_token SET state = 'VALID' WHERE id = 1;
+                     PRAGMA ignore_check_constraints = OFF;",
+                )?;
+                let raw: String = c.query_row("SELECT state FROM github_token WHERE id = 1", [], |r| r.get(0))?;
+                assert_eq!(raw, "VALID");
+                let t = token(c)?.unwrap();
+                assert_eq!(t.state, TokenState::Invalid);
+                assert!(!t.usable(10));
                 Ok(())
             })
             .await

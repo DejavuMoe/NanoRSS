@@ -346,6 +346,7 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .dd__value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dd__chev { width: var(--icon-sm); height: var(--icon-sm); color: var(--ink-3); transition: transform var(--t-fast) var(--ease); }
 .dd[aria-expanded="true"] .dd__chev { transform: rotate(180deg); color: var(--ink); }
+.dd[aria-disabled="true"] { color: var(--ink-3); cursor: default; }
 .dd-menu {
   position: fixed; inset: auto; margin: 0; border: 0; color: var(--ink);
   z-index: calc(var(--z-fallback) + 1); max-width: min(24rem, calc(100% - 1rem)); overflow-y: auto; overscroll-behavior: contain;
@@ -1201,8 +1202,7 @@ a.table__name:hover { text-decoration: underline; text-underline-offset: 0.2em; 
  * Top-layer surfaces (modal dialogs, the command palette, popovers: menus, confirms, tooltips).
  * Open style = resting; @starting-style = where they enter from; the closed base style = where they leave to.
  * display and overlay transition discretely, so a closing surface stays in the top layer until it has faded.
- * Where that cannot work, app.js marks the popover [data-closing] (the open selectors exclude it) and closes
- * it after the fade; a modal dialog closes at once there.
+ * Where that cannot work, a surface simply closes at once.
  */
 dialog.dialog, dialog.palette, .dd-menu, .tip {
   opacity: 0;
@@ -1212,9 +1212,9 @@ dialog.dialog, dialog.palette, .dd-menu, .tip {
   transition-behavior: allow-discrete;
 }
 dialog.dialog, dialog.palette { transition-duration: var(--t-med); }
-:is(dialog.dialog, dialog.palette)[open]:where(:not([data-closing])) { opacity: 1; }
+:is(dialog.dialog, dialog.palette)[open] { opacity: 1; }
 @starting-style {
-  :is(dialog.dialog, dialog.palette)[open]:where(:not([data-closing])) { opacity: 0; }
+  :is(dialog.dialog, dialog.palette)[open] { opacity: 0; }
 }
 dialog::backdrop {
   background-color: transparent;
@@ -1223,15 +1223,15 @@ dialog::backdrop {
   transition-timing-function: var(--ease);
   transition-behavior: allow-discrete;
 }
-dialog[open]:where(:not([data-closing]))::backdrop { background-color: var(--scrim); }
+dialog[open]::backdrop { background-color: var(--scrim); }
 @starting-style {
-  dialog[open]:where(:not([data-closing]))::backdrop { background-color: transparent; }
+  dialog[open]::backdrop { background-color: transparent; }
 }
 /* popovers: separate rules, so a browser without :popover-open drops only these */
 .dd-menu:not(:popover-open), .tip:not(:popover-open) { display: none; }
-:is(.dd-menu, .tip):popover-open:where(:not([data-closing])) { opacity: 1; }
+:is(.dd-menu, .tip):popover-open { opacity: 1; }
 @starting-style {
-  :is(.dd-menu, .tip):popover-open:where(:not([data-closing])) { opacity: 0; }
+  :is(.dd-menu, .tip):popover-open { opacity: 0; }
 }
 /* no Popover API: these are plain fixed boxes, present only while open */
 @supports not selector(:popover-open) {
@@ -1240,9 +1240,9 @@ dialog[open]:where(:not([data-closing]))::backdrop { background-color: var(--scr
 @media (prefers-reduced-motion: no-preference) and (width < 48em) {
   /* phone: the dialog is a bottom sheet, so it rises from the bottom edge */
   dialog.dialog { translate: 0 2rem; }
-  dialog.dialog[open]:where(:not([data-closing])) { translate: 0; }
+  dialog.dialog[open] { translate: 0; }
   @starting-style {
-    dialog.dialog[open]:where(:not([data-closing])) { translate: 0 2rem; }
+    dialog.dialog[open] { translate: 0 2rem; }
   }
 }
 
@@ -1414,7 +1414,7 @@ dialog[open]:where(:not([data-closing]))::backdrop { background-color: var(--scr
 .bulkbar .dd--menu { min-height: var(--control-h-sm); padding: 0 var(--s1) 0 var(--s2); gap: var(--s1); border-color: transparent; background: transparent; font-size: var(--fs-sm); }
 .bulkbar .btn--sm { border-radius: var(--r); }
 .bulkbar .iconbtn { width: var(--control-h-sm); height: var(--control-h-sm); }
-.bulkbar .dd--menu:hover, .bulkbar .dd--menu[aria-expanded="true"] { background: var(--hover); }
+.bulkbar .dd--menu:not([aria-disabled="true"]):hover, .bulkbar .dd--menu[aria-expanded="true"] { background: var(--hover); }
 .btn--quiet { border-color: transparent; background: transparent; }
 .btn--quiet:hover:not(:disabled) { border-color: transparent; background: var(--hover); }
 .btn--quiet.btn--danger:hover:not(:disabled) { border-color: transparent; background: var(--danger-wash); }
