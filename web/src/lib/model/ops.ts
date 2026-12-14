@@ -1,4 +1,4 @@
-// What a control is doing right now, as one value. Pure: no runes, no DOM (see ./README.md).
+// What a control is doing right now, as one value. Pure: no runes, no DOM (see ./purity.test.ts).
 
 /** Two actions never run at once on the same control group: `begin` hands the turn to one and refuses the other. */
 export const IDLE = { is: 'idle' } as const;

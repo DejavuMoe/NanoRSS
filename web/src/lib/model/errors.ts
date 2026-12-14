@@ -1,4 +1,4 @@
-// API errors in the interface language. Pure (see ./README.md): the translator is passed in.
+// API errors in the interface language. Pure (see ./purity.test.ts): the translator is passed in.
 //
 // The server's messages are fixed English strings. Known codes get our own wording. Anything else is never shown
 // bare: a sentence in the interface language leads, and the server's own words follow as a secondary detail.
@@ -41,6 +41,8 @@ export function words(e: unknown, api: ApiLike | null, tr: Tr, zh = true): Words
       return own(tr('尝试次数过多，请 {n} 秒后再试', { n: api.retryAfter ?? 60 }));
     case 'invalid_credentials':
       return own(tr('用户名或密码不正确'));
+    case 'unauthenticated':
+      return own(tr('登录已过期，请重新登录'));
     case 'wrong_password':
       return own(tr('当前密码不正确'));
     case 'invalid_setup_token':

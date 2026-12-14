@@ -1,5 +1,5 @@
 //! Persistent login throttling per client IP and for the single user
-//! (docs/design.md §8.2): five free failures, then 1 s, 2 s, 4 s … ≤ 60 s.
+//! (docs/design.md §8.2): four free failures; the fifth locks for 1 s, then 2 s, 4 s … ≤ 60 s.
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -37,7 +37,11 @@ pub fn record_failure(conn: &Connection, key: &str, now: i64) -> anyhow::Result<
     if failures >= FREE_FAILURES {
         let shift = u32::try_from(failures - FREE_FAILURES).unwrap_or(u32::MAX);
         let delay = 1i64.checked_shl(shift).filter(|d| *d > 0).unwrap_or(MAX_DELAY).min(MAX_DELAY);
-        conn.execute("UPDATE login_throttle SET locked_until = ?2 WHERE key = ?1", params![key, now + delay])?;
+        // Never shortens a lock: a failure that took longer to verify may be recorded after a later one.
+        conn.execute(
+            "UPDATE login_throttle SET locked_until = MAX(COALESCE(locked_until, 0), ?2) WHERE key = ?1",
+            params![key, now + delay],
+        )?;
     }
     Ok(())
 }
@@ -87,5 +91,22 @@ mod tests {
         clear(&c, USER_KEY).unwrap();
         record_failure(&c, &keys[1], now).unwrap();
         assert_eq!(purge(&c, now + WINDOW).unwrap(), 1);
+    }
+
+    /// Two failures verified concurrently can be recorded out of order (the slower one carries the older `now`);
+    /// the later lock must stand.
+    #[tokio::test]
+    async fn out_of_order_failures_never_shorten_a_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let c = store.connect().unwrap();
+        let keys = vec![USER_KEY.to_owned()];
+        let now = 1_000_000;
+        for _ in 0..6 {
+            record_failure(&c, USER_KEY, now + 50).unwrap();
+        }
+        assert_eq!(locked_until(&c, &keys, now).unwrap(), Some(now + 52));
+        record_failure(&c, USER_KEY, now).unwrap();
+        assert_eq!(locked_until(&c, &keys, now).unwrap(), Some(now + 52), "an older failure keeps the lock");
     }
 }

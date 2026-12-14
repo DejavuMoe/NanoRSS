@@ -2,7 +2,7 @@
 
 use super::{ApiError, ApiJson, ApiQuery, AppState};
 use crate::store;
-use crate::store::reading::{self, Counters, Cursor, EntryDetail, EntrySummary, Scope, ScopeFilter, View};
+use crate::store::reading::{self, Counters, Cursor, EntryDetail, EntrySummary, MarkBefore, Scope, ScopeFilter, View};
 use crate::store::settings::Settings;
 use axum::Json;
 use axum::extract::{Path, State};
@@ -35,8 +35,8 @@ pub struct ListQuery {
 pub struct Page {
     items: Vec<EntrySummary>,
     next_cursor: Option<String>,
-    /// Position of the newest entry in this page: pass it as `before` to
-    /// mark-read so entries that arrive later stay unread.
+    /// How far "mark all read" reaches for this load: pass it as `before` to mark-read so entries that arrive
+    /// later stay unread.
     newest_cursor: Option<String>,
 }
 
@@ -53,7 +53,7 @@ pub async fn list_entries(
     let after = cursor(q.cursor.as_deref())?;
     let scope = Scope { view: q.view, filter: ScopeFilter::from_ids(q.feed_id, q.folder_id) };
     let ascending = matches!(q.order, Order::Asc);
-    let (items, next) = state
+    let (items, next, mark) = state
         .inner
         .store
         .read(move |c| {
@@ -64,8 +64,7 @@ pub async fn list_entries(
             reading::list(c, &scope, after, limit, ascending)
         })
         .await?;
-    let newest = items.iter().map(|e| Cursor { sort_at: e.sort_at, id: e.id }).max_by_key(|c| (c.sort_at, c.id));
-    Ok(Json(Page { items, next_cursor: next.map(Cursor::encode), newest_cursor: newest.map(Cursor::encode) }))
+    Ok(Json(Page { items, next_cursor: next.map(Cursor::encode), newest_cursor: mark.map(MarkBefore::encode) }))
 }
 
 pub async fn get_entry(State(state): State<AppState>, Path(id): Path<i64>) -> Result<Json<EntryDetail>, ApiError> {
@@ -133,7 +132,12 @@ pub async fn mark_read(
             store.write(move |tx| reading::mark_read_ids(tx, &ids, now)).await?
         }
         (None, Some(scope)) => {
-            let up_to = cursor(body.before.as_deref())?;
+            let up_to = body
+                .before
+                .as_deref()
+                .filter(|c| !c.is_empty())
+                .map(|c| MarkBefore::decode(c).ok_or_else(|| ApiError::invalid("invalid_cursor", "malformed cursor")))
+                .transpose()?;
             store.write(move |tx| reading::mark_read_scope(tx, &scope, up_to, now)).await?
         }
         _ => return Err(ApiError::invalid("bad_request", "send either `ids` or `scope` (with optional `before`)")),

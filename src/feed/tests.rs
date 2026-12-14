@@ -589,3 +589,75 @@ mod skip {
         }
     }
 }
+
+/// An empty construct is kept only for a real `src` attribute: the same letters inside another attribute's value
+/// used to keep it, and feed-rs then rejected the whole document.
+#[test]
+fn src_is_read_as_an_attribute() {
+    let drop = |s: &str, want: &str| assert_eq!(&drop_empty_text_constructs(s.as_bytes())[..], want.as_bytes(), "{s}");
+    let keep = |s: &str| assert_eq!(&drop_empty_text_constructs(s.as_bytes())[..], s.as_bytes(), "{s}");
+    drop(r#"<e><content title="see src=x"></content></e>"#, "<e></e>");
+    drop(r#"<e><content data-src="x"></content></e>"#, "<e></e>");
+    keep(r#"<e><content src = "https://x.example/a"></content></e>"#);
+    keep(
+        r#"<e><content type='text'
+        src='https://x.example/a'/></e>"#,
+    );
+}
+
+/// Markup inside XHTML content is the entry's own: a `<summary>` or `<title>` there is never scrubbed, even when
+/// another construct of the document is.
+#[test]
+fn xhtml_content_is_left_whole() {
+    let doc = r#"<feed xmlns="http://www.w3.org/2005/Atom"><title>t</title><entry><id>1</id><title>x</title><summary/>
+<content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><details><summary></summary>a</details><title></title></div></content></entry></feed>"#;
+    let scrubbed = drop_empty_text_constructs(doc.as_bytes());
+    let scrubbed = std::str::from_utf8(&scrubbed).unwrap();
+    assert!(!scrubbed.contains("<summary/>"), "{scrubbed}");
+    assert!(scrubbed.contains("<details><summary></summary>a</details><title></title>"), "{scrubbed}");
+    let p = parse(doc.as_bytes(), &url()).unwrap();
+    assert_eq!(p.entries.len(), 1);
+    assert!(p.entries[0].content_html.as_deref().unwrap_or_default().contains("<summary>"), "{:?}", p.entries[0]);
+}
+
+/// Every field an update writes takes part in the content hash: an author-only or date-only change used to hash
+/// the same, so it was never stored.
+#[test]
+fn author_and_updated_changes_are_updates() {
+    let base = parse(RSS.as_bytes(), &url()).unwrap().entries.remove(0);
+    let mut author = base.clone();
+    author.author = Some("Someone else".into());
+    let mut updated = base.clone();
+    updated.updated_at = Some(1_800_000_000);
+    for changed in [author, updated] {
+        assert_ne!(content_hash(&changed), content_hash(&base), "{changed:?}");
+    }
+    assert_eq!(content_hash(&base.clone()), content_hash(&base));
+}
+
+/// One huge word is cut without being copied whole first.
+#[test]
+fn truncating_a_huge_word_is_bounded() {
+    let word = "x".repeat(4 << 20);
+    let started = std::time::Instant::now();
+    let out = truncate(&word, TITLE_CHARS);
+    assert_eq!(out.chars().count(), TITLE_CHARS);
+    assert!(out.ends_with('…'));
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    assert_eq!(truncate("  a   b  ", 10), "a b");
+    assert_eq!(truncate("abc def", 3), "ab…");
+    assert_eq!(truncate("abc def", 7), "abc def");
+}
+
+proptest::proptest! {
+    /// Truncation gives at most `max` characters, and the collapsed text itself whenever it fits.
+    #[test]
+    fn truncate_is_bounded(text in ".{0,200}", max in 1usize..64) {
+        let out = truncate(&text, max);
+        let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        proptest::prop_assert!(out.chars().count() <= max);
+        if collapsed.chars().count() <= max {
+            proptest::prop_assert_eq!(out, collapsed);
+        }
+    }
+}

@@ -8,6 +8,7 @@
   import { tr, trc } from '../lib/i18n.svelte';
   import { shortcuts, type Action } from '../lib/keyboard';
   import { withKey, withoutKey } from '../lib/model/ops.ts';
+  import { positiveId } from '../lib/model/route.ts';
   import { match, router } from '../lib/router.svelte';
   import { data } from '../lib/stores/data.svelte';
   import { entries, type Scope } from '../lib/stores/entries.svelte';
@@ -34,14 +35,15 @@
     const p = router.path;
     if (p === '/unread' || p === '/all' || p === '/starred') return { view: p.slice(1) as View };
     const q = router.query.get('view');
-    const feed = match('/feed/:id', p);
-    if (feed) return { view: q === 'unread' ? 'unread' : 'all', feedId: Number(feed.id) };
-    const folder = match('/folder/:id', p);
-    if (folder) return { view: q === 'all' ? 'all' : 'unread', folderId: Number(folder.id) };
+    // an id that is not one (/feed/abc) is no scope: the reader goes to Unread instead of asking for feed NaN
+    const feedId = positiveId(match('/feed/:id', p)?.id);
+    if (feedId) return { view: q === 'unread' ? 'unread' : 'all', feedId };
+    const folderId = positiveId(match('/folder/:id', p)?.id);
+    if (folderId) return { view: q === 'all' ? 'all' : 'unread', folderId };
     return null;
   });
   const scopeKey = $derived(scope ? JSON.stringify(scope) : '');
-  const entryId = $derived(Number(router.query.get('entry')) || null);
+  const entryId = $derived(positiveId(router.query.get('entry')));
   const title = $derived.by(() => {
     const s = scope;
     if (!s) return '';
@@ -96,6 +98,12 @@
         root?.querySelector('.pane--article .pane__scroll')?.scrollTo(0, 0);
       });
     });
+  });
+
+  // A drawer left open when the window grows past it is closed: on a wide screen the nav is a pane, and a drawer
+  // that came back open (and modal) when the window shrinks again would be a surprise.
+  $effect(() => {
+    if (!drawer.current) untrack(() => (navOpen = false));
   });
 
   // The drawer is modal while open: the other panes are inert; focus moves in and back out.
@@ -154,7 +162,8 @@
   function closeEntry(): void {
     const id = entryId;
     if (!id) return;
-    router.navigate(href({ entry: null }));
+    // in place of the article's address, so Back does not open the article that was just closed
+    router.navigate(href({ entry: null }), { replace: true });
     void tick().then(() => document.querySelector<HTMLElement>(`#entry-${id} .entry__link`)?.focus());
   }
   async function attempt(fn: () => Promise<unknown>): Promise<void> {
@@ -200,7 +209,7 @@
   // it comes from the button, the shortcut or the palette.
   function doMarkAll(): Promise<unknown> {
     const s = scope;
-    if (!s) return Promise.resolve();
+    if (!s || !entries.canMarkAll()) return Promise.resolve();
     return marking.run(() =>
       attempt(async () => {
         const epoch = sessionEpoch;
@@ -215,17 +224,13 @@
       }),
     );
   }
+  /** There is something to mark, and the list it is counted from is on screen (never a `before` of nothing). */
+  const canMarkAll = (): boolean => !!scope && scope.view !== 'starred' && count > 0 && entries.canMarkAll();
   // From the shortcut or the palette: the first call arms the button, a second one confirms.
   function markAll(): void {
-    const s = scope;
-    if (!s || s.view === 'starred' || !count) return;
+    if (!canMarkAll()) return;
     if (!arm.is('markall')) arm.set('markall');
-    else if (arm.ready() && !marking.busy) {
-      const epoch = sessionEpoch;
-      void doMarkAll().finally(() => {
-        if (epoch === sessionEpoch && arm.is('markall')) arm.clear();
-      });
-    }
+    else if (!marking.busy && arm.start('markall')) void doMarkAll().finally(() => arm.finish('markall'));
   }
 
   function act(a: Action): void {
@@ -274,7 +279,7 @@
   $effect(() => shortcuts(() => data.settings?.keyboard_shortcuts ?? true, act));
   $effect(() => {
     shell.reader = {
-      canMarkAll: () => scope?.view !== 'starred' && count > 0,
+      canMarkAll,
       markAll,
       reload: () => void reload(),
       hasEntry: () => !!entry,
@@ -285,7 +290,8 @@
   });
 </script>
 
-<main class="reader" class:has-entry={!!entry} class:nav-open={navOpen} class:is-zen={zenOn} bind:this={root}>
+<!-- an article asked for by its address is on screen while it loads or fails too (phones show one pane at a time) -->
+<main class="reader" class:has-entry={entryId != null} class:nav-open={navOpen} class:is-zen={zenOn} bind:this={root}>
   <!-- a click on any link in the drawer navigates, so the drawer closes -->
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div
@@ -311,6 +317,7 @@
       {navOpen}
       reloading={refreshing.has(scopeKey)}
       marking={marking.busy}
+      canMark={entries.canMarkAll()}
       bind:menuBtn
       onmenu={() => (navOpen = true)}
       onreload={(resume) => void reload(resume)}
@@ -322,8 +329,8 @@
   <Article
     {entry}
     detail={entries.detailOf(entryId)}
-    loading={entries.detail.is === 'loading'}
-    loadError={entries.detail.is === 'failed' ? errorLead(entries.detail.error) : null}
+    loading={entries.detail.is === 'loading' && entries.detail.id === entryId}
+    loadError={entries.detail.is === 'failed' && entries.detail.id === entryId ? errorLead(entries.detail.error) : null}
     onretry={() => entryId && void entries.open(entryId)}
     prev={idx > 0 ? entries.items[idx - 1] : undefined}
     next={idx >= 0 ? entries.items[idx + 1] : undefined}

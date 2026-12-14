@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { EntryDetail, EntryPage, EntrySummary } from '../api/types';
 import { createEntries, type EntriesIO } from './entries.ts';
-import { deferred } from './testing.ts';
+import { deferred, tick } from './testing.ts';
 
 const entry = (id: number, over: Partial<EntryDetail> = {}): EntryDetail => ({
   id,
@@ -24,6 +24,9 @@ const entry = (id: number, over: Partial<EntryDetail> = {}): EntryDetail => ({
 });
 const page = (ids: number[], next: string | null = null): EntryPage => ({ items: ids.map((id) => entry(id) as EntrySummary), next_cursor: next, newest_cursor: 'newest' });
 
+const ioByHarness = new WeakMap<object, EntriesIO>();
+const ioOf = (h: { entries: object }): EntriesIO => ioByHarness.get(h.entries) ?? assert.fail('no io');
+
 /** An API whose answers are given by hand, in any order. */
 function harness(markReadOnOpen = false) {
   const calls: { method: string; path: string; body?: unknown; resolve: (v: unknown) => void; reject: (e: unknown) => void }[] = [];
@@ -42,6 +45,7 @@ function harness(markReadOnOpen = false) {
     markReadOnOpen: () => markReadOnOpen,
   };
   const entries = createEntries(io);
+  ioByHarness.set(entries, io);
   /** The pending call whose path contains `part`. */
   const call = (part: string) => {
     const c = calls.find((x) => `${x.method} ${x.path}`.includes(part));
@@ -51,7 +55,6 @@ function harness(markReadOnOpen = false) {
   };
   return { entries, call, calls, counters };
 }
-const settle = (): Promise<void> => new Promise((r) => setImmediate(r));
 
 test('load: the first page arrives and the list is ready', async () => {
   const { entries, call } = harness();
@@ -193,7 +196,7 @@ test('open: marks the entry read when the setting says so, and a refusal leaves 
   await first;
   const done = entries.open(5);
   call('GET /entries/5').resolve(entry(5));
-  await settle();
+  await tick();
   assert.equal(entries.find(5)?.read, true);
   assert.equal(counters.unread, 9);
   call('PATCH /entries/5').reject(new Error('no'));
@@ -262,21 +265,86 @@ test('read: changes at once, and is taken back with the counters read again when
   assert.equal(counters.recounts, 1);
 });
 
-test('read: an older refusal does not undo a newer change', async () => {
+test('read: a refusal of a change that a newer one replaced does not undo the newer one', async () => {
+  const { entries, call, calls, counters } = harness();
+  const first = entries.load({ view: 'unread' });
+  call('GET /entries').resolve(page([1]));
+  await first;
+  const on = entries.setRead(1, true);
+  const off = entries.setRead(1, false);
+  // one request at a time: the second change waits for the answer to the first
+  await tick();
+  const patchOn = call('PATCH /entries/1');
+  assert.deepEqual(patchOn.body, { read: true });
+  assert.equal(calls.length, 0);
+  patchOn.reject(new Error('no'));
+  await on;
+  await off;
+  // the server never had `read`, and the screen says unread: nothing more is sent
+  assert.equal(calls.length, 0);
+  assert.equal(entries.find(1)?.read, false);
+  assert.equal(counters.unread, 10);
+});
+
+test('read: a double toggle while offline never inverts what is shown, and the counters agree with it', async () => {
+  const { entries, call, calls, counters } = harness();
+  const first = entries.load({ view: 'unread' });
+  call('GET /entries').resolve(page([1]));
+  await first;
+  const a = entries.setRead(1, true);
+  const b = entries.setRead(1, false);
+  const c = entries.setRead(1, true);
+  assert.equal(entries.find(1)?.read, true);
+  assert.equal(counters.unread, 9);
+  await tick();
+  call('PATCH /entries/1').reject(new Error('offline'));
+  await assert.doesNotReject(a);
+  await tick();
+  // the change that is on screen is still sent
+  const last = call('PATCH /entries/1');
+  assert.deepEqual(last.body, { read: true });
+  last.reject(new Error('offline'));
+  await assert.rejects(c);
+  await b;
+  assert.equal(calls.length, 0);
+  // what the server last confirmed is back: unread, and counted once
+  assert.equal(entries.find(1)?.read, false);
+  assert.equal(counters.unread, 10);
+});
+
+test('read: changes are sent in order, so the server ends with the last one', async () => {
   const { entries, call, counters } = harness();
   const first = entries.load({ view: 'unread' });
   call('GET /entries').resolve(page([1]));
   await first;
   const on = entries.setRead(1, true);
   const off = entries.setRead(1, false);
-  const [patchOn, patchOff] = [call('PATCH /entries/1'), call('PATCH /entries/1')];
-  assert.deepEqual(patchOn.body, { read: true });
-  patchOn.reject(new Error('no'));
-  await assert.rejects(on);
-  patchOff.resolve(undefined);
+  const onAgain = entries.setRead(1, true);
+  await tick();
+  call('PATCH /entries/1').resolve(undefined);
+  await on;
   await off;
-  assert.equal(entries.find(1)?.read, false);
-  assert.equal(counters.unread, 10);
+  await onAgain;
+  // `false` was replaced before it was sent, and the server already has `true`
+  assert.equal(entries.find(1)?.read, true);
+  assert.equal(counters.unread, 9);
+  // a later change starts from what the server confirmed
+  void entries.setRead(1, false);
+  await tick();
+  assert.deepEqual(call('PATCH /entries/1').body, { read: false });
+});
+
+test('read and star of one entry are separate: one does not wait for the other', async () => {
+  const { entries, call } = harness();
+  const first = entries.load({ view: 'all' });
+  call('GET /entries').resolve(page([1]));
+  await first;
+  void entries.setRead(1, true);
+  void entries.setStarred(1, true);
+  await tick();
+  const a = call('PATCH /entries/1');
+  const b = call('PATCH /entries/1');
+  assert.deepEqual([a.body, b.body], [{ read: true }, { starred: true }]);
 });
 
 test('star: counted separately from unread', async () => {
@@ -406,4 +474,43 @@ test('more: a page of only known entries adds nothing, and a late page keeps the
   await next;
   assert.equal(entries.indexOf(3), 2);
   assert.equal(entries.find(3)?.id, 3);
+});
+
+test('mark all read: nothing is sent while the list is loading or has failed', async () => {
+  const { entries, call, calls } = harness();
+  const first = entries.load({ view: 'unread' });
+  assert.equal(entries.canMarkAll(), false);
+  assert.equal(await entries.markAllRead(), 0);
+  assert.equal(calls.filter((c) => c.path.includes('mark-read')).length, 0);
+  call('GET /entries').reject(new Error('offline'));
+  await first;
+  assert.equal(entries.canMarkAll(), false);
+  assert.equal(await entries.markAllRead(), 0);
+  assert.equal(calls.length, 0);
+});
+
+test('mark all read: the open article is marked only when it is in the scope', async () => {
+  const folderOf = (feedId: number): number | null => (feedId === 1 ? 3 : null);
+  for (const [scope, feedId, read] of [
+    [{ view: 'unread', feedId: 1 }, 9, false],
+    [{ view: 'unread', feedId: 9 }, 9, true],
+    [{ view: 'unread', folderId: 3 }, 9, false],
+    [{ view: 'unread', folderId: 3 }, 1, true],
+    [{ view: 'unread' }, 9, true],
+  ] as const) {
+    const h = harness();
+    const io = { folderOf };
+    const entries = createEntries({ ...ioOf(h), ...io });
+    const list = entries.load(scope);
+    h.call('GET /entries?').resolve(page([1]));
+    await list;
+    // opened by its address: not in the list
+    const article = entries.open(50);
+    h.call('GET /entries/50').resolve(entry(50, { feed_id: feedId }));
+    await article;
+    const done = entries.markAllRead();
+    h.call('POST /entries/mark-read').resolve({ marked: 1 });
+    await done;
+    assert.equal(entries.detailOf(50)?.read, read, JSON.stringify(scope));
+  }
 });

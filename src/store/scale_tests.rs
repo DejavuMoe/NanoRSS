@@ -90,14 +90,10 @@ fn seed(c: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Name, whether budgeted, and p50 / p95 / max of `f` over [`RUNS`] calls.
-type Timing = (&'static str, bool, [Duration; 3]);
+/// Name and p50 / p95 / max of `f` over [`RUNS`] calls; every query is held to [`BUDGET`].
+type Timing = (&'static str, [Duration; 3]);
 
-fn measure(
-    name: &'static str,
-    budgeted: bool,
-    mut f: impl FnMut(usize) -> anyhow::Result<usize>,
-) -> anyhow::Result<Timing> {
+fn measure(name: &'static str, mut f: impl FnMut(usize) -> anyhow::Result<usize>) -> anyhow::Result<Timing> {
     let mut times = Vec::with_capacity(RUNS);
     for i in 0..RUNS {
         let t = Instant::now();
@@ -106,7 +102,7 @@ fn measure(
         assert!(n > 0, "{name} returned nothing (run {i})");
     }
     times.sort();
-    Ok((name, budgeted, [times[RUNS / 2], times[RUNS * 95 / 100], times[RUNS - 1]]))
+    Ok((name, [times[RUNS / 2], times[RUNS * 95 / 100], times[RUNS - 1]]))
 }
 
 #[tokio::test]
@@ -137,18 +133,16 @@ async fn scale_timeline_paging() {
             let feed = |i: usize| ScopeFilter::Feed(i as i64 % FEEDS + 1);
             let all = ScopeFilter::All;
             Ok(vec![
-                measure("all", true, |i| list(scope(View::All, all), first_or_deep(i)))?,
-                measure("unread", true, |i| list(scope(View::Unread, all), first_or_deep(i)))?,
-                measure("starred", true, |_| list(scope(View::Starred, all), None))?,
-                measure("feed", true, |i| list(scope(View::All, feed(i)), None))?,
-                measure("feed unread", true, |i| list(scope(View::Unread, feed(i)), None))?,
-                measure("folder", true, |i| list(scope(View::All, folder(i)), first_or_deep(i)))?,
-                measure("folder unread", true, |i| list(scope(View::Unread, folder(i)), None))?,
-                measure("public collection", true, |_| {
-                    Ok(collections::entries(c, 1, ShowContent::Full, None, 50)?.len())
-                })?,
+                measure("all", |i| list(scope(View::All, all), first_or_deep(i)))?,
+                measure("unread", |i| list(scope(View::Unread, all), first_or_deep(i)))?,
+                measure("starred", |_| list(scope(View::Starred, all), None))?,
+                measure("feed", |i| list(scope(View::All, feed(i)), None))?,
+                measure("feed unread", |i| list(scope(View::Unread, feed(i)), None))?,
+                measure("folder", |i| list(scope(View::All, folder(i)), first_or_deep(i)))?,
+                measure("folder unread", |i| list(scope(View::Unread, folder(i)), None))?,
+                measure("public collection", |_| Ok(collections::entries(c, 1, ShowContent::Full, None, 50)?.len()))?,
                 // Refreshed after marking entries read.
-                measure("counters", true, |_| Ok(reading::counters(c)?.feeds.len()))?,
+                measure("counters", |_| Ok(reading::counters(c)?.feeds.len()))?,
             ])
         })
         .await
@@ -156,9 +150,9 @@ async fn scale_timeline_paging() {
 
     let mut over = Vec::new();
     println!("{:<18} {:>9} {:>9} {:>9}", "query", "p50", "p95", "max");
-    for (name, budgeted, [p50, p95, max]) in &report {
-        println!("{name:<18} {p50:>9.2?} {p95:>9.2?} {max:>9.2?}{}", if *budgeted { "" } else { "  (not budgeted)" });
-        if *budgeted && *p95 > BUDGET {
+    for (name, [p50, p95, max]) in &report {
+        println!("{name:<18} {p50:>9.2?} {p95:>9.2?} {max:>9.2?}");
+        if *p95 > BUDGET {
             over.push(*name);
         }
     }

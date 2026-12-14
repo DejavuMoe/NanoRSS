@@ -26,9 +26,20 @@ pub fn purge(conn: &Connection, settings: &Settings, now: i64) -> anyhow::Result
         params![read_before, unread_before, now],
     )?;
     let entries = conn.execute(&format!("DELETE FROM entries WHERE {expired}"), params![read_before, unread_before])?;
-    let tombstones =
-        conn.execute("DELETE FROM entry_tombstones WHERE deleted_at < ?1", [now - settings.tombstone_days * DAY])?;
+    let keep_days = tombstone_days(settings);
+    let tombstones = conn.execute(
+        "DELETE FROM entry_tombstones WHERE deleted_at < ?1",
+        [now.saturating_sub(keep_days.saturating_mul(DAY))],
+    )?;
     Ok(Purged { entries, tombstones })
+}
+
+/// How long a tombstone must live: at least the setting, and at least until the entry it stands for is too old to
+/// come back by itself. A read entry is purged after `retain_read_days` but a feed may list it until it is older
+/// than `retain_unread_days` (the window new entries are accepted in); a tombstone gone sooner lets it return as
+/// unread.
+pub fn tombstone_days(settings: &Settings) -> i64 {
+    settings.tombstone_days.max(settings.retain_unread_days.saturating_sub(settings.retain_read_days).saturating_add(1))
 }
 
 /// Reclaim free pages and refresh planner statistics. Runs outside a
@@ -91,5 +102,32 @@ mod tests {
         assert_eq!(titles, ["kept"]);
         let ok: String = c.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
         assert_eq!(ok, "ok");
+    }
+
+    #[test]
+    fn tombstones_outlive_the_window_an_entry_can_return_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let c = store.connect().unwrap();
+        c.execute_batch(
+            "INSERT INTO feeds (id, kind, url, title, next_fetch_at, created_at, updated_at)
+               VALUES (1, 'feed', 'https://a.example/feed', 'A', 0, 0, 0);",
+        )
+        .unwrap();
+        let settings =
+            Settings { retain_read_days: 7, retain_unread_days: 90, tombstone_days: 30, ..Settings::default() };
+        assert_eq!(tombstone_days(&settings), 84);
+        assert_eq!(tombstone_days(&Settings { tombstone_days: 365, ..settings.clone() }), 365);
+        let now = 1_000 * DAY;
+        for (key, age) in [("young", 40), ("old", 85)] {
+            c.execute(
+                "INSERT INTO entry_tombstones (feed_id, dedupe_key, deleted_at) VALUES (1, ?1, ?2)",
+                params![key, now - age * DAY],
+            )
+            .unwrap();
+        }
+        assert_eq!(purge(&c, &settings, now).unwrap().tombstones, 1);
+        let left: String = c.query_row("SELECT dedupe_key FROM entry_tombstones", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, "young", "a 40-day-old tombstone outlives the 30-day setting");
     }
 }

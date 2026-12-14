@@ -47,11 +47,10 @@ pub fn find_or_create(conn: &Connection, name: &str, now: i64) -> anyhow::Result
     }
 }
 
-pub fn update(conn: &Connection, id: i64, name: Option<&str>, position: Option<i64>) -> anyhow::Result<bool> {
-    let n = conn.execute(
-        "UPDATE folders SET name = COALESCE(?2, name), position = COALESCE(?3, position) WHERE id = ?1",
-        params![id, name, position],
-    )?;
+/// Rename a folder (`None` keeps the name); `false` if it does not exist. Positions change only through
+/// [`reorder`], which keeps them a permutation.
+pub fn update(conn: &Connection, id: i64, name: Option<&str>) -> anyhow::Result<bool> {
+    let n = conn.execute("UPDATE folders SET name = COALESCE(?2, name) WHERE id = ?1", params![id, name])?;
     Ok(n == 1)
 }
 

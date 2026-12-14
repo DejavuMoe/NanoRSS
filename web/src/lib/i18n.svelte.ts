@@ -4,11 +4,10 @@
 // disambiguates one source string with two meanings (catalog key 'context|msgid').
 // A missing entry falls back to the msgid, so an untranslated string is visible, never blank.
 
-import { latest } from './model/async.ts';
+import { createLangSwitch, type Catalog, type Lang, type Message } from './model/lang.ts';
 
-export type Lang = 'zh-CN' | 'en';
+export type { Lang } from './model/lang.ts';
 export type LangPref = 'auto' | Lang;
-type Message = string | { one?: string; other: string };
 type Vars = Record<string, string | number | null | undefined>;
 
 const KEY = 'nanorss.lang';
@@ -32,29 +31,30 @@ function resolve(pref: LangPref): Lang {
   return 'en';
 }
 
+async function englishCatalog(): Promise<Catalog> {
+  const res = await fetch('/i18n/en.json', { credentials: 'same-origin' });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as Catalog;
+}
+
 class I18n {
   pref = $state<LangPref>(storedPref());
   lang = $state<Lang>('zh-CN');
-  catalog: Record<string, Message> = {};
+  /** Read whole, never edited: a frozen-in-place object needs no deep proxy. */
+  catalog = $state.raw<Record<string, Message>>({});
   private plural = new Intl.PluralRules('en');
   nf = $derived(new Intl.NumberFormat(this.lang));
 
-  private choices = latest();
+  private switcher = createLangSwitch(englishCatalog);
 
-  /** Apply a preference: loads the English catalog first, so the switch happens in one paint. */
+  /**
+   * Apply a preference: loads the English catalog first, so the switch happens in one paint. When the catalog
+   * cannot be read nothing changes (the interface stays readable, and choosing English again tries again).
+   */
   async set(pref: LangPref): Promise<void> {
-    const current = this.choices.begin();
-    const lang = resolve(pref);
-    if (lang === 'en' && !Object.keys(this.catalog).length) {
-      try {
-        const res = await fetch('/i18n/en.json', { credentials: 'same-origin' });
-        if (res.ok) this.catalog = (await res.json()) as Record<string, Message>;
-      } catch {
-        // offline: keep the msgids (Chinese) rather than show nothing
-      }
-      // another language was chosen while the catalog was on its way
-      if (!current()) return;
-    }
+    const lang = await this.switcher.choose(resolve(pref));
+    if (!lang) return;
+    if (this.switcher.catalog) this.catalog = this.switcher.catalog;
     this.pref = pref;
     this.lang = lang;
     document.documentElement.lang = lang;

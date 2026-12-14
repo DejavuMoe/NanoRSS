@@ -72,13 +72,12 @@
   const bulkRefresh = (): Promise<void> =>
     turn('refresh', async () => {
       const epoch = sessionEpoch;
-      // the count of what was submitted: the selection may have changed by the time the answer comes
-      const sent = ids();
       try {
-        await api('POST', '/feeds/bulk/refresh', { ids: sent });
+        // the server says how many it queued (a paused feed is not); the selection may have changed meanwhile
+        const { scheduled } = await api<{ scheduled: number }>('POST', '/feeds/bulk/refresh', { ids: ids() });
         if (epoch !== sessionEpoch) return;
-        data.watchFetches();
-        flash('bulk', tr('已将 {n} 个订阅加入抓取队列', { n: sent.length }), 3200);
+        if (scheduled) data.watchFetches();
+        flash('bulk', tr('已将 {n} 个订阅加入抓取队列', { n: scheduled }), 3200);
       } catch (e) {
         if (epoch === sessionEpoch) failed(e);
       }

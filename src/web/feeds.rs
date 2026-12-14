@@ -2,18 +2,19 @@
 
 use super::{ApiError, ApiJson, AppState};
 use crate::feed::{self, discover};
-use crate::fetch::Outcome;
+use crate::fetch::{Fetcher, Outcome};
 use crate::opml;
 use crate::safehttp::{self, SafeHttp, ua};
 use crate::store::feeds::{self as store_feeds, Changes, FeedInfo, NewFeed, ProxyMode};
 use crate::store::folders::{self, Folder};
-use crate::store::{self, proxies, settings};
+use crate::store::{self, Store, proxies, settings};
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::time::Instant;
 use url::Url;
 
@@ -99,7 +100,6 @@ pub async fn list_folders(State(state): State<AppState>) -> Result<Json<Vec<Fold
 #[serde(deny_unknown_fields)]
 pub struct FolderBody {
     name: Option<String>,
-    position: Option<i64>,
 }
 
 fn folder_name(raw: &str) -> Result<String, ApiError> {
@@ -126,9 +126,6 @@ pub async fn create_folder(
         .store
         .write(move |tx| {
             let id = folders::create(tx, &name, store::now())?;
-            if let Some(pos) = body.position {
-                folders::update(tx, id, None, Some(pos))?;
-            }
             folders::get(tx, id)?.ok_or_else(|| anyhow::anyhow!("folder vanished"))
         })
         .await
@@ -146,7 +143,7 @@ pub async fn update_folder(
         .inner
         .store
         .write(move |tx| {
-            folders::update(tx, id, name.as_deref(), body.position)?;
+            folders::update(tx, id, name.as_deref())?;
             folders::get(tx, id)
         })
         .await
@@ -189,6 +186,12 @@ pub async fn get_feed(State(state): State<AppState>, Path(id): Path<i64>) -> Res
     feed.map(Json).ok_or_else(ApiError::not_found)
 }
 
+fn default_true() -> bool {
+    true
+}
+
+/// A new subscription. Everything but `url` is optional; the settings a subscription can have are accepted here
+/// too, so one request brings back a feed exactly as it was ("subscribe again").
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateFeed {
@@ -198,9 +201,30 @@ pub struct CreateFeed {
     proxy_mode: ProxyMode,
     proxy_id: Option<i64>,
     title: Option<String>,
+    /// This subscription's own `User-Agent`, sent from the first fetch on; `null` or `""` follows the global setting.
+    #[serde(default)]
+    user_agent: Option<String>,
+    /// Fetch the full text of every new entry from the article's own page.
+    #[serde(default)]
+    fulltext: bool,
+    /// Fixed polling interval in seconds; `null` = adaptive.
+    #[serde(default)]
+    interval: Option<i64>,
+    /// `false`: subscribe paused, without a first fetch.
+    #[serde(default = "default_true")]
+    enabled: bool,
 }
 
-/// Subscribe and fetch once; a feed whose first fetch fails is not kept.
+fn check_interval(secs: i64) -> Result<(), ApiError> {
+    let (lo, hi) = settings::INTERVAL_RANGE;
+    if !(lo..=hi).contains(&secs) {
+        return Err(ApiError::invalid("out_of_range", format!("interval must be between {lo} and {hi} seconds")));
+    }
+    Ok(())
+}
+
+/// Subscribe and fetch once; a feed whose first fetch fails is not kept. A paused subscription (`enabled: false`)
+/// is kept without a fetch.
 pub async fn create_feed(
     State(state): State<AppState>,
     ApiJson(body): ApiJson<CreateFeed>,
@@ -208,6 +232,10 @@ pub async fn create_feed(
     let s = &state.inner;
     let url = feed_url(&body.url, s.fetcher.http()).map_err(|m| ApiError::invalid("invalid_url", m))?;
     let user_title = body.title.as_deref().map(clean_title).transpose()?.flatten();
+    let user_agent = body.user_agent.as_deref().map(clean_user_agent).transpose()?.flatten();
+    if let Some(secs) = body.interval {
+        check_interval(secs)?;
+    }
     let placeholder = url.host_str().unwrap_or_default().to_owned();
     let feed = NewFeed {
         url: url.to_string(),
@@ -215,6 +243,15 @@ pub async fn create_feed(
         folder_id: body.folder_id,
         proxy_mode: body.proxy_mode,
         proxy_id: body.proxy_id,
+    };
+    let enabled = body.enabled;
+    let changes = Changes {
+        user_title: user_title.map(Some),
+        user_agent: user_agent.map(Some),
+        fulltext: body.fulltext.then_some(true),
+        interval_override: body.interval.map(Some),
+        enabled: (!enabled).then_some(false),
+        ..Default::default()
     };
     let id = s
         .store
@@ -230,20 +267,45 @@ pub async fn create_feed(
             }
             let now = store::now();
             let id = store_feeds::insert(tx, &feed, now)?;
-            if user_title.is_some() {
-                let changes = Changes { user_title: Some(user_title), ..Default::default() };
-                store_feeds::update(tx, id, &changes, now)?;
+            store_feeds::update(tx, id, &changes, now)?;
+            if enabled {
+                // Last: the settings above may have made the feed due.
+                store_feeds::hold_for_first_fetch(tx, id, now)?;
             }
             Ok(Ok(id))
         })
         .await??;
 
-    if let Outcome::Failed(msg) = s.fetcher.refresh(id).await? {
-        s.store.write(move |tx| store_feeds::delete(tx, id)).await?;
-        return Err(ApiError::invalid("fetch_failed", msg));
+    if enabled {
+        // In a task of its own, so a client that goes away does not leave the feed held and unfetched.
+        let (fetcher, store) = (s.fetcher.clone(), s.store.clone());
+        let fetched = tokio::spawn(async move { first_fetch(&fetcher, &store, id).await })
+            .await
+            .map_err(anyhow::Error::from)??;
+        fetched.map_err(|msg| ApiError::invalid("fetch_failed", msg))?;
     }
     let info = s.store.read(move |c| store_feeds::get(c, id)).await?.ok_or_else(ApiError::not_found)?;
     Ok((StatusCode::CREATED, Json(info)))
+}
+
+/// The first fetch of a new subscription, owned by the request that added it (the feed is held away from the
+/// scheduler, see [`store_feeds::FIRST_FETCH_HOLD`]). Anything but a feed that answered removes the subscription
+/// again; `Ok(Err(_))` says why.
+async fn first_fetch(fetcher: &Fetcher, store: &Store, id: i64) -> anyhow::Result<Result<(), String>> {
+    let why = match fetcher.refresh(id).await {
+        Ok(Outcome::Updated(_) | Outcome::NotModified) => return Ok(Ok(())),
+        Ok(Outcome::Failed(msg)) => msg,
+        Ok(Outcome::Busy) => "the feed was already being fetched; try again".to_owned(),
+        Ok(Outcome::Skipped) => "the subscription changed during its first fetch; try again".to_owned(),
+        Err(e) => {
+            if let Err(cleanup) = store.write(move |tx| store_feeds::delete(tx, id)).await {
+                tracing::warn!(feed = id, error = %format!("{cleanup:#}"), "removing a feed after a failed first fetch");
+            }
+            return Err(e);
+        }
+    };
+    store.write(move |tx| store_feeds::delete(tx, id)).await?;
+    Ok(Err(why))
 }
 
 #[derive(Deserialize)]
@@ -312,7 +374,9 @@ pub async fn update_many(
         ..Default::default()
     };
     let wake = changes.enabled == Some(true) || changes.proxy.is_some();
-    let ids = body.ids;
+    // Each subscription once, in the order named.
+    let mut seen = HashSet::new();
+    let ids: Vec<i64> = body.ids.into_iter().filter(|id| seen.insert(*id)).collect();
     let s = &state.inner;
     let feeds = s
         .store
@@ -328,7 +392,7 @@ pub async fn update_many(
             let now = store::now();
             let mut out = Vec::with_capacity(ids.len());
             for id in ids {
-                if !store_feeds::update(tx, id, &changes, now)? {
+                if !store_feeds::update(tx, id, &changes, now)?.found {
                     // Returning an error rolls the whole transaction back.
                     anyhow::bail!(MissingFeed(id));
                 }
@@ -410,10 +474,7 @@ pub async fn update_feed(
         None => None,
     };
     if let Some(Some(secs)) = body.interval {
-        let (lo, hi) = settings::INTERVAL_RANGE;
-        if !(lo..=hi).contains(&secs) {
-            return Err(ApiError::invalid("out_of_range", format!("interval must be between {lo} and {hi} seconds")));
-        }
+        check_interval(secs)?;
     }
     if body.proxy_mode.is_none() && body.proxy_id.is_some() {
         return Err(ApiError::invalid("invalid_proxy", "set proxy_mode together with proxy_id"));
@@ -444,6 +505,7 @@ pub async fn update_feed(
         || changes.proxy.is_some()
         || changes.url.is_some()
         || changes.user_agent.is_some();
+    let fulltext_on = changes.fulltext == Some(true);
     let info = s
         .store
         .write(move |tx| {
@@ -467,14 +529,20 @@ pub async fn update_feed(
             if let Err(e) = check_folder(tx, changes.folder_id.flatten())? {
                 return Ok(Err(e));
             }
-            if !store_feeds::update(tx, id, &changes, store::now())? {
+            let result = store_feeds::update(tx, id, &changes, store::now())?;
+            if !result.found {
                 return Ok(Err(ApiError::not_found()));
             }
-            Ok(store_feeds::get(tx, id)?.ok_or_else(ApiError::not_found))
+            let Some(mut info) = store_feeds::get(tx, id)? else { return Ok(Err(ApiError::not_found())) };
+            info.refetch_scheduled = Some(result.refetch_scheduled);
+            Ok(Ok(info))
         })
         .await??;
-    if wake {
+    if wake || info.refetch_scheduled == Some(true) {
         s.fetcher.wake();
+    }
+    if fulltext_on {
+        s.fetcher.queue_fulltext(id);
     }
     Ok(Json(info))
 }
@@ -608,15 +676,13 @@ pub struct Scheduled {
 pub async fn refresh_all(State(state): State<AppState>) -> Result<(StatusCode, Json<Scheduled>), ApiError> {
     let s = &state.inner;
     let now = store::now();
-    {
-        let mut last = s.last_refresh_all.lock().unwrap_or_else(|e| e.into_inner());
-        let wait = *last + REFRESH_ALL_EVERY - now;
-        if wait > 0 {
-            return Err(ApiError::rate_limited("too_soon", "a refresh of all feeds was requested moments ago", wait));
-        }
-        *last = now;
+    let wait = *s.last_refresh_all.lock().unwrap_or_else(|e| e.into_inner()) + REFRESH_ALL_EVERY - now;
+    if wait > 0 {
+        return Err(ApiError::rate_limited("too_soon", "a refresh of all feeds was requested moments ago", wait));
     }
     let scheduled = s.store.write(move |tx| store_feeds::refresh_all(tx, now)).await?;
+    // Only a refresh that happened counts: a failed write must not lock the button for a minute.
+    *s.last_refresh_all.lock().unwrap_or_else(|e| e.into_inner()) = now;
     s.fetcher.wake();
     Ok((StatusCode::ACCEPTED, Json(Scheduled { scheduled })))
 }

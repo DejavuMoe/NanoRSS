@@ -9,6 +9,7 @@ mod tests;
 
 use crate::store::collections::{Collection, PublicEntry, PublicFeed, ShowContent};
 use quick_xml::escape::escape;
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 /// Entries per HTML page.
@@ -67,10 +68,17 @@ impl Lang {
             } else {
                 continue;
             };
-            let q = fields
-                .filter_map(|f| f.trim().strip_prefix("q="))
-                .find_map(|v| v.trim().parse::<f32>().ok())
-                .unwrap_or(1.0);
+            // `q` is case-insensitive and may have whitespace around `=`; a weight that is not a number from 0 to
+            // 1 makes the whole tag invalid, and it is ignored.
+            let weight = fields.find_map(|f| {
+                let (k, v) = f.split_once('=')?;
+                k.trim().eq_ignore_ascii_case("q").then(|| v.trim())
+            });
+            let q = match weight.map(str::parse::<f32>) {
+                None => 1.0,
+                Some(Ok(q)) if (0.0..=1.0).contains(&q) => q,
+                Some(_) => continue,
+            };
             if q > 0.0 && best.is_none_or(|(b, _)| q > b) {
                 best = Some((q, lang));
             }
@@ -151,9 +159,11 @@ impl View<'_> {
         self.collection.settings.show_content
     }
 
-    /// Newest change: the latest entry, else the collection's own update.
+    /// Newest change: the latest entry, else the collection's own update. Never later than now: a feed that
+    /// dates its entries in the future must not make the collection look updated ahead of time.
     fn updated(&self) -> i64 {
-        self.entries.iter().map(entry_updated).max().unwrap_or(self.collection.updated_at)
+        let newest = self.entries.iter().map(entry_updated).max().unwrap_or(self.collection.updated_at);
+        newest.min(crate::store::now())
     }
 
     fn site_url<'f>(&self, f: &'f PublicFeed) -> Option<&'f str> {
@@ -284,8 +294,13 @@ fn civil(days: i64) -> (i64, i64, i64) {
     (yoe + era * 400 + i64::from(m <= 2), m, d)
 }
 
-/// `YYYY-MM-DDTHH:MM:SSZ`.
+/// Largest time with a four-digit year: 9999-12-31T23:59:59Z.
+const MAX_RFC3339: i64 = 253_402_300_799;
+
+/// `YYYY-MM-DDTHH:MM:SSZ`, clamped to 1970-01-01 .. 9999-12-31 so the year always has the four digits the format
+/// requires (a feed may claim any date at all).
 pub fn rfc3339(secs: i64) -> String {
+    let secs = secs.clamp(0, MAX_RFC3339);
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
     let (y, m, d) = civil(days);
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem / 60 % 60, rem % 60)
@@ -376,7 +391,7 @@ impl View<'_> {
         if let Some(d) = &c.description {
             let _ = writeln!(out, "<meta name=\"description\" content=\"{}\">", escape(d.as_str()));
         }
-        out.push_str("<link rel=\"stylesheet\" href=\"/p/style.css\">\n");
+        let _ = writeln!(out, "<link rel=\"stylesheet\" href=\"{}/p/style.css\">", self.base);
         if c.publish_feeds {
             let name = escape(c.title.as_str());
             for (ty, file) in [
@@ -642,6 +657,24 @@ pub fn entry_html(v: &View<'_>, e: &PublicEntry, newer: Option<&PublicEntry>, ol
     out
 }
 
+// ---- XML ----
+
+/// Characters XML 1.0 cannot carry at all, escaped or not: C0 controls but tab, LF and CR, and U+FFFE / U+FFFF.
+fn xml_illegal(c: char) -> bool {
+    matches!(c, '\0'..='\x08' | '\x0B' | '\x0C' | '\x0E'..='\x1F' | '\u{FFFE}' | '\u{FFFF}')
+}
+
+/// Escaped XML text without the characters XML cannot carry: one of them would make a strict reader reject the
+/// whole document.
+fn xml(s: &str) -> Cow<'_, str> {
+    if s.contains(xml_illegal) {
+        let clean: String = s.chars().filter(|&c| !xml_illegal(c)).collect();
+        Cow::Owned(escape(clean.as_str()).into_owned())
+    } else {
+        escape(s)
+    }
+}
+
 // ---- RSS 2.0 ----
 
 pub fn rss(v: &View<'_>) -> String {
@@ -650,27 +683,27 @@ pub fn rss(v: &View<'_>) -> String {
     let mut out = String::with_capacity(capacity(v, 125));
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     out.push_str("<rss version=\"2.0\" xmlns:atom=\"http://www.w3.org/2005/Atom\">\n<channel>\n");
-    let _ = writeln!(out, "<title>{}</title>", escape(c.title.as_str()));
+    let _ = writeln!(out, "<title>{}</title>", xml(c.title.as_str()));
     let _ = writeln!(out, "<link>{home}</link>");
     let _ = writeln!(out, "<atom:link href=\"{home}/feed.xml\" rel=\"self\" type=\"application/rss+xml\"/>");
-    let _ = writeln!(out, "<description>{}</description>", escape(c.description.as_deref().unwrap_or(&c.title)));
+    let _ = writeln!(out, "<description>{}</description>", xml(c.description.as_deref().unwrap_or(&c.title)));
     let _ = writeln!(out, "<lastBuildDate>{}</lastBuildDate>", rfc822(v.updated()));
     out.push_str("<generator>NanoRSS</generator>\n");
     for e in v.entries {
         out.push_str("<item>\n");
-        let _ = writeln!(out, "<title>{}</title>", escape(e.title.as_str()));
+        let _ = writeln!(out, "<title>{}</title>", xml(e.title.as_str()));
         if let Some(u) = link(e) {
-            let _ = writeln!(out, "<link>{}</link>", escape(u));
+            let _ = writeln!(out, "<link>{}</link>", xml(u));
         }
         let _ = writeln!(out, "<guid isPermaLink=\"false\">{}</guid>", item_id(e));
         if let Some(at) = e.published_at {
             let _ = writeln!(out, "<pubDate>{}</pubDate>", rfc822(at));
         }
         if let Some(text) = description(v.show(), e) {
-            let _ = writeln!(out, "<description>{}</description>", escape(text));
+            let _ = writeln!(out, "<description>{}</description>", xml(text));
         }
         if let Some(site) = v.site_url(&e.source) {
-            let _ = writeln!(out, "<source url=\"{}\">{}</source>", escape(site), escape(e.source.title.as_str()));
+            let _ = writeln!(out, "<source url=\"{}\">{}</source>", xml(site), xml(e.source.title.as_str()));
         }
         out.push_str("</item>\n");
     }
@@ -692,12 +725,12 @@ fn description(show: ShowContent, e: &PublicEntry) -> Option<&str> {
 pub fn atom(v: &View<'_>) -> String {
     let c = &v.collection.settings;
     let home = v.home();
-    let title = escape(c.title.as_str());
+    let title = xml(c.title.as_str());
     let mut out = String::with_capacity(capacity(v, 125));
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<feed xmlns=\"http://www.w3.org/2005/Atom\">\n");
     let _ = writeln!(out, "<id>{home}</id>\n<title>{title}</title>");
     if let Some(d) = &c.description {
-        let _ = writeln!(out, "<subtitle>{}</subtitle>", escape(d.as_str()));
+        let _ = writeln!(out, "<subtitle>{}</subtitle>", xml(d.as_str()));
     }
     let _ = writeln!(out, "<updated>{}</updated>", rfc3339(v.updated()));
     let _ = writeln!(out, "<link rel=\"alternate\" type=\"text/html\" href=\"{home}\"/>");
@@ -707,30 +740,30 @@ pub fn atom(v: &View<'_>) -> String {
     for e in v.entries {
         out.push_str("<entry>\n");
         let _ = writeln!(out, "<id>{}</id>", item_id(e));
-        let _ = writeln!(out, "<title type=\"text\">{}</title>", escape(e.title.as_str()));
+        let _ = writeln!(out, "<title type=\"text\">{}</title>", xml(e.title.as_str()));
         if let Some(u) = link(e) {
-            let _ = writeln!(out, "<link rel=\"alternate\" href=\"{}\"/>", escape(u));
+            let _ = writeln!(out, "<link rel=\"alternate\" href=\"{}\"/>", xml(u));
         }
         let _ = writeln!(out, "<updated>{}</updated>", rfc3339(entry_updated(e)));
         if let Some(at) = e.published_at {
             let _ = writeln!(out, "<published>{}</published>", rfc3339(at));
         }
         if let Some(a) = &e.author {
-            let _ = writeln!(out, "<author><name>{}</name></author>", escape(a.as_str()));
+            let _ = writeln!(out, "<author><name>{}</name></author>", xml(a.as_str()));
         }
         match (v.show(), &e.content_html, &e.summary_text) {
             (ShowContent::Full, Some(h), _) => {
-                let _ = writeln!(out, "<content type=\"html\">{}</content>", escape(h.as_str()));
+                let _ = writeln!(out, "<content type=\"html\">{}</content>", xml(h.as_str()));
             }
             (ShowContent::Summary | ShowContent::Full, _, Some(s)) => {
-                let _ = writeln!(out, "<summary type=\"text\">{}</summary>", escape(s.as_str()));
+                let _ = writeln!(out, "<summary type=\"text\">{}</summary>", xml(s.as_str()));
             }
             _ => {}
         }
         out.push_str("<source>");
-        let _ = write!(out, "<title>{}</title>", escape(e.source.title.as_str()));
+        let _ = write!(out, "<title>{}</title>", xml(e.source.title.as_str()));
         if let Some(site) = v.site_url(&e.source) {
-            let _ = write!(out, "<link rel=\"alternate\" href=\"{}\"/>", escape(site));
+            let _ = write!(out, "<link rel=\"alternate\" href=\"{}\"/>", xml(site));
         }
         out.push_str("</source>\n</entry>\n");
     }
@@ -840,14 +873,14 @@ pub fn json(v: &View<'_>) -> String {
 pub fn opml(v: &View<'_>, feeds: &[PublicFeed]) -> String {
     let c = &v.collection.settings;
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\">\n<head>\n");
-    let _ = writeln!(out, "<title>{}</title>", escape(c.title.as_str()));
-    let _ = writeln!(out, "<dateCreated>{}</dateCreated>", rfc822(v.updated()));
+    let _ = writeln!(out, "<title>{}</title>", xml(c.title.as_str()));
+    let _ = writeln!(out, "<dateCreated>{}</dateCreated>", rfc822(v.collection.created_at));
     out.push_str("</head>\n<body>\n");
     for f in feeds.iter().filter(|f| is_web(&f.url)) {
-        let t = escape(f.title.as_str());
-        let _ = write!(out, "<outline type=\"rss\" text=\"{t}\" title=\"{t}\" xmlUrl=\"{}\"", escape(f.url.as_str()));
+        let t = xml(f.title.as_str());
+        let _ = write!(out, "<outline type=\"rss\" text=\"{t}\" title=\"{t}\" xmlUrl=\"{}\"", xml(f.url.as_str()));
         if let Some(site) = f.site_url.as_deref().filter(|u| is_web(u)) {
-            let _ = write!(out, " htmlUrl=\"{}\"", escape(site));
+            let _ = write!(out, " htmlUrl=\"{}\"", xml(site));
         }
         out.push_str("/>\n");
     }

@@ -117,6 +117,11 @@ test('a delayed unauthorized response cannot sign out a newer session', async (t
   t.mock.method(globalThis, 'fetch', (url: string) => (url.endsWith('/feeds') ? old.promise : current.promise));
   let signedOut = 0;
   setUnauthorizedHandler(() => signedOut++);
+  // the handler and the token are the client's globals: the next test starts without them
+  t.after(() => {
+    setUnauthorizedHandler(() => {});
+    setCsrfToken(null);
+  });
 
   setCsrfToken('first');
   const stale = assert.rejects(api('GET', '/feeds'), ApiError);
@@ -139,4 +144,59 @@ test('after sign-out a shared part has to be read again', async () => {
   const down = new Error('down');
   await assert.rejects(shared.run('feeds', () => Promise.reject(down)));
   assert.equal(shared.failure(['feeds']), down);
+});
+
+test('a page value learnt from a save wins over a read still on its way', async () => {
+  const { page, answer } = reader<string>();
+  const pending = page.load();
+  page.set('saved');
+  assert.deepEqual(page.state, { is: 'ready', value: 'saved' });
+  answer(0).resolve('read before the save');
+  await pending;
+  assert.deepEqual(page.state, { is: 'ready', value: 'saved' });
+  // nor does a late failure of that read put an error over it
+  const again = page.load();
+  page.set('saved again');
+  answer(1).reject(new Error('offline'));
+  await again;
+  assert.deepEqual(page.state, { is: 'ready', value: 'saved again' });
+});
+
+test('of two reads of a shared part, the older answer neither writes nor clears the newer failure', async () => {
+  const shared = createShared<'feeds'>();
+  const older = deferred<string>();
+  const newer = deferred<string>();
+  const values: string[] = [];
+  const first = shared.run('feeds', () => older.promise, (v) => values.push(v));
+  const second = shared.run('feeds', () => newer.promise, (v) => values.push(v));
+  const down = new Error('down');
+  newer.reject(down);
+  await assert.rejects(second);
+  assert.equal(shared.failure(['feeds']), down);
+  // the stale answer arrives last: the part stays failed, and nothing old is put on screen
+  older.resolve('stale');
+  await first;
+  assert.deepEqual(values, []);
+  assert.equal(shared.failure(['feeds']), down);
+});
+
+test('a stale failure of a shared part is not thrown at its caller and fails nothing', async () => {
+  const shared = createShared<'feeds'>();
+  const older = deferred<string>();
+  const first = shared.run('feeds', () => older.promise);
+  await shared.run('feeds', async () => 'fresh');
+  older.reject(new Error('late'));
+  await first;
+  assert.equal(shared.failure(['feeds']), null);
+});
+
+test('reads of different shared parts do not make each other stale', async () => {
+  const shared = createShared<'feeds' | 'folders'>();
+  const feeds = deferred<string>();
+  const values: string[] = [];
+  const a = shared.run('feeds', () => feeds.promise, (v) => values.push(v));
+  await shared.run('folders', async () => 'folders', (v) => values.push(v));
+  feeds.resolve('feeds');
+  await a;
+  assert.deepEqual(values, ['folders', 'feeds']);
 });

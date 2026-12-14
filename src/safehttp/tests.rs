@@ -219,6 +219,10 @@ async fn direct_refuses_private_destinations() {
 
 /// Local test server reachable only because the policy re-opens loopback.
 async fn local() -> (SafeHttp, u16) {
+    local_with(opts()).await
+}
+
+async fn local_with(opts: Options) -> (SafeHttp, u16) {
     let addr = http_server(|head| {
         let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
         let host = header(head, "host").unwrap_or_default().to_owned();
@@ -238,6 +242,19 @@ async fn local() -> (SafeHttp, u16) {
                 let auth = header(head, "authorization").is_some();
                 resp("200 OK", "", format!("auth={auth}").as_bytes())
             }
+            "/cross-headers" => {
+                let other = host.replace("a.test", "b.test");
+                resp("302 Found", &format!("Location: http://{other}/headers#top\r\n"), b"")
+            }
+            "/headers" => {
+                let seen: Vec<String> = ["accept", "authorization", "if-none-match", "if-modified-since", "cookie"]
+                    .iter()
+                    .map(|h| format!("{h}={}", header(head, h).unwrap_or("-")))
+                    .collect();
+                resp("200 OK", "", seen.join(";").as_bytes())
+            }
+            "/frag" => resp("301 Moved Permanently", "Location: /feed#section\r\n", b""),
+            "/busy" => resp("503 Service Unavailable", "Retry-After: 120\r\n", &[b'x'; 4096]),
             "/ua" => {
                 let sent = head.lines().filter(|l| l.to_ascii_lowercase().starts_with("user-agent:")).count();
                 let ua = if sent == 1 { header(head, "user-agent").unwrap_or_default() } else { "not exactly one" };
@@ -260,7 +277,7 @@ async fn local() -> (SafeHttp, u16) {
     .await;
     let policy = Policy { allow_cidrs: vec!["127.0.0.0/8".parse().unwrap()], allow_ports: vec![addr.port()] };
     let http =
-        SafeHttp::with_lookup(policy, opts(), lookup(&[("a.test", "127.0.0.1"), ("b.test", "127.0.0.1")])).unwrap();
+        SafeHttp::with_lookup(policy, opts, lookup(&[("a.test", "127.0.0.1"), ("b.test", "127.0.0.1")])).unwrap();
     (http, addr.port())
 }
 
@@ -358,9 +375,138 @@ async fn a_request_can_ask_for_less_of_the_body() {
 
 #[tokio::test]
 async fn slow_servers_time_out() {
-    let (http, port) = local().await;
+    let (http, port) = local_with(Options { timeout: Duration::from_millis(200), ..opts() }).await;
     let err = http.get(Route::Direct, Request::get(url(&format!("http://a.test:{port}/slow")))).await.unwrap_err();
     assert!(matches!(err, Error::Timeout), "{err:?}");
+}
+
+#[tokio::test]
+async fn cross_origin_redirects_keep_accept_and_drop_the_rest() {
+    let (http, port) = local().await;
+    let mut req = Request::get(url(&format!("http://a.test:{port}/cross-headers")));
+    for (name, value) in [
+        (header::ACCEPT, "application/rss+xml"),
+        (header::AUTHORIZATION, "Bearer secret"),
+        (header::IF_NONE_MATCH, "\"v1\""),
+        (header::IF_MODIFIED_SINCE, "Tue, 14 Nov 2023 22:13:20 GMT"),
+        (header::COOKIE, "session=1"),
+    ] {
+        req.headers.insert(name, value.parse().unwrap());
+    }
+    let got = http.get(Route::Direct, req).await.unwrap();
+    assert_eq!(
+        String::from_utf8(got.body).unwrap(),
+        "accept=application/rss+xml;authorization=-;if-none-match=-;if-modified-since=-;cookie=-"
+    );
+    assert_eq!(got.url.fragment(), None, "the fragment of a Location is not kept");
+}
+
+#[tokio::test]
+async fn redirect_fragments_are_dropped() {
+    let (http, port) = local().await;
+    let got = http.get(Route::Direct, Request::get(url(&format!("http://a.test:{port}/frag")))).await.unwrap();
+    assert_eq!(got.url.as_str(), format!("http://a.test:{port}/feed"));
+    assert!(got.permanent_redirect);
+}
+
+#[tokio::test]
+async fn long_error_pages_keep_their_status() {
+    let (http, port) = local().await;
+    let got = http.get(Route::Direct, Request::get(url(&format!("http://a.test:{port}/busy")))).await.unwrap();
+    assert_eq!(got.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(got.headers.get("retry-after").unwrap(), "120");
+    assert_eq!(got.body.len(), 1024, "cut to the limit, not refused");
+}
+
+/// Each hop answers within the timeout; the chain does not.
+#[tokio::test]
+async fn one_deadline_covers_the_whole_redirect_chain() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let head = read_head(&mut s).await;
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                let out = match head.split_whitespace().nth(1) {
+                    Some("/3") => resp("200 OK", "", b"done"),
+                    Some(p) => {
+                        let n: u8 = p.trim_start_matches('/').parse().unwrap_or(0);
+                        resp("302 Found", &format!("Location: /{}\r\n", n + 1), b"")
+                    }
+                    None => return,
+                };
+                let _ = s.write_all(&out).await;
+            });
+        }
+    });
+    let policy = Policy { allow_cidrs: vec!["127.0.0.0/8".parse().unwrap()], allow_ports: vec![port] };
+    let opts = Options { timeout: Duration::from_millis(300), ..opts() };
+    let http = SafeHttp::with_lookup(policy, opts, lookup(&[("a.test", "127.0.0.1")])).unwrap();
+    let one = http.get(Route::Direct, Request::get(url(&format!("http://a.test:{port}/3")))).await.unwrap();
+    assert_eq!(one.body, b"done");
+    let err = http.get(Route::Direct, Request::get(url(&format!("http://a.test:{port}/0")))).await.unwrap_err();
+    assert!(matches!(err, Error::Timeout), "{err:?}");
+}
+
+#[test]
+fn localhost_is_reachable_only_when_loopback_is_allowed() {
+    let at = url("http://localhost/feed");
+    assert!(matches!(Policy::default().check_url(&at), Err(Denied::LocalName)));
+    let open = Policy { allow_cidrs: vec!["127.0.0.0/8".parse().unwrap()], ..Policy::default() };
+    assert_eq!(open.check_url(&at), Ok(()));
+    let v6 = Policy { allow_cidrs: vec!["::1/128".parse().unwrap()], ..Policy::default() };
+    assert_eq!(v6.check_url(&url("http://app.localhost/")), Ok(()));
+    let lan = Policy { allow_cidrs: vec!["192.168.0.0/16".parse().unwrap()], ..Policy::default() };
+    assert!(lan.check_url(&at).is_err());
+}
+
+/// Fake HTTP forward proxy: records each request head, answers `/old` with a redirect to `/feed` and anything
+/// else with `via-proxy`.
+async fn http_proxy() -> (SocketAddr, mpsc::UnboundedReceiver<String>) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let addr = http_server(move |head| {
+        let _ = tx.send(head.to_owned());
+        let target = head.split_whitespace().nth(1).unwrap_or_default();
+        Some(if target.ends_with("/old") {
+            resp("302 Found", "Location: http://feeds.example/feed\r\n", b"")
+        } else {
+            resp("200 OK", "", b"via-proxy")
+        })
+    })
+    .await;
+    (addr, rx)
+}
+
+#[tokio::test]
+async fn http_proxies_carry_requests_redirects_and_credentials() {
+    let (addr, mut seen) = http_proxy().await;
+    let http = SafeHttp::with_lookup(Policy::default(), opts(), lookup(&[("localhost", "127.0.0.1")])).unwrap();
+    let spec =
+        ProxySpec { username: Some("u".into()), password: Some("p".into()), ..socks_proxy(ProxyScheme::Http, addr) };
+    let got = http.get(Route::Proxy(&spec), Request::get(url("http://feeds.example/old"))).await.unwrap();
+    assert_eq!(got.body, b"via-proxy");
+    assert_eq!(got.url.as_str(), "http://feeds.example/feed");
+    let first = seen.recv().await.unwrap();
+    let second = seen.recv().await.unwrap();
+    assert!(first.starts_with("GET http://feeds.example/old "), "{first}");
+    assert!(second.starts_with("GET http://feeds.example/feed "), "{second}");
+    for head in [&first, &second] {
+        // base64("u:p")
+        assert_eq!(header(head, "proxy-authorization"), Some("Basic dTpw"), "{head}");
+    }
+
+    // A password without a user name is still sent.
+    let spec = ProxySpec { id: 2, username: None, password: Some("p".into()), ..socks_proxy(ProxyScheme::Http, addr) };
+    http.get(Route::Proxy(&spec), Request::get(url("http://feeds.example/feed"))).await.unwrap();
+    let head = seen.recv().await.unwrap();
+    // base64(":p")
+    assert_eq!(header(&head, "proxy-authorization"), Some("Basic OnA="), "{head}");
+
+    // No credentials, none sent.
+    let spec = ProxySpec { id: 3, ..socks_proxy(ProxyScheme::Http, addr) };
+    http.get(Route::Proxy(&spec), Request::get(url("http://feeds.example/feed"))).await.unwrap();
+    assert_eq!(header(&seen.recv().await.unwrap(), "proxy-authorization"), None);
 }
 
 #[tokio::test]

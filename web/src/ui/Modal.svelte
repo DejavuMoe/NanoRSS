@@ -41,8 +41,12 @@
       }
       onopen?.(d);
     } else if (!open && d.open) {
+      // The focus goes back to what opened the dialog only if it is still in the dialog (or nowhere). What the
+      // dialog ran may have put it somewhere on purpose (Cancel of a control it armed): that is not taken away.
+      const was = document.activeElement;
+      const ours = !was || was === document.body || d.contains(was);
       d.close();
-      if (opener?.isConnected && !opener.closest('[inert]')) opener.focus();
+      if (ours && opener?.isConnected && !opener.closest('[inert]')) opener.focus();
       opener = null;
     }
   });

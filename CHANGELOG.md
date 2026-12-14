@@ -6,6 +6,36 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 ## [Unreleased]
 
+### English
+
+**Fixed**
+- Protect concurrent feed edits, icons, and public permalinks with `config_rev` and `public_salt` (migration `0009_state_and_identity.sql`), clear `body_hash` on `confirm_unchanged` mismatch, exclude in-flight feeds from `feeds::due` to prevent head-of-line starvation, hold newly created subscriptions during first fetch, and separate bounded icon/full-text queues.
+- Decouple mark-all-read watermarks from `sort_at` (keeping newly arrived back-dated entries unread and fixing `order=asc`), require strict fields on `Scope` and auth bodies, roll back `PATCH /collections/{id}` on `409 slug_taken`, enforce `MAX_CREDENTIAL` on `PATCH /proxies/{id}`, allow full settings on `POST /feeds` (fixing resubscription for custom-UA/paused feeds), and fix `test_proxy` non-2xx errors, same-second backups, and static-file method/root/ETag handling.
+- Fix OPML `xmlUrl` 300-character truncation and preserve `user_title` via `nanorss:userTitle`; strip XML 1.0 illegal control characters in public RSS/Atom/OPML; make `strip_inert` and `discover::tags` quote- and raw-text-aware; preserve `Accept` and strip `#fragment` across redirects; enforce `Plan::floor` under negative jitter; fix `Store::read` connection-pool bounds and `BEGIN DEFERRED` snapshot isolation; and fix GitHub `update_repo` conflict handling, token CAS, and `commit_entry` dates.
+- Fix SPA bugs and elevate remaining implicit state machines (`arm`, `watch`, `keys`, `route`, `lang`, `dates`, `fields`): sign out on `401` from `/auth/password`, key `FeedIcon` errors by `(id, icon)`, show deep-linked/loading/failed articles on phones, serialize optimistic read/star toggles, fix `Dropdown` `tick()` and `Tab` on bulk menus, prevent duplicate-key crashes in `Article`/`Opml`, make `i18n` catalog reactive, and send raw OPML bytes.
+
+**Security**
+- Update `serde_json` from `1.0.154` to `1.0.157` (`RUSTSEC-2026-0650`).
+
+**Development**
+- Remove proven dead/legacy code and assets (unused `#i-read`/`#i-link` SVG symbols, retired `en.json` key, `--fs-2xl`, `FolderBody.position`, unused `skip_hours`/`skip_days` scheduling reads, obsolete E2E Brotli fixtures, and `scale_tests.rs` dead flag); rewrite bug-hiding tests and add `i18n.test.ts`, sprite/public-palette parity checks, HTTP proxy/redirect/auth coverage, and 150+ regression tests.
+- Raise the CI frontend JS+CSS gzip budget from 92 KiB to 100 KiB (`docs/design.md` §1.3).
+
+### 中文
+
+**修复**
+- 新增 `config_rev` 与 `public_salt`（迁移 `0009_state_and_identity.sql`）防止在途抓取/图标覆盖并发编辑并保持改址/重定向/仓库改名后的公开链接与 RSS guid 稳定；`confirm_unchanged` 失配时正确清空 `body_hash`；`feeds::due` 排除在途订阅消除慢主机队头阻塞；新建订阅首抓期间短时防调度抢占；拆分有界去重的图标与全文后台队列。
+- 将“全部标为已读”水位与 `sort_at` 解耦（晚到早日期条目保持未读并修复 `order=asc`）；`Scope` 与认证请求体启用严格字段校验；修复 `PATCH /collections/{id}` 返回 `409 slug_taken` 时的半提交与 `PATCH /proxies/{id}` 绕过密码长度限制；`POST /feeds` 支持完整参数以修复自定义 UA / 已暂停源的重新订阅；修复代理测试非 2xx 空错误、同秒备份竞态及静态文件 `405`/根路径/`ETag`。
+- 修复 OPML 导入将 `xmlUrl` 静默截断在 300 字符的问题，并通过 `nanorss:userTitle` 在导出导入往返中保留自定义标题；公开 RSS/Atom/OPML 剥离 XML 1.0 非法控制字符；`strip_inert` 与 `discover::tags` 改为引号与原始文本感知；跨源重定向保留 `Accept` 并剥离 `#fragment`；负抖动不再击穿 `Plan::floor`；`Store::read` 改为所有权许可、有界连接池与 `BEGIN DEFERRED` 快照事务；修复 GitHub `update_repo` 冲突死循环、Token CAS 与提交日期回退。
+- 修复前端缺陷并将剩余隐式状态机显式化为纯模型（`arm`/`watch`/`keys`/`route`/`lang`/`dates`/`fields`）：修复 `/auth/password` 401 未登出、`FeedIcon` 仅按版本号缓存失败、手机端深链/失败文章不可见、乐观已读/星标快速连按反转、`Dropdown` 异步弹层残留与批量菜单 `Tab` 误执行、`Article`/`Opml` 重复键崩溃、`i18n` 词典非响应式与 OPML 原字节上传。
+
+**安全**
+- 升级 `serde_json` 至 `1.0.157`（修复 `RUSTSEC-2026-0650`）。
+
+**开发**
+- 清理已取证的死代码与遗留资产（无用 SVG 符号 `#i-read`/`#i-link`、废弃 `en.json` 键、`--fs-2xl`、`FolderBody.position`、未写入的 `skip_hours`/`skip_days` 读取、过时 E2E Brotli 脚手架与 `scale_tests.rs` 死分支）；重写掩盖缺陷的测试用例，新增 `i18n.test.ts`、图标/公开页配色守卫及 150+ 回归与性质测试。
+- 按 `docs/design.md` §1.3 将 CI 前端 JS+CSS gzip 预算由 92 KiB 调整为 100 KiB。
+
 ## [0.2.5] - 2026-12-06
 
 ### English

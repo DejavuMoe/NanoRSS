@@ -49,6 +49,8 @@ struct Inner {
     started_at: u64,
     /// Last "refresh all" (Unix seconds), for rate limiting.
     last_refresh_all: Mutex<i64>,
+    /// Last backup (Unix seconds): backups are named after the second they are taken in.
+    last_backup: Mutex<i64>,
     /// Per-client limit for `/p/` pages.
     public_limit: public::Limiter,
 }
@@ -77,6 +79,7 @@ impl AppState {
                 origin,
                 started_at,
                 last_refresh_all: Mutex::new(0),
+                last_backup: Mutex::new(0),
                 public_limit: public::Limiter::default(),
             }),
         }
@@ -274,15 +277,19 @@ async fn api_not_found() -> ApiError {
 mod tests {
     use super::*;
     use axum::body::Body;
-    use axum::http::{Request, header};
+    use axum::http::{Method, Request, header};
 
     async fn send(uri: &str, accept: &str) -> Response {
+        send_as(Method::GET, uri, accept, &[]).await
+    }
+
+    async fn send_as(method: Method, uri: &str, accept: &str, vars: &[(&str, &str)]) -> Response {
         use tower::ServiceExt as _;
         let dir = tempfile::tempdir().unwrap();
         let http = crate::safehttp::SafeHttp::for_tests(Default::default(), Default::default(), &[]);
-        let app = router(AppState::for_tests(dir.path(), &[], http, None).await);
-        let req = Request::get(uri).header(header::ACCEPT, accept).body(Body::empty()).unwrap();
-        app.oneshot(req).await.unwrap()
+        let app = router(AppState::for_tests(dir.path(), vars, http, None).await);
+        let req = Request::builder().method(method).uri(uri).header(header::ACCEPT, accept).body(Body::empty());
+        app.oneshot(req.unwrap()).await.unwrap()
     }
 
     #[tokio::test]
@@ -323,5 +330,42 @@ mod tests {
     async fn non_html_unknown_path_is_404() {
         let res = send("/favicon.ico", "image/*").await;
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        assert_eq!(send("/foo.json", "*/*").await.status(), StatusCode::NOT_FOUND);
+        assert_eq!(send("/index.html.br", "text/html").await.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// `curl http://host/` (`Accept: */*`) gets the app, not a 404.
+    #[tokio::test]
+    async fn root_is_the_app_for_any_client() {
+        let res = send("/", "*/*").await;
+        // Without a frontend build (CI's Rust jobs) the shell is missing, and says so.
+        let built = static_files_built();
+        let want = if built { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
+        assert_eq!(res.status(), want);
+    }
+
+    fn static_files_built() -> bool {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("web/dist/index.html").exists()
+    }
+
+    #[tokio::test]
+    async fn static_files_answer_get_and_head_only() {
+        let res = send_as(Method::POST, "/", "*/*", &[]).await;
+        assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(res.headers()[header::ALLOW], "GET, HEAD");
+        assert_eq!(res.headers()["x-content-type-options"], "nosniff", "security headers on every answer");
+        assert_eq!(
+            send_as(Method::DELETE, "/settings", "text/html", &[]).await.status(),
+            StatusCode::METHOD_NOT_ALLOWED
+        );
+    }
+
+    #[tokio::test]
+    async fn hsts_over_https() {
+        let vars = [("NANORSS_BASE_URL", "https://rss.example.com")];
+        for path in ["/healthz", "/api/v1/auth/state", "/p/style.css"] {
+            let res = send_as(Method::GET, path, "*/*", &vars).await;
+            assert_eq!(res.headers()[header::STRICT_TRANSPORT_SECURITY], "max-age=31536000", "{path}");
+        }
     }
 }

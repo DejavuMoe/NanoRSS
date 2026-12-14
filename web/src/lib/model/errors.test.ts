@@ -39,3 +39,7 @@ test('an error that is not from the API keeps its own message', () => {
   assert.deepEqual(words(new Error('boom'), null, tr), { text: 'boom', detail: null });
   assert.deepEqual(words('plain', null, tr), { text: 'plain', detail: null });
 });
+
+test('an expired session is said in our words, not as a request that failed', () => {
+  assert.deepEqual(say(api('unauthenticated', 'not signed in', 401)), { text: '登录已过期，请重新登录', detail: null });
+});

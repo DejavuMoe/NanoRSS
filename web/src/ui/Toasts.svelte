@@ -38,21 +38,27 @@
     let left = 5000;
     let start = 0;
     let t = 0;
+    // held by the pointer and the focus at once counts once: the time it had left is taken off once
+    let paused = false;
     const arm = (): void => {
+      clearTimeout(t);
+      paused = false;
       start = Date.now();
       t = window.setTimeout(() => {
         if (!node.contains(document.activeElement)) dropToast(id);
       }, Math.max(left, 1500));
     };
     const hold = (): void => {
+      if (paused) return;
+      paused = true;
       clearTimeout(t);
       left -= Date.now() - start;
     };
     const leave = (): void => {
-      if (!node.contains(document.activeElement)) arm();
+      if (paused && !node.contains(document.activeElement)) arm();
     };
     const blur = (ev: FocusEvent): void => {
-      if (!node.contains(ev.relatedTarget as Node) && !node.matches(':hover')) arm();
+      if (paused && !node.contains(ev.relatedTarget as Node) && !node.matches(':hover')) arm();
     };
     node.addEventListener('pointerenter', hold);
     node.addEventListener('pointerleave', leave);
@@ -68,14 +74,17 @@
       if (!t.leaving || settling.has(t.id)) continue;
       settling.add(t.id);
       const n = box?.querySelector(`[data-toast="${t.id}"]`);
-      requestAnimationFrame(() =>
-        n
-          ? settle(n, () => {
-              settling.delete(t.id);
-              removeToast(t.id);
-            })
-          : removeToast(t.id),
-      );
+      requestAnimationFrame(() => {
+        if (n)
+          settle(n, () => {
+            settling.delete(t.id);
+            removeToast(t.id);
+          });
+        else {
+          settling.delete(t.id);
+          removeToast(t.id);
+        }
+      });
     }
   });
 </script>

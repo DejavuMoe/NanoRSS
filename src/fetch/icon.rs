@@ -37,10 +37,12 @@ impl Fetcher {
         let Some(job) = self.store.read(move |c| icons::job(c, id, now)).await? else { return Ok(false) };
         let found = self.find_icon(&job).await;
         let stored = found.is_some();
-        self.store
-            .write(move |tx| icons::put(tx, id, found.as_ref().map(|(mime, data)| (*mime, data.as_slice())), now))
+        let rev = job.config_rev;
+        let written = self
+            .store
+            .write(move |tx| icons::put(tx, id, rev, found.as_ref().map(|(mime, data)| (*mime, data.as_slice())), now))
             .await?;
-        Ok(stored)
+        Ok(stored && written)
     }
 
     /// The site's page says where its icon is; `/favicon.ico` is the fallback.
@@ -52,16 +54,19 @@ impl Fetcher {
             |req: Request| self.get_via(req.with_user_agent(job.user_agent.as_deref()), job.proxy_mode, job.proxy_id);
 
         let mut candidates = Vec::new();
-        if let Ok(Ok(page)) = get(Request::get(site.clone()).truncated_at(MAX_PAGE)).await
+        // Where the site's page really is, after its redirects: the fallback lives on that host.
+        let mut home = site;
+        if let Ok(Ok(page)) = get(Request::get(home.clone()).truncated_at(MAX_PAGE)).await
             && page.status.is_success()
         {
             // Up to 256 KiB of markup: scanned on a blocking thread, not the one runtime thread that serves requests.
-            let (body, url) = (page.body, page.url);
+            home = page.url;
+            let (body, url) = (page.body, home.clone());
             candidates = crate::blocking(move || discover::icons(&String::from_utf8_lossy(&body), &url))
                 .await
                 .unwrap_or_default();
         }
-        if let Ok(fallback) = site.join("/favicon.ico")
+        if let Ok(fallback) = home.join("/favicon.ico")
             && !candidates.contains(&fallback)
         {
             candidates.push(fallback);

@@ -1,4 +1,4 @@
-// What the app shows before (and instead of) the reader: one phase, decided in one place. Pure (see ./README.md).
+// What the app shows before (and instead of) the reader: one phase, decided in one place. Pure (see ./purity.test.ts).
 
 /** unknown: /auth/state has not answered. setup: no user exists yet. out / in: signed out / signed in. */
 export type SessionIs = 'unknown' | 'setup' | 'out' | 'in';

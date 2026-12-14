@@ -276,9 +276,36 @@ enum Side {
     At,
 }
 
+/// Columns of a [`PublicEntry`] (see [`public_entry`]); `{content}` is `e.content_html` or `NULL`. The identity is
+/// salted with the address the feed had when its entries were first published (`public_salt`), so a moved
+/// subscription keeps its entries' public ids and links.
+const COLUMNS: &str = "e.dedupe_key, e.url, e.title, e.author, e.summary_text, {content}, e.published_at,
+        e.updated_at, e.sort_at, COALESCE(f.user_title, f.title), f.url, f.site_url, COALESCE(f.public_salt, f.url)";
+
+fn columns(show: ShowContent) -> String {
+    // `content_html` is read only for `show = full`, the one mode that shows it: bodies are up to 1 MiB each.
+    COLUMNS.replace("{content}", if show == ShowContent::Full { "e.content_html" } else { "NULL" })
+}
+
+fn public_entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<PublicEntry> {
+    let dedupe_key: String = r.get(0)?;
+    let salt: String = r.get(12)?;
+    Ok(PublicEntry {
+        identity: identity(&salt, &dedupe_key),
+        url: r.get(1)?,
+        title: r.get(2)?,
+        author: r.get(3)?,
+        summary_text: r.get(4)?,
+        content_html: r.get(5)?,
+        published_at: r.get(6)?,
+        updated_at: r.get(7)?,
+        sort_at: r.get(8)?,
+        source: PublicFeed { title: r.get(9)?, url: r.get(10)?, site_url: r.get(11)? },
+    })
+}
+
 /// Up to `n` entries of the collection's visible members on `side` of the list position `(at, id)`, in the order
-/// that side is walked. `content_html` is read only for `show = full`, the one mode that shows it: bodies are up to
-/// 1 MiB each.
+/// that side is walked.
 fn select(
     conn: &Connection,
     collection_id: i64,
@@ -292,32 +319,16 @@ fn select(
         Side::Newer => (">", "ASC"),
         Side::At => ("=", "DESC"),
     };
-    let content = if show == ShowContent::Full { "e.content_html" } else { "NULL" };
     let mut st = conn.prepare_cached(&format!(
         "{MEMBERS}
-         SELECT e.dedupe_key, e.url, e.title, e.author, e.summary_text, {content}, e.published_at,
-                e.updated_at, e.sort_at, COALESCE(f.user_title, f.title), f.url, f.site_url
+         SELECT {}
          FROM entries e JOIN visible v ON v.feed_id = e.feed_id JOIN feeds f ON f.id = e.feed_id
          WHERE (e.sort_at, e.id) {cond} (?2, ?3)
          ORDER BY e.sort_at {order}, e.id {order}
-         LIMIT ?4"
+         LIMIT ?4",
+        columns(show)
     ))?;
-    let rows = st.query_map(params![collection_id, at, id, n], |r| {
-        let dedupe_key: String = r.get(0)?;
-        let feed_url: String = r.get(10)?;
-        Ok(PublicEntry {
-            identity: identity(&feed_url, &dedupe_key),
-            url: r.get(1)?,
-            title: r.get(2)?,
-            author: r.get(3)?,
-            summary_text: r.get(4)?,
-            content_html: r.get(5)?,
-            published_at: r.get(6)?,
-            updated_at: r.get(7)?,
-            sort_at: r.get(8)?,
-            source: PublicFeed { title: r.get(9)?, url: feed_url, site_url: r.get(11)? },
-        })
-    })?;
+    let rows = st.query_map(params![collection_id, at, id, n], public_entry)?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
@@ -327,7 +338,7 @@ fn select(
 fn find_tie(conn: &Connection, collection_id: i64, at: i64, ident: &str) -> anyhow::Result<Option<i64>> {
     let mut st = conn.prepare_cached(&format!(
         "{MEMBERS}
-         SELECT e.id, e.dedupe_key, f.url
+         SELECT e.id, e.dedupe_key, COALESCE(f.public_salt, f.url)
          FROM entries e JOIN visible v ON v.feed_id = e.feed_id JOIN feeds f ON f.id = e.feed_id
          WHERE e.sort_at = ?2
          ORDER BY e.id DESC
@@ -351,10 +362,12 @@ pub fn entries(
     before: Option<(i64, &str)>,
     limit: usize,
 ) -> anyhow::Result<Vec<PublicEntry>> {
-    // `(at, i64::MIN)` is the position before every entry of `at`: an unknown identity skips its whole group.
+    // `(at, i64::MAX)` is the position before every entry of `at`. The entry the cursor names is gone (deleted, or
+    // its feed left the collection): the whole group follows, as some of it may be shown twice rather than some of
+    // it never.
     let position = match before {
-        None => (i64::MAX, i64::MIN),
-        Some((at, ident)) => (at, find_tie(conn, collection_id, at, ident)?.unwrap_or(i64::MIN)),
+        None => (i64::MAX, i64::MAX),
+        Some((at, ident)) => (at, find_tie(conn, collection_id, at, ident)?.unwrap_or(i64::MAX)),
     };
     select(conn, collection_id, show, Side::Older, position, limit as i64)
 }
@@ -399,16 +412,19 @@ pub fn feeds(conn: &Connection, collection_id: i64) -> anyhow::Result<Vec<Public
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// Hex SHA-256 of the feed URL and the entry's dedupe key, truncated.
-fn identity(feed_url: &str, dedupe_key: &str) -> String {
+/// Hex SHA-256 of the feed's first address (`public_salt`, else its URL) and the entry's dedupe key, truncated.
+fn identity(salt: &str, dedupe_key: &str) -> String {
     use ring::digest::{SHA256, digest};
-    let d = digest(&SHA256, format!("{feed_url}\n{dedupe_key}").as_bytes());
+    let d = digest(&SHA256, format!("{salt}\n{dedupe_key}").as_bytes());
     crate::hex(&d.as_ref()[..16])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::Store;
+    use crate::store::entries::{self, NewEntry};
+    use crate::store::feeds::{self, Changes, NewFeed, ProxyMode};
 
     /// A collection of feeds 1 and 2 (feed 3 is not a member) whose entries take their `sort_at` from `times`, so
     /// equal values make groups of ties.
@@ -479,8 +495,8 @@ mod tests {
         }
     }
 
-    /// An identity that is not (or no longer) in the collection locates nothing, and a page after it starts below
-    /// its whole timestamp group.
+    /// An identity that is not (or no longer) in the collection locates nothing, and a page after it starts at the
+    /// top of its whole timestamp group: some entries may show twice, none is skipped.
     #[test]
     fn unknown_identities() {
         let conn = seeded(&[5, 5, 4, 4, 3]);
@@ -490,9 +506,136 @@ mod tests {
         let hidden = identity("https://c.example/rss", "k2");
         assert!(locate(&conn, 1, ShowContent::Full, 4, &hidden).unwrap().is_none());
         let after = entries(&conn, 1, ShowContent::Full, Some((5, &unknown)), 10).unwrap();
-        assert!(after.iter().all(|e| e.sort_at < 5), "{after:?}");
-        assert_eq!(after.len(), 2);
+        assert_eq!(after, everything(&conn), "{after:?}");
+        assert_eq!(after.len(), 4);
         // Summary mode never reads bodies.
         assert!(entries(&conn, 1, ShowContent::Summary, None, 10).unwrap().iter().all(|e| e.content_html.is_none()));
+    }
+
+    const AT: i64 = 1_700_000_000;
+
+    fn entry(key: &str, published_at: i64) -> NewEntry {
+        let mut e = NewEntry {
+            dedupe_key: key.into(),
+            url: None,
+            title: key.into(),
+            author: None,
+            content_html: Some(format!("<p>{key}</p>")),
+            summary_text: None,
+            enclosures: None,
+            content_hash: [0; 32],
+            source_hash: None,
+            published_at: Some(published_at),
+            updated_at: None,
+        };
+        e.content_hash = crate::feed::content_hash(&e);
+        e
+    }
+
+    /// A collection of one feed with entries `t0..t5` all at `AT` (a tie group) and `old` before it.
+    async fn with_collection(f: impl FnOnce(&Connection, i64, i64) -> anyhow::Result<()> + Send + 'static) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store
+            .write(move |tx| {
+                let feed = NewFeed {
+                    title: "t".into(),
+                    url: "https://a.test/feed".into(),
+                    folder_id: None,
+                    proxy_mode: ProxyMode::Inherit,
+                    proxy_id: None,
+                };
+                let feed_id = feeds::insert(tx, &feed, AT)?;
+                let mut list: Vec<NewEntry> = (0..6).map(|i| entry(&format!("t{i}"), AT)).collect();
+                list.push(entry("old", AT - 100));
+                entries::upsert(tx, feed_id, &list, AT + 10, 0)?;
+                let settings = Settings {
+                    title: "c".into(),
+                    description: None,
+                    enabled: true,
+                    show_content: ShowContent::Full,
+                    hide_source_urls: false,
+                    noindex: false,
+                    publish_opml: false,
+                    publish_feeds: true,
+                    max_items: 50,
+                };
+                let id = create(tx, "reads", &settings, AT)?;
+                set_members(tx, id, &[feed_id], &[], AT)?;
+                f(tx, id, feed_id)
+            })
+            .await
+            .unwrap();
+    }
+
+    fn titles(list: &[PublicEntry]) -> Vec<&str> {
+        list.iter().map(|e| e.title.as_str()).collect()
+    }
+
+    #[tokio::test]
+    async fn pages_split_inside_a_tie_group() {
+        with_collection(|tx, id, _| {
+            let all = entries(tx, id, ShowContent::Full, None, 100)?;
+            assert_eq!(all.len(), 7);
+            assert_eq!(all[6].title, "old");
+            let first = entries(tx, id, ShowContent::Full, None, 2)?;
+            let last = &first[1];
+            let next = entries(tx, id, ShowContent::Full, Some((last.sort_at, &last.identity)), 3)?;
+            assert_eq!(titles(&next), titles(&all[2..5]));
+            assert!(next.iter().all(|e| e.content_html.is_some()), "selected rows carry their content");
+            let summary = entries(tx, id, ShowContent::Summary, Some((last.sort_at, &last.identity)), 3)?;
+            assert!(summary.iter().all(|e| e.content_html.is_none()));
+            Ok(())
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_vanished_cursor_entry_skips_nothing() {
+        with_collection(|tx, id, _| {
+            let all = entries(tx, id, ShowContent::Full, None, 100)?;
+            let cursor = all[2].clone();
+            tx.execute("DELETE FROM entries WHERE title = ?1", [&cursor.title])?;
+            let next = entries(tx, id, ShowContent::Full, Some((cursor.sort_at, &cursor.identity)), 100)?;
+            // The rest of the group (and some of it again) rather than a jump past it.
+            for e in &all[3..] {
+                assert!(next.iter().any(|n| n.identity == e.identity), "{} skipped", e.title);
+            }
+            assert!(locate(tx, id, ShowContent::Full, cursor.sort_at, &cursor.identity)?.is_none());
+            Ok(())
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn located_entries_have_neighbours_across_groups() {
+        with_collection(|tx, id, _| {
+            let all = entries(tx, id, ShowContent::Full, None, 100)?;
+            let mid = locate(tx, id, ShowContent::Full, all[3].sort_at, &all[3].identity)?.unwrap();
+            assert_eq!(mid.entry, all[3]);
+            assert_eq!(mid.newer.as_ref(), Some(&all[2]));
+            assert_eq!(mid.older.as_ref(), Some(&all[4]));
+            let edge = locate(tx, id, ShowContent::Full, all[5].sort_at, &all[5].identity)?.unwrap();
+            assert_eq!(edge.older.as_ref(), Some(&all[6]), "the next older group");
+            let top = locate(tx, id, ShowContent::Full, all[0].sort_at, &all[0].identity)?.unwrap();
+            assert_eq!(top.newer, None);
+            Ok(())
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_moved_feed_keeps_its_public_identities() {
+        with_collection(|tx, id, feed_id| {
+            let before = entries(tx, id, ShowContent::Full, None, 100)?;
+            let moved = Changes { url: Some("https://b.test/feed".into()), ..Default::default() };
+            feeds::update(tx, feed_id, &moved, AT + 20)?;
+            let after = entries(tx, id, ShowContent::Full, None, 100)?;
+            let ids = |l: &[PublicEntry]| l.iter().map(|e| e.identity.clone()).collect::<Vec<_>>();
+            assert_eq!(ids(&before), ids(&after));
+            assert_eq!(after[0].source.url, "https://b.test/feed");
+            Ok(())
+        })
+        .await;
     }
 }

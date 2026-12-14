@@ -100,8 +100,13 @@ pub struct UpsertStats {
     pub skipped: usize,
 }
 
+/// A stored row as [`upsert`] compares it: `(id, content_hash, source_hash, url)`.
+type Stored = (i64, Vec<u8>, Option<Vec<u8>>, Option<String>);
+
 /// Insert new entries, refresh changed ones (read/star state untouched), and
-/// never resurrect tombstoned or out-of-retention entries.
+/// never resurrect tombstoned or out-of-retention entries. An entry already
+/// stored is refreshed whatever its date: a starred or kept entry older than
+/// the retention window still receives corrections.
 pub fn upsert(
     conn: &Connection,
     feed_id: i64,
@@ -112,37 +117,41 @@ pub fn upsert(
     let mut stats = UpsertStats::default();
     let mut tombstoned =
         conn.prepare_cached("SELECT 1 FROM entry_tombstones WHERE feed_id = ?1 AND dedupe_key = ?2")?;
-    let mut existing = conn
-        .prepare_cached("SELECT id, content_hash, source_hash FROM entries WHERE feed_id = ?1 AND dedupe_key = ?2")?;
+    let mut existing = conn.prepare_cached(
+        "SELECT id, content_hash, source_hash, url FROM entries WHERE feed_id = ?1 AND dedupe_key = ?2",
+    )?;
     let mut insert = conn.prepare_cached(
         "INSERT INTO entries (feed_id, dedupe_key, url, title, author, content_html, summary_text, enclosures,
                               content_hash, published_at, updated_at, first_seen_at, sort_at, source_hash)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
     )?;
+    // A new link is a new article page: full text fetched from the old one no longer belongs to it.
     let mut update = conn.prepare_cached(
         "UPDATE entries SET url = ?2, title = ?3, author = ?4, content_html = ?5, summary_text = ?6,
-                            enclosures = ?7, content_hash = ?8, updated_at = ?9, source_hash = ?10
+                            enclosures = ?7, content_hash = ?8, updated_at = ?9, source_hash = ?10,
+                            full_html = CASE WHEN ?11 THEN NULL ELSE full_html END,
+                            full_at = CASE WHEN ?11 THEN NULL ELSE full_at END
          WHERE id = ?1",
     )?;
     let mut set_source = conn.prepare_cached("UPDATE entries SET source_hash = ?2 WHERE id = ?1")?;
 
-    for e in entries {
-        if e.published_at.is_some_and(|p| p < oldest_allowed) || tombstoned.exists(params![feed_id, e.dedupe_key])? {
-            stats.skipped += 1;
-            continue;
-        }
-        let found: Option<(i64, Vec<u8>, Option<Vec<u8>>)> =
-            existing.query_row(params![feed_id, e.dedupe_key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+    // Undated new entries all get `now` as their position, and ties list by id, newest id first. Feeds list
+    // newest first, so they are inserted last and in reverse: the first of the document is listed first.
+    let mut undated = Vec::new();
+    let mut one = |e: &NewEntry, stats: &mut UpsertStats, defer_new: bool| -> anyhow::Result<bool> {
+        let found: Option<Stored> = existing
+            .query_row(params![feed_id, e.dedupe_key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .optional()?;
         let source = e.source_hash.as_ref().map(|h| &h[..]);
         match found {
-            Some((id, hash, stored)) if hash == e.content_hash => {
+            Some((id, hash, stored, _)) if hash == e.content_hash => {
                 // Same output: remember the input it now comes from, so the next fetch can skip it.
                 if source.is_some() && stored.as_deref() != source {
                     set_source.execute(params![id, source])?;
                 }
                 stats.unchanged += 1;
             }
-            Some((id, _, _)) => {
+            Some((id, _, _, url)) => {
                 update.execute(params![
                     id,
                     e.url,
@@ -153,10 +162,17 @@ pub fn upsert(
                     e.enclosures,
                     &e.content_hash[..],
                     e.updated_at,
-                    source
+                    source,
+                    url != e.url
                 ])?;
                 stats.updated += 1;
             }
+            None if e.published_at.is_some_and(|p| p < oldest_allowed)
+                || tombstoned.exists(params![feed_id, e.dedupe_key])? =>
+            {
+                stats.skipped += 1;
+            }
+            None if defer_new && e.published_at.is_none() => return Ok(false),
             None => {
                 // A future publication date must not pin an entry to the top.
                 let sort_at = e.published_at.map_or(now, |p| p.min(now));
@@ -179,6 +195,15 @@ pub fn upsert(
                 stats.inserted += 1;
             }
         }
+        Ok(true)
+    };
+    for e in entries {
+        if !one(e, &mut stats, true)? {
+            undated.push(e);
+        }
+    }
+    for e in undated.into_iter().rev() {
+        one(e, &mut stats, false)?;
     }
     Ok(stats)
 }
@@ -198,17 +223,119 @@ pub fn confirm_unchanged(
     let mut stored = conn.prepare_cached("SELECT source_hash FROM entries WHERE feed_id = ?1 AND dedupe_key = ?2")?;
     let mut complete = true;
     for e in same {
-        if e.published_at.is_some_and(|p| p < oldest_allowed) || tombstoned.exists(params![feed_id, e.dedupe_key])? {
-            stats.skipped += 1;
-            continue;
-        }
+        // Counted as [`upsert`] counts: a stored row first, whatever its date.
         let hash: Option<Option<Vec<u8>>> =
             stored.query_row(params![feed_id, e.dedupe_key], |r| r.get(0)).optional()?;
-        if hash.flatten().as_deref() == Some(&e.source_hash[..]) {
-            stats.unchanged += 1;
-        } else {
-            complete = false;
+        match hash {
+            Some(h) if h.as_deref() == Some(&e.source_hash[..]) => stats.unchanged += 1,
+            Some(_) => complete = false,
+            None if e.published_at.is_some_and(|p| p < oldest_allowed)
+                || tombstoned.exists(params![feed_id, e.dedupe_key])? =>
+            {
+                stats.skipped += 1;
+            }
+            None => complete = false,
         }
     }
     Ok(complete)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Store;
+    use crate::store::feeds::{self, NewFeed, ProxyMode};
+
+    const NOW: i64 = 1_800_000_000;
+    const DAY: i64 = 86_400;
+
+    fn entry(key: &str, url: &str, title: &str, published_at: Option<i64>) -> NewEntry {
+        let mut e = NewEntry {
+            dedupe_key: key.into(),
+            url: Some(url.into()),
+            title: title.into(),
+            author: None,
+            content_html: None,
+            summary_text: None,
+            enclosures: None,
+            content_hash: [0; 32],
+            source_hash: None,
+            published_at,
+            updated_at: None,
+        };
+        e.content_hash = crate::feed::content_hash(&e);
+        e
+    }
+
+    async fn with_feed(f: impl FnOnce(&Connection, i64) -> anyhow::Result<()> + Send + 'static) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store
+            .write(move |tx| {
+                let feed = NewFeed {
+                    title: "t".into(),
+                    url: "https://a.test/feed".into(),
+                    folder_id: None,
+                    proxy_mode: ProxyMode::Inherit,
+                    proxy_id: None,
+                };
+                let id = feeds::insert(tx, &feed, NOW)?;
+                f(tx, id)
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn kept_entries_older_than_retention_still_get_corrections() {
+        with_feed(|tx, feed| {
+            let old = Some(NOW - 400 * DAY);
+            upsert(tx, feed, &[entry("k", "https://a.test/1", "Typo", old)], NOW - 400 * DAY, 0)?;
+            tx.execute("UPDATE entries SET starred_at = 1", [])?;
+            let fixed = entry("k", "https://a.test/1", "Fixed", old);
+            let stats = upsert(tx, feed, &[fixed], NOW, NOW - 30 * DAY)?;
+            assert_eq!((stats.updated, stats.skipped), (1, 0));
+            let title: String = tx.query_row("SELECT title FROM entries", [], |r| r.get(0))?;
+            assert_eq!(title, "Fixed");
+            Ok(())
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_new_link_forgets_the_old_full_text() {
+        with_feed(|tx, feed| {
+            upsert(tx, feed, &[entry("k", "https://a.test/1", "A", Some(NOW))], NOW, 0)?;
+            tx.execute("UPDATE entries SET full_html = '<p>old</p>', full_at = 5", [])?;
+            // Another title, same link: the full text stays.
+            upsert(tx, feed, &[entry("k", "https://a.test/1", "B", Some(NOW))], NOW, 0)?;
+            let full: Option<String> = tx.query_row("SELECT full_html FROM entries", [], |r| r.get(0))?;
+            assert!(full.is_some());
+            upsert(tx, feed, &[entry("k", "https://a.test/2", "B", Some(NOW))], NOW, 0)?;
+            let (full, at): (Option<String>, Option<i64>) =
+                tx.query_row("SELECT full_html, full_at FROM entries", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            assert_eq!((full, at), (None, None));
+            Ok(())
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn undated_entries_list_in_document_order() {
+        with_feed(|tx, feed| {
+            let doc = [
+                entry("first", "https://a.test/1", "1", None),
+                entry("dated", "https://a.test/d", "d", Some(NOW - DAY)),
+                entry("second", "https://a.test/2", "2", None),
+                entry("third", "https://a.test/3", "3", None),
+            ];
+            assert_eq!(upsert(tx, feed, &doc, NOW, 0)?.inserted, 4);
+            // The reader's order: newest position first, ties newest id first.
+            let mut st = tx.prepare("SELECT dedupe_key FROM entries ORDER BY sort_at DESC, id DESC")?;
+            let order: Vec<String> = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+            assert_eq!(order, ["first", "second", "third", "dated"]);
+            Ok(())
+        })
+        .await;
+    }
 }

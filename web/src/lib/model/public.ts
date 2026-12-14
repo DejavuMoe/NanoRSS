@@ -63,3 +63,9 @@ export function samePage(a: PublicForm, b: PublicForm): boolean {
 export function revivedPage(kept: PublicForm, feeds: { id: number }[], folders: { id: number }[]): PublicForm {
   return { ...kept, feed_ids: known(kept.feed_ids, feeds), folder_ids: known(kept.folder_ids, folders) };
 }
+
+/** The form without a folder that was deleted. */
+export const withoutFolder = (f: PublicForm, id: number): PublicForm => ({ ...f, folder_ids: f.folder_ids.filter((x) => x !== id) });
+
+/** The form without feeds that were unsubscribed. */
+export const withoutFeeds = (f: PublicForm, ids: readonly number[]): PublicForm => ({ ...f, feed_ids: f.feed_ids.filter((x) => !ids.includes(x)) });

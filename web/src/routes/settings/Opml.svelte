@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { apiText, sessionEpoch } from '../../lib/api/client';
+  import { apiRaw, sessionEpoch } from '../../lib/api/client';
   import type { ImportStats } from '../../lib/api/types';
   import { errorText } from '../../lib/errors';
   import { tr } from '../../lib/i18n.svelte';
@@ -31,17 +31,17 @@
     job = { is: 'importing' };
     const epoch = sessionEpoch;
     try {
-      const text = await file.text();
-      if (epoch !== sessionEpoch) return;
-      const stats = await apiText<ImportStats>('/opml/import', text, 'text/x-opml');
+      // the file's own bytes: the server reads their encoding, and refuses one that is not UTF-8
+      const stats = await apiRaw<ImportStats>('/opml/import', file, 'text/x-opml');
       if (epoch !== sessionEpoch) return;
       job = { is: 'done', stats };
       // The import succeeded whatever happens next. It only queues the new feeds: show them and follow their
-      // first fetch.
+      // first fetch. The list read now is newer than every unsubscribe, and may hold a feed under a reused id.
+      data.clearGone();
       await data.loadAll().catch(() => {});
       if (epoch === sessionEpoch && stats.imported) data.watchFetches();
     } catch (e) {
-      job = { is: 'failed', error: errorText(e) };
+      if (epoch === sessionEpoch) job = { is: 'failed', error: errorText(e) };
     }
   }
   const hasFiles = (ev: DragEvent): boolean => !!ev.dataTransfer?.types.includes('Files');
@@ -71,7 +71,7 @@
   <label class="dropzone" class:is-drag={over}
     ><Icon id="file-up" cls="dropzone__icon" /><strong>{over ? tr('松开以导入') : tr('选择 OPML 文件，或把文件拖到这里')}</strong><span
       >{#if busy}<span class="spinner" aria-hidden="true"></span>{tr('正在导入…')}{:else}{tr('UTF-8 · 最大 2 MiB')}{/if}</span
-    ><input class="sr" type="file" accept=".opml,.xml,text/x-opml,application/xml,text/xml"
+    ><input class="sr" type="file" accept=".opml,.xml,text/x-opml,application/xml,text/xml" disabled={busy}
       onchange={(ev) => {
         const input = ev.currentTarget;
         void importFile(input.files?.[0]).then(() => (input.value = ''));
@@ -87,7 +87,8 @@
       role="status"
       title={tr('新增 {imported} 个 · 已存在 {existing} 个 · 失败 {failed} 个', { imported: stats.imported, existing: stats.existing, failed: stats.failed.length })}
     >
-      {#each stats.failed as f (f.url)}<span class="mono">{f.url} — {f.error}</span>{/each}
+      <!-- the same address may fail twice (listed in two folders): the position keeps the keys apart -->
+      {#each stats.failed as f, i (`${i}\u0000${f.url}`)}<span class="mono">{f.url} — {f.error}</span>{/each}
     </Notice>
   {/if}
 </Group>

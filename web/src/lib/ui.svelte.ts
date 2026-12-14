@@ -1,7 +1,8 @@
 // Page-wide interaction helpers: announcements, confirming in place, results said in place, toasts (only for
 // results that have no place on screen), tooltips (replacing native title) and transient scrollbars.
 
-import { tr } from './i18n.svelte';
+import { i18n, tr } from './i18n.svelte';
+import { createArm } from './model/arm.ts';
 import { flasher } from './model/flash.ts';
 
 export const POPOVER = typeof HTMLElement !== 'undefined' && Object.hasOwn(HTMLElement.prototype, 'popover');
@@ -18,12 +19,14 @@ export function topLayer(el: HTMLElement | null | undefined, on: boolean): void 
   }
 }
 
-/** One polite live region exists from page load; ariaNotify() where available. */
+/** One polite live region exists from page load; ariaNotify() where available. A newer message replaces one still waiting. */
+let announcing = 0;
 export function announce(text: string, delay = 30): void {
   const a = document.getElementById('announcer');
   if (!a) return;
   a.textContent = '';
-  setTimeout(() => {
+  clearTimeout(announcing);
+  announcing = window.setTimeout(() => {
     const d = document as Document & { ariaNotify?: (t: string) => void };
     if (typeof d.ariaNotify === 'function') d.ariaNotify(text);
     else a.textContent = text;
@@ -85,32 +88,8 @@ export function removeToast(id: number): void {
 
 /* ---------- confirm in place ---------- */
 
-/*
- * Everything that asks "are you sure" asks in one way, in place: the first press arms the control and Cancel +
- * Confirm appear in the same spot; the second press runs it. Esc, Cancel or a press anywhere else puts it back.
- * Focus moves to Cancel, never to Confirm, and Confirm ignores presses within GUARD of arming, so neither a
- * double click nor a held Enter can confirm. One control is armed at a time.
- */
-const GUARD = 400;
-class Arm {
-  key = $state<string | null>(null);
-  private at = 0;
-  set(key: string): void {
-    this.key = key;
-    this.at = Date.now();
-  }
-  clear(): void {
-    this.key = null;
-  }
-  is(key: string): boolean {
-    return this.key === key;
-  }
-  /** False while the press that armed the control could still be the one confirming it. */
-  ready(): boolean {
-    return Date.now() - this.at >= GUARD;
-  }
-}
-export const arm = new Arm();
+// The states and transitions are in ./model/arm.ts: idle, armed (Cancel + Confirm in place), running.
+export const arm = $state(createArm(() => Date.now(), 400));
 
 /** On the armed controls: focus Cancel; Esc (back to `refocus`) or a press outside `root` disarms. */
 export function armed(
@@ -120,12 +99,14 @@ export function armed(
   node.querySelector<HTMLElement>('.arm__cancel')?.focus();
   const down = (ev: Event): void => {
     // while the confirmed action runs, the control stays as it is: its busy state has to remain visible
-    if (!opts.running?.() && !(opts.root?.() ?? node).contains(ev.target as Node)) arm.clear();
+    if (!opts.running?.() && !arm.running() && !(opts.root?.() ?? node).contains(ev.target as Node)) arm.clear();
   };
   const key = (ev: KeyboardEvent): void => {
     if (ev.key === 'Escape') {
       ev.preventDefault();
       ev.stopImmediatePropagation();
+      // while the confirmed action runs, Esc changes nothing (and closes nothing behind the control either)
+      if (opts.running?.() || arm.running()) return;
       arm.clear();
       opts.refocus?.();
     } else if (ev.repeat && (ev.target as Element | null)?.classList?.contains('arm__go')) ev.preventDefault();
@@ -337,10 +318,19 @@ export function installUi(): void {
     else tipHide();
   });
   document.addEventListener('focusin', (ev) => {
-    const el = (ev.target as HTMLElement).closest?.<HTMLElement>('[data-tip]') ?? null;
+    const target = ev.target as HTMLElement;
+    // a control reached by keyboard says its truncated text too, as it does on hover
+    const t = target.closest?.<HTMLElement>(TRUNC) ?? target.querySelector?.<HTMLElement>(TRUNC);
+    if (t) markTruncated(t);
+    const el = target.closest?.<HTMLElement>('[data-tip]') ?? null;
     if (el?.matches(':focus-visible')) tipLater(el);
     else tipHide();
   });
+  // the focus left the control the tooltip is for (to nothing focusable, or out of the window)
+  document.addEventListener('focusout', (ev) => {
+    if (tipFor && tipFor.contains(ev.target as Node) && !tipFor.contains(ev.relatedTarget as Node)) tipHide();
+  });
+  window.addEventListener('blur', tipHide);
   document.addEventListener('pointerdown', tipHide, true);
   // A visible tooltip is dismissed by Esc without moving focus, and nothing else happens.
   document.addEventListener(
@@ -382,8 +372,15 @@ export function installUi(): void {
   document.addEventListener('transitionend', (ev) => folding(ev, -1));
   document.addEventListener('transitioncancel', (ev) => folding(ev, -1));
   window.addEventListener('resize', tipHide);
+  // the live region's name follows the interface language
   const box = document.getElementById('announcer');
-  box?.setAttribute('aria-label', tr('通知'));
+  if (box)
+    $effect.root(() => {
+      $effect(() => {
+        void i18n.lang;
+        box.setAttribute('aria-label', tr('通知'));
+      });
+    });
 }
 
 /** Run done() once the element's transitions (backdrop included) finish, or after a cap. */

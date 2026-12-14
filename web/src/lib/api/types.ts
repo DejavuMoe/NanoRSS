@@ -48,7 +48,18 @@ export interface Feed {
   fulltext: boolean;
   /** This feed's own User-Agent; null follows the global setting. */
   user_agent: string | null;
+  /** The feed's health as the server decides it; older servers leave it out (see `health()` in model/feeds.ts). */
+  status?: FeedStatus;
+  /** In the answer to a save: the server queued a fetch of this feed because of it. */
+  refetch_scheduled?: boolean;
 }
+
+export type FeedStatus =
+  | { is: 'pending' }
+  | { is: 'ok' }
+  | { is: 'failing'; errors: number; retry_at: number }
+  | { is: 'auto_paused'; errors: number; reason: string }
+  | { is: 'disabled' };
 
 export type GithubKind = 'releases' | 'commits' | 'tags';
 
@@ -97,6 +108,8 @@ export interface EntryDetail extends EntrySummary {
   content_html: string | null;
   /** The article's own page reduced to its text, when it was fetched. */
   full_html: string | null;
+  /** Fetching the full text was already tried for this entry (and found nothing better than what the feed sent). */
+  fulltext_tried?: boolean;
 }
 
 export interface EntryPage {

@@ -3,7 +3,7 @@
   // /p/{slug} with RSS, Atom and JSON Feed. Every row is always rendered; switching things off dims
   // rows instead of removing them, so nothing jumps. Changes are committed with the save bar.
   import { onMount } from 'svelte';
-  import { api } from '../../lib/api/client';
+  import { api, ApiError, sessionEpoch } from '../../lib/api/client';
   import type { Collection, Feed } from '../../lib/api/types';
   import { errorDetail, errorText } from '../../lib/errors';
   import { tr } from '../../lib/i18n.svelte';
@@ -40,11 +40,15 @@
   const saving = new Task();
   let copied = $state<string | null>(null);
   const dirty = $derived(!samePage(c, base));
-  // The form is on screen. Only from then on does the section say whether it has unsaved changes: until its
-  // settings arrive it has nothing to compare, and changes that wait from an earlier visit must not be dropped.
-  let shown = $state(false);
+  /**
+   * What the section shows: its settings on their way, a failure to read them (until a retry is answered), or the
+   * form. Only once the form is on screen does the section say whether it has unsaved changes: until its settings
+   * arrive it has nothing to compare, and changes that wait from an earlier visit must not be dropped.
+   */
+  type View = { is: 'loading' } | { is: 'failed'; error: unknown } | { is: 'editing' };
+  let view = $state<View>({ is: 'loading' });
   $effect(() => {
-    if (shown) drafts.keep('public', dirty ? c : null);
+    if (view.is === 'editing') drafts.keep('public', dirty ? c : null);
   });
 
   function use(x: Collection | null): void {
@@ -53,13 +57,19 @@
     c = publicForm(base);
   }
   async function load(): Promise<void> {
+    const epoch = sessionEpoch;
     await read.load();
+    if (epoch !== sessionEpoch) return;
+    if (read.state.is === 'failed') {
+      if (view.is !== 'editing') view = { is: 'failed', error: read.state.error };
+      return;
+    }
     if (read.state.is !== 'ready') return;
     use(read.state.value[0] ?? null);
-    // changes that were left unsaved are on screen again
-    const kept = drafts.kept.public;
+    // changes that were left unsaved are on screen again (a copy: typing does not change what waits)
+    const kept = drafts.get('public');
     if (kept) c = revivedPage(kept, data.feeds, data.folders);
-    shown = true;
+    view = { is: 'editing' };
   }
   onMount(load);
 
@@ -86,13 +96,18 @@
     if (!v.check(root)) return;
     const body = { ...c, description: c.description?.trim() || null, slug: c.slug || undefined };
     if (col && body.slug === col.slug) delete body.slug;
+    const epoch = sessionEpoch;
     void saving.run(async () => {
       try {
-        use(col ? await api<Collection>('PATCH', `/collections/${col.id}`, body) : await api<Collection>('POST', '/collections', body));
+        const saved = col ? await api<Collection>('PATCH', `/collections/${col.id}`, body) : await api<Collection>('POST', '/collections', body);
+        if (epoch !== sessionEpoch) return;
+        use(saved);
         saveText?.focus();
       } catch (e) {
+        if (epoch !== sessionEpoch) return;
         const t = errorText(e);
-        if (/slug/.test((e as Error).message)) v.fail('slug', t);
+        // what is wrong with the address is said under the address
+        if (e instanceof ApiError && (e.code === 'slug_taken' || e.code === 'invalid_slug')) v.fail('slug', t);
         else toast(t);
       }
     });
@@ -105,14 +120,16 @@
   // The address rows change in place: that is the result.
   async function rotate(): Promise<void> {
     if (!col) return;
+    const epoch = sessionEpoch;
     try {
       const x = await api<Collection>('PATCH', `/collections/${col.id}`, { rotate_slug: true });
+      if (epoch !== sessionEpoch) return;
       col = x;
       base.slug = x.slug;
       c.slug = x.slug;
       announce(tr('已更换地址，旧链接已失效'));
     } catch (e) {
-      toast(errorText(e));
+      if (epoch === sessionEpoch) toast(errorText(e));
     }
   }
   // "Uncategorised" is not a folder: its checkbox picks the feeds that are there now, one by one.
@@ -165,12 +182,12 @@
     {/each}
   </Group>
 {/snippet}
-{#if read.state.is === 'loading'}
+{#if view.is === 'loading'}
   <p class="sr" role="status">{tr('加载中…')}</p>
   {@render skeletons(tr('发布'), [0, 1, 2, 3])}
   {@render skeletons(tr('公开的订阅'), [0, 1, 2, 3, 4])}
-{:else if read.state.is === 'failed'}
-  <Failure title={tr('无法加载公开页面的设置')} body={errorText(read.state.error)} detail={errorDetail(read.state.error)} retry={load} />
+{:else if view.is === 'failed'}
+  <Failure title={tr('无法加载公开页面的设置')} body={errorText(view.error)} detail={errorDetail(view.error)} retry={load} />
 {:else}
 <div class="settings__set" bind:this={root} use:v.attach>
   <Group title={tr('发布')}>
