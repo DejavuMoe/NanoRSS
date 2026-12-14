@@ -45,6 +45,7 @@ pub struct Fetcher {
     wake: Notify,
     inflight: Mutex<HashSet<i64>>,
     global: Arc<Semaphore>,
+    concurrency: u32,
     per_host: usize,
     hosts: Mutex<HashMap<String, Arc<Semaphore>>>,
     /// Feeds that just answered: their site icon may be due (see `icon`). Drained by one background task.
@@ -198,6 +199,7 @@ impl Fetcher {
             wake: Notify::new(),
             inflight: Mutex::default(),
             global: Arc::new(Semaphore::new(concurrency.max(1))),
+            concurrency: u32::try_from(concurrency.max(1)).unwrap_or(u32::MAX),
             per_host: per_host.max(1),
             hosts: Mutex::default(),
         })
@@ -265,7 +267,13 @@ impl Fetcher {
         // Feeds still being fetched are left out of the query, not skipped after it: a full batch of them (one slow
         // host) would otherwise hide every due feed behind them until they finish.
         let busy: Vec<i64> = lock(&self.inflight).iter().copied().collect();
-        let due = self.store.read(move |c| feeds::due_excluding(c, now, &busy, DUE_BATCH)).await?;
+        // When the global pool is already saturated, cap queued tasks at DUE_BATCH so we do not spawn hundreds of
+        // idle tasks; if a slow host leaves global permits idle, `due_excluding` pulls a full batch past it.
+        let limit = if self.global.available_permits() == 0 { DUE_BATCH.saturating_sub(busy.len()) } else { DUE_BATCH };
+        if limit == 0 {
+            return Ok(());
+        }
+        let due = self.store.read(move |c| feeds::due_excluding(c, now, &busy, limit)).await?;
         for (id, url) in due {
             if !lock(&self.inflight).insert(id) {
                 continue;
