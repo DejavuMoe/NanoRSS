@@ -21,11 +21,32 @@ function sources(dir: string): string[] {
 }
 
 /** The code of a file without its comments (a comment may quote a msgid that is no longer shown). */
-const code = (text: string): string =>
-  text
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/(^|[^:'"\\])\/\/.*$/gm, '$1');
+function code(text: string): string {
+  let out = '';
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === "'" || ch === '"') {
+      const start = i++;
+      while (i < text.length && text[i] !== ch && text[i] !== '\n') i += text[i] === '\\' ? 2 : 1;
+      if (i < text.length && text[i] === ch) i++;
+      out += text.slice(start, i);
+    } else if (text.startsWith('/*', i)) {
+      const end = text.indexOf('*/', i + 2);
+      i = end < 0 ? text.length : end + 2;
+    } else if (text.startsWith('<!--', i)) {
+      const end = text.indexOf('-->', i + 4);
+      i = end < 0 ? text.length : end + 3;
+    } else if (text.startsWith('//', i)) {
+      const end = text.indexOf('\n', i + 2);
+      i = end < 0 ? text.length : end;
+    } else {
+      out += ch;
+      i++;
+    }
+  }
+  return out;
+}
 
 const files = sources(SRC).map((path) => ({ path: path.slice(SRC.length), text: code(readFileSync(path, 'utf8')) }));
 assert.ok(files.length > 50, 'the source files were not found');
