@@ -8,6 +8,9 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 ### English
 
+**Performance**
+- Borrow UTF-8 full-text pages zero-copy, cap `strip_inert` upfront buffer capacity, free raw/stripped buffers before Readability parses, and share the global fetch concurrency semaphore during background auto-fulltext to keep peak RSS comfortably under 30 MiB.
+
 **Fixed**
 - Protect concurrent feed edits, icons, and public permalinks with `config_rev` and `public_salt` (migration `0009_state_and_identity.sql`), clear `body_hash` on `confirm_unchanged` mismatch, exclude in-flight feeds from `feeds::due` to prevent head-of-line starvation, hold newly created subscriptions during first fetch, and separate bounded icon/full-text queues.
 - Decouple mark-all-read watermarks from `sort_at` (keeping newly arrived back-dated entries unread and fixing `order=asc`), require strict fields on `Scope` and auth bodies, roll back `PATCH /collections/{id}` on `409 slug_taken`, enforce `MAX_CREDENTIAL` on `PATCH /proxies/{id}`, allow full settings on `POST /feeds` (fixing resubscription for custom-UA/paused feeds), and fix `test_proxy` non-2xx errors, same-second backups, and static-file method/root/ETag handling.
@@ -22,6 +25,9 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 - Raise the CI frontend JS+CSS gzip budget from 92 KiB to 100 KiB (`docs/design.md` §1.3).
 
 ### 中文
+
+**性能**
+- 全文抽取改为 UTF-8 零拷贝借用、限制 `strip_inert` 预分配容量、在 Readability 解析前释放原始与剥离后缓冲区，并让后台自动全文共享全局抓取并发许可，使负载峰值内存稳定保持在 30 MiB 预算以下。
 
 **修复**
 - 新增 `config_rev` 与 `public_salt`（迁移 `0009_state_and_identity.sql`）防止在途抓取/图标覆盖并发编辑并保持改址/重定向/仓库改名后的公开链接与 RSS guid 稳定；`confirm_unchanged` 失配时正确清空 `body_hash`；`feeds::due` 排除在途订阅消除慢主机队头阻塞；新建订阅首抓期间短时防调度抢占；拆分有界去重的图标与全文后台队列。
