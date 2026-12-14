@@ -241,7 +241,9 @@ pub fn strip_inert(html: &str) -> String {
 /// [`strip_inert`], stopping once at least `max` bytes are kept (the result may run past `max`; cut it with
 /// [`prefix`]).
 pub fn strip_inert_until(html: &str, max: usize) -> String {
-    let mut out = String::with_capacity(html.len().min(max.saturating_add(1)));
+    // Most real pages shrink sharply once scripts, styles and inline SVG are dropped; cap the upfront capacity so a
+    // 1 MiB bloated page does not keep a 1 MiB buffer alive while Readability parses the small stripped result.
+    let mut out = String::with_capacity(html.len().min(max.saturating_add(1)).min(64 * 1024));
     let mut copied = 0;
     let mut at = 0;
     while let Some(found) = html[at..].find('<') {

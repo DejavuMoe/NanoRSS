@@ -10,6 +10,7 @@ use crate::feed::{self, sanitize};
 use crate::safehttp::Request;
 use crate::store::{self, entries};
 use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderValue};
+use std::borrow::Cow;
 use url::Url;
 
 /// A page larger than this is not read.
@@ -53,22 +54,39 @@ const CP1252_HIGH: [char; 32] = [
     '\u{17e}', '\u{178}',
 ];
 
-/// The page as text: UTF-8 (its byte order mark dropped, invalid sequences replaced), or the single-byte charsets
-/// that are still common on old sites when the server names them. Other charsets are read as UTF-8.
-pub fn decode(page: &[u8], charset: Option<&str>) -> String {
+/// The page as text: UTF-8 (borrowing zero-copy when valid; BOM dropped, invalid sequences replaced), or the
+/// single-byte charsets that are still common on old sites when the server names them. Other charsets are read as
+/// UTF-8.
+pub fn decode<'a>(page: &'a [u8], charset: Option<&str>) -> Cow<'a, str> {
     match charset {
-        Some("iso-8859-1" | "latin1" | "l1" | "us-ascii" | "ascii") => page.iter().map(|&b| char::from(b)).collect(),
-        Some("windows-1252" | "cp1252" | "x-cp1252") => page
-            .iter()
-            .map(|&b| if (0x80..0xa0).contains(&b) { CP1252_HIGH[usize::from(b - 0x80)] } else { char::from(b) })
-            .collect(),
-        _ => String::from_utf8_lossy(page.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(page)).into_owned(),
+        Some("iso-8859-1" | "latin1" | "l1" | "us-ascii" | "ascii") => {
+            Cow::Owned(page.iter().map(|&b| char::from(b)).collect())
+        }
+        Some("windows-1252" | "cp1252" | "x-cp1252") => Cow::Owned(
+            page.iter()
+                .map(|&b| if (0x80..0xa0).contains(&b) { CP1252_HIGH[usize::from(b - 0x80)] } else { char::from(b) })
+                .collect(),
+        ),
+        _ => String::from_utf8_lossy(page.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(page)),
     }
 }
 
 /// The readable part of `page`, sanitised. `content_type` is the response's `Content-Type`, if it had one: a type
 /// that is not a page is refused, and its charset is honoured. `Err` says why there is no text.
+#[cfg(test)]
 pub fn extract(page: &[u8], content_type_header: Option<&str>, url: &Url) -> Result<String, Failure> {
+    let html = prepare_html(page, content_type_header)?;
+    extract_stripped(html, url)
+}
+
+/// Same as [`extract`], freeing the raw response bytes before Readability builds the DOM.
+fn extract_owned(page: Vec<u8>, content_type_header: Option<&str>, url: &Url) -> Result<String, Failure> {
+    let html = prepare_html(&page, content_type_header)?;
+    drop(page);
+    extract_stripped(html, url)
+}
+
+fn prepare_html(page: &[u8], content_type_header: Option<&str>) -> Result<String, Failure> {
     if page.len() > MAX_PAGE {
         return Err(Failure("the page is too large".into()));
     }
@@ -76,13 +94,17 @@ pub fn extract(page: &[u8], content_type_header: Option<&str>, url: &Url) -> Res
     if !mime.is_empty() && !is_page_type(&mime) {
         return Err(Failure(format!("the article link is not a web page ({mime})")));
     }
-    let html = strip_inert(&decode(page, charset.as_deref()));
+    Ok(strip_inert(&decode(page, charset.as_deref())))
+}
+
+fn extract_stripped(html: String, url: &Url) -> Result<String, Failure> {
     // The metadata (JSON-LD among it) is never used, only the article.
     let config =
         dom_smoothie::Config { max_elements_to_parse: MAX_ELEMENTS, disable_json_ld: true, ..Default::default() };
-    let article = dom_smoothie::Readability::new(html.as_str(), Some(url.as_str()), Some(config))
-        .and_then(|mut r| r.parse())
+    let mut reader = dom_smoothie::Readability::new(html.as_str(), Some(url.as_str()), Some(config))
         .map_err(|_| Failure("no article text was found on the page".into()))?;
+    drop(html);
+    let article = reader.parse().map_err(|_| Failure("no article text was found on the page".into()))?;
     if article.text_content.trim().chars().count() < MIN_CHARS {
         return Err(Failure("no article text was found on the page".into()));
     }
@@ -154,7 +176,7 @@ impl Fetcher {
             return Ok(Err(Failure(format!("the article link is not a web page ({mime})"))));
         }
         let (body, final_url) = (page.body, page.url);
-        crate::heavy(move || extract(&body, ty.as_deref(), &final_url)).await
+        crate::heavy(move || extract_owned(body, ty.as_deref(), &final_url)).await
     }
 
     /// After a feed update: full text for the newest entries of a feed that
@@ -162,6 +184,8 @@ impl Fetcher {
     pub async fn fulltext_backlog(&self, feed_id: i64) -> anyhow::Result<()> {
         let ids = self.store.read(move |c| entries::fulltext_backlog(c, feed_id, AUTO_BATCH)).await?;
         for id in ids {
+            // Share the global fetch budget so background full-text pages do not stack on top of concurrent feed fetches.
+            let _permit = self.global.acquire().await?;
             if let Err(Failure(why)) = self.fulltext(id).await? {
                 tracing::debug!(entry = id, why, "no full text");
             }
