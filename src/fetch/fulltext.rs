@@ -184,8 +184,9 @@ impl Fetcher {
     pub async fn fulltext_backlog(&self, feed_id: i64) -> anyhow::Result<()> {
         let ids = self.store.read(move |c| entries::fulltext_backlog(c, feed_id, AUTO_BATCH)).await?;
         for id in ids {
-            // Share the global fetch budget so background full-text pages do not stack on top of concurrent feed fetches.
-            let _permit = self.global.acquire().await?;
+            // Drain concurrent feed fetches before pulling a multi-megabyte article page in the background, so
+            // feed bodies and Readability DOMs never stack in memory at the same time.
+            let _permits = self.global.acquire_many(self.concurrency).await?;
             if let Err(Failure(why)) = self.fulltext(id).await? {
                 tracing::debug!(entry = id, why, "no full text");
             }
