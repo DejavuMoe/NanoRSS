@@ -289,9 +289,9 @@ fn columns(show: ShowContent) -> String {
 
 fn public_entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<PublicEntry> {
     let dedupe_key: String = r.get(0)?;
-    let salt: String = r.get(12)?;
+    let feed_key: String = r.get(12)?;
     Ok(PublicEntry {
-        identity: identity(&salt, &dedupe_key),
+        identity: identity(&feed_key, &dedupe_key),
         url: r.get(1)?,
         title: r.get(2)?,
         author: r.get(3)?,
@@ -413,9 +413,9 @@ pub fn feeds(conn: &Connection, collection_id: i64) -> anyhow::Result<Vec<Public
 }
 
 /// Hex SHA-256 of the feed's first address (`public_salt`, else its URL) and the entry's dedupe key, truncated.
-fn identity(salt: &str, dedupe_key: &str) -> String {
+fn identity(feed_key: &str, dedupe_key: &str) -> String {
     use ring::digest::{SHA256, digest};
-    let d = digest(&SHA256, format!("{salt}\n{dedupe_key}").as_bytes());
+    let d = digest(&SHA256, format!("{feed_key}\n{dedupe_key}").as_bytes());
     crate::hex(&d.as_ref()[..16])
 }
 
