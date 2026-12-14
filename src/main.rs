@@ -157,7 +157,7 @@ fn serve() -> anyhow::Result<()> {
         .enable_all()
         .on_thread_park(collect_thread_heap)
         .build()?;
-    runtime.block_on(async move {
+    let store = runtime.block_on(async move {
         let store = store::Store::open(&config.data_dir)?;
         tracing::info!(version = VERSION, data_dir = %config.data_dir.display(), "store ready");
 
@@ -178,6 +178,8 @@ fn serve() -> anyhow::Result<()> {
             "fetch policy"
         );
         let http = Arc::new(safehttp::SafeHttp::new(fetch_policy, config.fetch.options())?);
+        // Bound first: an address already in use fails the start before any feed is fetched or written.
+        let listener = tokio::net::TcpListener::bind(config.listen).await?;
         let fetcher =
             fetch::Fetcher::new(store.clone(), http, keyring, config.fetch.concurrency, config.fetch.per_host);
         fetcher.spawn();
@@ -185,15 +187,21 @@ fn serve() -> anyhow::Result<()> {
         github.spawn();
 
         let hasher = auth::Hasher::with_strength(config.password_hash);
-        let state = web::AppState::new(config.clone(), store, fetcher, github, hasher, kek_source, setup_token);
-        let listener = tokio::net::TcpListener::bind(config.listen).await?;
+        let state =
+            web::AppState::new(config.clone(), store.clone(), fetcher, github, hasher, kek_source, setup_token);
         tracing::info!(listen = %config.listen, base_url = %config.base_url, "listening");
 
         let app = web::router(state).into_make_service_with_connect_info::<std::net::SocketAddr>();
         axum::serve(listener, app).with_graceful_shutdown(shutdown_signal()).await?;
-        tracing::info!("shutdown complete");
-        Ok(())
-    })
+        anyhow::Ok(store)
+    })?;
+    // The fetcher and GitHub tasks hold the store too: stopping the runtime drops them (and waits for running
+    // blocking jobs), then the last handle closes the database writer's queue and joins it, so every write already
+    // queued is committed before the process exits.
+    drop(runtime);
+    drop(store);
+    tracing::info!("shutdown complete");
+    Ok(())
 }
 
 fn init_tracing(config: &config::Config) {

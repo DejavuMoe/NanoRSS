@@ -13,6 +13,7 @@ const PASSWORD: &str = "correct horse battery";
 
 struct App {
     _dir: tempfile::TempDir,
+    state: AppState,
     router: Router,
 }
 
@@ -47,7 +48,25 @@ impl App {
         let dir = tempfile::tempdir().unwrap();
         let http = crate::safehttp::SafeHttp::for_tests(Default::default(), Default::default(), &[]);
         let state = AppState::for_tests(dir.path(), vars, http, Some(SETUP_TOKEN.to_owned())).await;
-        Self { _dir: dir, router: router(state) }
+        Self { _dir: dir, router: router(state.clone()), state }
+    }
+
+    async fn sql(&self, sql: &'static str) {
+        self.state.inner.store.write(move |tx| Ok(tx.execute_batch(sql)?)).await.unwrap();
+    }
+
+    /// `(key, locked_until)` of every `login_throttle` row.
+    async fn throttled(&self) -> Vec<(String, Option<i64>)> {
+        self.state
+            .inner
+            .store
+            .read(|c| {
+                let mut st = c.prepare("SELECT key, locked_until FROM login_throttle ORDER BY key")?;
+                let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                Ok(rows.collect::<Result<Vec<_>, _>>()?)
+            })
+            .await
+            .unwrap()
     }
 
     async fn call(&self, method: Method, path: &str, body: Option<Value>, o: Opts<'_>) -> Reply {
@@ -202,7 +221,7 @@ async fn login_throttling_and_rotation() {
     assert!(r.headers.contains_key(header::RETRY_AFTER));
 
     // Once the lock expires, success clears the counters.
-    tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
+    app.sql("UPDATE login_throttle SET locked_until = unixepoch() - 1").await;
     let r = app.login(PASSWORD).await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     let first = r.cookie();
@@ -262,6 +281,18 @@ async fn https_cookie_and_forwarded_client_ip() {
     }
     let r = app.post("/auth/login", body.clone(), behind("198.51.100.7")).await;
     assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(r.headers[header::STRICT_TRANSPORT_SECURITY], "max-age=31536000");
+    // The forwarded client is locked; the proxy itself, which every client comes through, is not even counted.
+    let now = store::now();
+    let rows = app.throttled().await;
+    let lock = |key: &str| rows.iter().find(|(k, _)| k == key).map(|(_, until)| *until);
+    assert!(lock("ip:198.51.100.7").flatten().is_some_and(|until| until > now), "{rows:?}");
+    assert_eq!(lock("ip:10.0.0.2"), None, "{rows:?}");
+    assert!(rows.iter().all(|(k, _)| k == "user" || k == "ip:198.51.100.7"), "{rows:?}");
+    // Another client behind the same proxy is held up by the per-user lock only, never by the first client's.
+    app.sql("UPDATE login_throttle SET locked_until = NULL, failures = 0 WHERE key = 'user'").await;
+    let r = app.post("/auth/login", body.clone(), behind("203.0.113.50")).await;
+    assert_eq!((r.status, r.code()), (StatusCode::UNAUTHORIZED, "invalid_credentials"));
 
     let trusted: Vec<crate::safehttp::Cidr> = vec!["10.0.0.0/8".parse().unwrap()];
     let mut h = HeaderMap::new();
@@ -270,4 +301,97 @@ async fn https_cookie_and_forwarded_client_ip() {
     assert_eq!(ip("10.0.0.2"), "198.51.100.7", "right-most untrusted hop");
     assert_eq!(ip("192.0.2.1"), "192.0.2.1", "untrusted peers cannot spoof");
     assert_eq!(ip("::ffff:192.0.2.1"), "192.0.2.1", "IPv4-mapped peers are canonicalised");
+}
+
+/// Request bodies are strict: a misspelled field is an error, not silently ignored.
+#[tokio::test]
+async fn unknown_fields_are_rejected() {
+    let app = App::new(&[]).await;
+    let r = app
+        .post(
+            "/auth/setup",
+            json!({"setup_token": SETUP_TOKEN, "username": "ann", "password": PASSWORD, "admin": true}),
+            Opts::default(),
+        )
+        .await;
+    assert_eq!((r.status, r.code()), (StatusCode::BAD_REQUEST, "bad_request"));
+    assert_eq!(app.get("/auth/state", None).await.body["needs_setup"], true, "nothing was created");
+
+    let (cookie, csrf) = app.setup().await;
+    let r =
+        app.post("/auth/login", json!({"username": "ann", "password": PASSWORD, "remember": true}), Opts::default());
+    let r = r.await;
+    assert_eq!((r.status, r.code()), (StatusCode::BAD_REQUEST, "bad_request"));
+    assert!(app.throttled().await.is_empty(), "a malformed request is no failed login");
+
+    let o = Opts { cookie: Some(&cookie), csrf: Some(&csrf), ..Default::default() };
+    let body = json!({"current": PASSWORD, "new": "a new long passphrase", "confirm": "a new long passphrase"});
+    let r = app.post("/auth/password", body, o).await;
+    assert_eq!((r.status, r.code()), (StatusCode::BAD_REQUEST, "bad_request"));
+    assert_eq!(app.login(PASSWORD).await.status, StatusCode::OK, "the password did not change");
+}
+
+/// Regression: a login that verified the password against the stored hash, then rehashed it, wrote the rehash
+/// back unconditionally. A password change that landed in between was undone (the old password worked again) and
+/// the login got a session although its password was no longer the current one.
+#[tokio::test]
+async fn a_login_never_undoes_a_password_change() {
+    let app = App::new(&[]).await;
+    app.setup().await;
+    let store = &app.state.inner.store;
+    let (_, verified) = store.read(session::user).await.unwrap().unwrap();
+    let sessions = || store.read(|c| Ok(c.query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get::<_, i64>(0))?));
+    let before = sessions().await.unwrap();
+
+    // The password changes while the login is still verifying (and rehashing) against the hash it read.
+    let changed = app.state.inner.hasher.hash("a new long passphrase".into()).await.unwrap();
+    let c = changed.clone();
+    let v = verified.clone();
+    assert!(store.write(move |tx| session::set_password(tx, &v, &c, 2)).await.unwrap());
+    let login = Login {
+        username: "ann".into(),
+        verified: verified.clone(),
+        rehash: Some("$argon2id$stale-rehash-of-the-old-password".into()),
+        keys: vec![throttle::USER_KEY.to_owned()],
+        old_session: None,
+        now: store::now(),
+        user_agent: None,
+        ip: None,
+    };
+    let new = store.write(move |tx| finish_login(tx, &login)).await.unwrap();
+    assert!(new.is_none(), "no session for a password that is no longer current");
+    assert_eq!(store.read(session::user).await.unwrap().unwrap().1, changed, "the new password stands");
+    assert_eq!(sessions().await.unwrap(), before);
+
+    // Through the API: the old password is refused, the new one works.
+    assert_eq!(app.login(PASSWORD).await.code(), "invalid_credentials");
+    assert_eq!(app.login("a new long passphrase").await.status, StatusCode::OK);
+
+    // Unraced, the same call logs in and upgrades the hash.
+    let login = Login {
+        username: "ann".into(),
+        verified: changed.clone(),
+        rehash: Some(changed.clone() + "-upgraded"),
+        keys: Vec::new(),
+        old_session: None,
+        now: store::now(),
+        user_agent: None,
+        ip: None,
+    };
+    assert!(store.write(move |tx| finish_login(tx, &login)).await.unwrap().is_some());
+    assert_eq!(store.read(session::user).await.unwrap().unwrap().1, changed + "-upgraded");
+}
+
+/// A setup that created the user spends the token, even when the request that did it is gone by then.
+#[tokio::test]
+async fn setup_token_is_spent_once_the_user_exists() {
+    let app = App::new(&[]).await;
+    // The user exists, yet the token is still there (a setup cancelled after its commit, before the cleanup).
+    let hash = app.state.inner.hasher.hash(PASSWORD.into()).await.unwrap();
+    app.state.inner.store.write(move |tx| session::create_user(tx, "ann", &hash, 1)).await.unwrap();
+    assert!(app.state.setup_token().is_some());
+    let body = json!({"setup_token": SETUP_TOKEN, "username": "eve", "password": PASSWORD});
+    assert_eq!(app.post("/auth/setup", body.clone(), Opts::default()).await.status, StatusCode::NOT_FOUND);
+    assert!(app.state.setup_token().is_none(), "the token died with the attempt");
+    assert_eq!(app.post("/auth/setup", body, Opts::default()).await.status, StatusCode::NOT_FOUND);
 }

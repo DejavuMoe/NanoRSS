@@ -3,6 +3,7 @@
 // (the :user-invalid moment), and clears as soon as the field becomes valid.
 
 import { tr } from './i18n.svelte';
+import { createTouched } from './model/fields.ts';
 import { createPressGate } from './model/press.ts';
 import { announce } from './ui.svelte';
 
@@ -41,7 +42,7 @@ const controls = (root: HTMLElement): Control[] =>
 
 export class Validator {
   errors = $state<Record<string, string>>({});
-  private touched = new Set<string>();
+  private touched = createTouched();
 
   private one(el: Control, speak: boolean): void {
     const was = this.errors[el.id];
@@ -56,14 +57,20 @@ export class Validator {
     const input = (ev: Event): void => {
       const el = ev.target as Control;
       if (!el.id || !el.willValidate) return;
-      this.touched.add(el.id);
+      this.touched.touch(el.id);
       if (this.errors[el.id]) this.one(el, false);
+      // a field that must differ from this one (a password from the user name) is right or wrong again now
+      for (const dep of root.querySelectorAll<Control>(`[data-differs="${CSS.escape(el.id)}"]`))
+        if (dep.id && (this.errors[dep.id] || this.touched.has(dep.id))) this.one(dep, false);
     };
     const out = (ev: FocusEvent): void => {
       const el = ev.target as Control;
       if (!el.id || !el.willValidate || !this.touched.has(el.id)) return;
-      // (a field of a form that the press has closed is gone by then, and is not checked)
-      press.run(() => el.isConnected && this.one(el, true));
+      // The check may wait for the press to end. By then the press may have submitted the form and reset it: a
+      // field that is no longer touched is not checked (no "required" flashes on a field just emptied), nor is a
+      // field of a form that the press has closed.
+      const still = this.touched.still(el.id);
+      press.run(() => el.isConnected && still() && this.one(el, true));
     };
     root.addEventListener('input', input);
     root.addEventListener('focusout', out);
@@ -75,11 +82,12 @@ export class Validator {
     };
   };
 
-  /** Validate every field; focus the first invalid one. */
-  check(root: HTMLElement | null | undefined): boolean {
+  /** Validate every field (or only those with the ids in `only`); focus the first invalid one. */
+  check(root: HTMLElement | null | undefined, only?: readonly string[]): boolean {
     if (!root) return true;
     let first: Control | null = null;
     for (const el of controls(root)) {
+      if (only && !only.includes(el.id)) continue;
       const err = message(el);
       if (err) {
         this.errors[el.id] = err;
@@ -99,6 +107,6 @@ export class Validator {
 
   reset(): void {
     this.errors = {};
-    this.touched.clear();
+    this.touched.reset();
   }
 }

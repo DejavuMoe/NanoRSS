@@ -41,10 +41,13 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, String> 
 /// Issue `GET /healthz` against the configured listen address.
 /// Distroless has no shell or curl, so the binary probes itself.
 pub fn healthcheck() -> ExitCode {
-    let listen = std::env::var("NANORSS_LISTEN").unwrap_or_else(|_| crate::config::DEFAULT_LISTEN.into());
-    let Ok(mut addr) = listen.parse::<SocketAddr>() else {
-        eprintln!("invalid NANORSS_LISTEN: {listen}");
-        return ExitCode::FAILURE;
+    // Read exactly as the server reads it, so the probe goes where the server listens.
+    let mut addr = match crate::config::parse_listen(std::env::var("NANORSS_LISTEN").ok().as_deref()) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
     };
     if addr.ip().is_unspecified() {
         addr.set_ip(if addr.is_ipv4() {
@@ -72,10 +75,17 @@ fn probe(addr: SocketAddr) -> std::io::Result<bool> {
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
     stream.write_all(b"GET /healthz HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n")?;
+    // The status line may arrive in pieces: read until its end (or the connection's).
     let mut buf = [0u8; 64];
-    let n = stream.read(&mut buf)?;
+    let mut n = 0;
+    while n < buf.len() && !buf[..n].windows(2).any(|w| w == b"\r\n") {
+        match stream.read(&mut buf[n..])? {
+            0 => break,
+            read => n += read,
+        }
+    }
     let head = std::str::from_utf8(&buf[..n]).unwrap_or_default();
-    Ok(head.starts_with("HTTP/1.1 200") || head.starts_with("HTTP/1.0 200"))
+    Ok(head.starts_with("HTTP/1.1 200 ") || head.starts_with("HTTP/1.0 200 "))
 }
 
 #[cfg(test)]
@@ -94,5 +104,35 @@ mod tests {
         assert_eq!(p(&["--version"]), Ok(Command::Version));
         assert!(p(&["bogus"]).is_err());
         assert!(p(&["serve", "extra"]).is_err());
+    }
+
+    /// A server that answers every connection with `parts`, written one at a time.
+    fn server(parts: &'static [&'static [u8]]) -> SocketAddr {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut s = stream.unwrap();
+                let mut req = [0u8; 256];
+                let _ = s.read(&mut req);
+                for part in parts {
+                    s.write_all(part).unwrap();
+                    s.flush().unwrap();
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+        });
+        addr
+    }
+
+    #[test]
+    fn healthcheck_reads_the_whole_status_line() {
+        assert!(probe(server(&[b"HTTP/1.1 200 OK\r\n\r\n"])).unwrap());
+        // Split across reads.
+        assert!(probe(server(&[b"HT", b"TP/1.1 2", b"00 OK\r\ncontent-length: 2\r\n\r\nok"])).unwrap());
+        assert!(!probe(server(&[b"HTTP/1.1 503 Service Unavailable\r\n\r\n"])).unwrap());
+        assert!(!probe(server(&[b"HTTP/1.1 2000\r\n"])).unwrap());
+        // Closed before a full line.
+        assert!(!probe(server(&[b"HTTP/1.1"])).unwrap());
     }
 }

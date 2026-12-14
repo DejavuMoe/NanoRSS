@@ -12,7 +12,6 @@
 //   LOAD_PROXY         socks5h (default) | socks5 | none
 //   LOAD_CPUS          pin the server to these CPUs, e.g. 0-3 (the runtime sizes its thread pool by them)
 //   LOAD_SETTLE_MS     idle time before the settled figure (default 2500; raise it to inspect steady RSS)
-//   LOAD_BROTLI        0: the origin never answers in brotli (gzip instead)
 //   LOAD_OUT           write the result as JSON to this file
 //   BUDGET_PEAK_MIB    fail if the peak resident set (VmHWM) is above this
 //   BUDGET_STEADY_MIB  fail if the resident set after the run has settled is above this
@@ -65,7 +64,7 @@ interface EntryPage {
   next_cursor: string | null;
 }
 
-const origin = await startOrigin({ brotli: env.LOAD_BROTLI !== '0', hosts: HOSTS });
+const origin = await startOrigin({ hosts: HOSTS });
 const proxy = PROXY === 'none' ? null : await startSocks5();
 const app = await startInstance({ bin, allowPorts: [origin.port], cpus: env.LOAD_CPUS });
 const watch = watchMemory(app.pid);
@@ -212,7 +211,7 @@ try {
     }
     const article = new RegExp(`href="[^"]*/p/${col.slug}/(\\d+-[^"/?]+)"`).exec(html)?.[1];
     if (!article) throw new Error('the public page links no article');
-    if (pages < 1) throw new Error('the public page rendered no list page');
+    if (pages < 2) throw new Error('the public page did not paginate');
     await api.page(`/p/${col.slug}/${article}`);
     return `${pages} list pages, 3 feeds, 1 article page`;
   });
@@ -223,12 +222,14 @@ try {
     }
     origin.nextRound();
     const notModifiedBefore = origin.stats.notModified;
+    const pagesBefore = origin.stats.pages;
     await api.post('/feeds/refresh');
     await fetched();
     await settled(QUIET_MS);
     const before = entries.length;
     entries = await allEntries();
     if (origin.stats.notModified <= notModifiedBefore) throw new Error('round 2 got no 304: conditional GET is broken');
+    if (origin.stats.pages <= pagesBefore) throw new Error('round 2 fetched no article page: automatic full text did not run');
     return `${entries.length - before} new entries, ${origin.stats.notModified} not modified`;
   });
 

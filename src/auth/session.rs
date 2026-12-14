@@ -125,7 +125,8 @@ pub fn credentials_unchanged(conn: &Connection, username: &str, verified: &str) 
 }
 
 /// Transparent upgrade to the current hash parameters (keeps `password_changed_at`), only while the stored hash is
-/// still `old`: `false` when the password changed meanwhile, which is then left as it is.
+/// still `old` (compare-and-swap): a slow rehash must never undo a password change that landed meanwhile.
+/// `false` when the hash changed.
 pub fn rehash(conn: &Connection, old: &str, password_hash: &str) -> anyhow::Result<bool> {
     let n =
         conn.execute("UPDATE users SET password_hash = ?2 WHERE id = 1 AND password_hash = ?1", [old, password_hash])?;
@@ -191,5 +192,21 @@ mod tests {
         assert!(!set_password(&c, "$upgraded", "$lost", 3).unwrap());
         assert!(set_password(&c, "$new", "$newer", 3).unwrap());
         assert_eq!(user(&c).unwrap().unwrap().1, "$newer");
+    }
+
+    #[tokio::test]
+    async fn rehash_is_compare_and_swap() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let c = store.connect().unwrap();
+        assert!(create_user(&c, "ann", "old", 1).unwrap());
+        assert!(credentials_unchanged(&c, "ann", "old").unwrap());
+        // The password changed while a login was verifying against "old": its rehash must not land.
+        assert!(set_password(&c, "old", "changed", 2).unwrap());
+        assert!(!credentials_unchanged(&c, "ann", "old").unwrap());
+        assert!(!rehash(&c, "old", "upgraded-old").unwrap());
+        assert_eq!(user(&c).unwrap().unwrap().1, "changed");
+        assert!(rehash(&c, "changed", "upgraded").unwrap());
+        assert_eq!(user(&c).unwrap().unwrap().1, "upgraded");
     }
 }

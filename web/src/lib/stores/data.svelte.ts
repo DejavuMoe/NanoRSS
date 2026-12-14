@@ -2,10 +2,12 @@
 
 import { api, sessionEpoch } from '../api/client';
 import type { Counters, Feed, Folder, Proxy, Settings, SystemStatus } from '../api/types';
-import { latest } from '../model/async.ts';
 import { bucketFeeds, hasProblem } from '../model/feeds.ts';
 import { createShared } from '../model/load.ts';
-import { blocks, live, merged } from '../model/tombstones.ts';
+import { withoutFeeds } from '../model/public.ts';
+import { blocks, bury, live, merged } from '../model/tombstones.ts';
+import { createWatch } from '../model/watch.ts';
+import { drafts } from './drafts.svelte';
 
 /** The parts of the shared data; a view names the ones it needs (`failure`). */
 export type Part = 'folders' | 'feeds' | 'counters' | 'settings' | 'proxies';
@@ -54,7 +56,7 @@ class Data {
   /** Signed out: what was read for that session is gone. */
   reset(): void {
     this.#shared.reset();
-    this.#watch = 'idle';
+    this.#watch.reset();
     this.#gone.clear();
     this.feeds = [];
     this.folders = [];
@@ -69,55 +71,30 @@ class Data {
     await this.#shared.run('proxies', () => api<Proxy[]>('GET', '/proxies'), (value) => (this.proxies = value));
   }
 
-  // a method, so that the state is read afresh after an `await` (the compiler narrows a field read before it)
-  #asked = (): boolean => this.#watch === 'again';
-
-  /** Following queued fetches, and whether another watch was asked for meanwhile. */
-  #watch: 'idle' | 'watching' | 'again' = 'idle';
+  /** Following the fetches the server runs on its own time: idle, watching, or asked again meanwhile (model/watch.ts). */
+  #watch = createWatch(
+    {
+      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+      status: () => api<SystemStatus>('GET', '/system/status'),
+      reload: () => this.loadFeeds(),
+      done: () => this.loadCounters(),
+      now: () => Date.now(),
+      session: () => sessionEpoch,
+    },
+    WATCH_EVERY,
+    WATCH_MAX,
+  );
 
   /**
    * Follow fetches the server runs on its own time (refresh all, a resumed feed, a new route, an import):
    * reload the subscriptions until none is queued, so each one turns to its result without a page reload.
    */
   watchFetches(): void {
-    if (this.#watch !== 'idle') {
-      this.#watch = 'again';
-      return;
-    }
-    this.#watch = 'watching';
-    const epoch = sessionEpoch;
-    void (async () => {
-      let asked = false;
-      try {
-        let until = Date.now() + WATCH_MAX;
-        for (;;) {
-          await new Promise((r) => setTimeout(r, WATCH_EVERY));
-          if (epoch !== sessionEpoch) return;
-          const again = this.#asked();
-          if (again) until = Date.now() + WATCH_MAX;
-          this.#watch = 'watching';
-          const st = await api<SystemStatus>('GET', '/system/status');
-          if (epoch !== sessionEpoch) return;
-          await this.loadFeeds();
-          if (epoch !== sessionEpoch) return;
-          // a watch asked for while this round ran gets a round of its own, whatever the queue says
-          const newer = this.#asked();
-          if (!(again || newer || st.fetching + st.queued > 0)) break;
-          if (!newer && Date.now() >= until) break;
-        }
-        if (epoch === sessionEpoch) await this.loadCounters();
-      } catch {
-        // signed out or offline: the next reload catches up
-      } finally {
-        if (epoch === sessionEpoch) {
-          asked = this.#asked();
-          this.#watch = 'idle';
-        }
-      }
-      // asked for while the counters were read (or after the last round): it must not be lost to the `idle`
-      if (asked && epoch === sessionEpoch) this.watchFetches();
-    })();
+    this.#watch.start();
   }
+
+  /** Unsubscribed feeds: gone from the list now, and from any list that was requested before they went (model/tombstones.ts). */
+  #gone = new Map<number, number>();
 
   /** Replace one feed in place (after an edit or a refresh). A late answer never brings back an unsubscribed feed. */
   putFeed(f: Feed): void {
@@ -127,40 +104,43 @@ class Data {
     else this.feeds.push(f);
   }
 
-  /** Replace several feeds (a bulk change); an unsubscribed one stays gone. */
+  /** Replace several feeds (a bulk change); an unsubscribed one stays gone and never replaces a new one under its id. */
   putFeeds(updates: Feed[]): void {
     this.feeds = merged(this.feeds, updates, this.#gone);
   }
 
   /**
-   * Feeds the server just created. One that took the id of an unsubscribed feed is told apart by its `created_at`
-   * (see `tombstones.ts`); only a feed with the very same identity, which no answer can tell from the old one, is let in.
+   * Feeds this page just subscribed (added, subscribed again). The server reuses the id of the newest feed once it is
+   * gone: these are new whatever went under their ids before, even within the same second.
    */
-  addFeeds(created: Feed[]): void {
-    for (const f of created) if (blocks(this.#gone, f)) this.#gone.delete(f.id);
-    this.putFeeds(created);
+  addFeeds(list: Feed[]): void {
+    for (const f of list) this.#gone.delete(f.id);
+    this.putFeeds(list);
+  }
+  addFeed(f: Feed): void {
+    this.addFeeds([f]);
   }
 
-  /** Unsubscribed feeds: gone from the list now, and from any list that was requested before they went. */
-  #gone = new Map<number, number>();
+  /** A list newer than every unsubscribe is coming (after an import): nothing in it is to be dropped. */
+  clearGone(): void {
+    this.#gone.clear();
+  }
+
   removeFeeds(feeds: readonly Feed[]): void {
-    for (const f of feeds) this.#gone.set(f.id, f.created_at);
+    bury(this.#gone, feeds);
     this.feeds = live(this.feeds, this.#gone);
+    // an unsaved public page form forgets them: their ids may be handed out again
+    drafts.revise('public', (f) => withoutFeeds(f, feeds.map((x) => x.id)));
   }
 
-  // Lists are reloaded from several places (a refresh, the fetch watcher, a dialog): the newest request wins.
-  #feedLoads = latest();
-  #counterLoads = latest();
-
+  // Lists are reloaded from several places (a refresh, the fetch watcher, a dialog): the newest request of each
+  // part wins, and an older answer or failure changes nothing (createShared).
   async loadFolders(): Promise<void> {
     await this.#shared.run('folders', () => api<Folder[]>('GET', '/folders'), (value) => (this.folders = value));
   }
 
   async loadFeeds(): Promise<void> {
-    const current = this.#feedLoads.begin();
-    await this.#shared.run('feeds', () => api<Feed[]>('GET', '/feeds'), (feeds) => {
-      if (current()) this.feeds = live(feeds, this.#gone);
-    });
+    await this.#shared.run('feeds', () => api<Feed[]>('GET', '/feeds'), (feeds) => (this.feeds = live(feeds, this.#gone)));
   }
 
   async loadSettings(): Promise<void> {
@@ -168,9 +148,7 @@ class Data {
   }
 
   async loadCounters(): Promise<void> {
-    const current = this.#counterLoads.begin();
     await this.#shared.run('counters', () => api<Counters>('GET', '/counters'), (c) => {
-      if (!current()) return;
       this.unread = c.unread;
       this.starred = c.starred;
       this.feedUnread = Object.fromEntries(c.feeds.map((f) => [f.id, f.unread]));

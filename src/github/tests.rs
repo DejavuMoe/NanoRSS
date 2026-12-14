@@ -239,3 +239,27 @@ async fn backfill_into_a_replaced_feed_is_dropped() {
         store.read(|c| Ok(c.query_row("SELECT url FROM feeds WHERE id = 2", [], |r| r.get(0))?)).await.unwrap();
     assert_eq!(url, "https://other.example/rss");
 }
+
+#[test]
+fn commits_without_a_commit_date_use_the_author_date() {
+    let commit: ApiCommit = serde_json::from_value(serde_json::json!({
+        "html_url": "https://github.com/octo/demo/commit/0123456789abcdef0123456789abcdef01234567",
+        "commit": {
+            "message": "Fix",
+            "author": {"name": "Octo Cat", "date": "2026-10-31T00:00:00Z"},
+            "committer": {"name": "GitHub"}
+        },
+        "author": null
+    }))
+    .unwrap();
+    assert_eq!(commit_entry(commit).unwrap().published_at, parse_time("2026-10-31T00:00:00Z"));
+}
+
+#[test]
+fn secondary_rate_limits_are_recognised() {
+    let body = br#"{"message":"You have exceeded a secondary rate limit. Please wait a few minutes.","documentation_url":"x"}"#;
+    assert!(secondary_limit(body));
+    assert!(secondary_limit(br#"{"message":"API rate limit exceeded for user ID 1."}"#));
+    assert!(!secondary_limit(br#"{"message":"Resource not accessible by integration"}"#));
+    assert!(!secondary_limit(b"rate limit"));
+}

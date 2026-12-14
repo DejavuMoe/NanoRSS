@@ -1,6 +1,7 @@
 <script lang="ts">
   // Command palette (Ctrl/⌘+K): what the reader can already do, plus feeds and folders as jump targets.
   // No article full-text search: the backend has no search API.
+  import { tick } from 'svelte';
   import type { Feed } from '../lib/api/types';
   import { tr } from '../lib/i18n.svelte';
   import { phone, router } from '../lib/router.svelte';
@@ -42,9 +43,10 @@
     shell.close();
     router.navigate(to);
   };
+  // the palette closes (and gives the focus back) first; what the command does next may move the focus itself
   const then = (fn: () => void): (() => void) => () => {
     shell.close();
-    fn();
+    void tick().then(fn);
   };
 
   const commands = $derived.by((): Cmd[] => {

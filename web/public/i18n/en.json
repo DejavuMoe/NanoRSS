@@ -283,7 +283,6 @@
  "保存后可以在列表中测试连接": "After saving, test the connection from the list.",
  "从其他阅读器迁入或迁出订阅": "Move feeds in from or out to another reader.",
  "导入": "Import",
- "选择 OPML 文件": "Choose OPML file",
  "正在导入…": "Importing…",
  "UTF-8 · 最大 2 MiB": "UTF-8 · up to 2 MiB",
  "已存在的订阅会被跳过；导入的订阅会在后台陆续抓取。文件夹按 OPML 中最近的分类创建。": "Existing feeds are skipped and imported ones are fetched in the background. Folders follow the nearest OPML category.",
@@ -542,5 +541,14 @@
  "例如 127.0.0.1 或容器名": "For example 127.0.0.1 or a container name",
  "还没有代理": "No proxies yet",
  "添加代理后，可以在订阅的网络设置里选用它，或在「通用」中设为默认网络": "Once added, a proxy can be chosen as a feed’s network, or as the default network in General",
- "还没有订阅。添加订阅后，可以在这里选择要公开的订阅和文件夹。": "No feeds yet. Once you add some, choose here which feeds and folders to publish."
+ "还没有订阅。添加订阅后，可以在这里选择要公开的订阅和文件夹。": "No feeds yet. Once you add some, choose here which feeds and folders to publish.",
+ "请至少选择一个子源": "Choose at least one source",
+ "登录已过期，请重新登录": "Your session has expired. Please sign in again.",
+ "没有抓取：这个订阅已停用或已删除": "Not fetched: this feed is paused or was removed",
+ "已重新订阅 {n} 个订阅；{skipped} 个 GitHub 仓库订阅需要在「添加订阅」中重新添加": {
+  "one": "Subscribed again to {n} feed; {skipped} GitHub repository feeds have to be added again with “Add feed”",
+  "other": "Subscribed again to {n} feeds; {skipped} GitHub repository feeds have to be added again with “Add feed”"
+ },
+ "无法加载英文界面，请稍后再试": "Couldn’t load the English interface. Please try again later.",
+ "测试失败": "Test failed"
 }

@@ -1,4 +1,4 @@
-// Two guards for async work. Pure: no runes, no DOM (see ./README.md).
+// Two guards for async work. Pure: no runes, no DOM (see ./purity.test.ts).
 
 /**
  * Wrap an action so that it runs one at a time: a call made while it is running joins that run instead of
@@ -9,10 +9,6 @@ export function single<A extends unknown[], R>(fn: (...args: A) => Promise<R>): 
   return (...args) => (running ??= fn(...args).finally(() => (running = null)));
 }
 
-/**
- * Only the latest request may write its answer. `begin()` starts a request and returns `isCurrent`, which turns
- * false as soon as another one begins or `cancel()` is called (a local change made the pending answer stale).
- */
 /**
  * Save the newest value, one request at a time. A value handed over while a save is running waits its turn and
  * is never sent if a newer one arrives first. `save` is told whether its value is still the last one handed
@@ -80,6 +76,10 @@ export function optimistic<T>(io: {
   };
 }
 
+/**
+ * Only the latest request may write its answer. `begin()` starts a request and returns `isCurrent`, which turns
+ * false as soon as another one begins or `cancel()` is called (a local change made the pending answer stale).
+ */
 export function latest(): { begin: () => () => boolean; cancel: () => void } {
   let n = 0;
   return {

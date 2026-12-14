@@ -40,7 +40,8 @@
     open = true;
     openedAt = Date.now();
     await tick();
-    if (!menu) return;
+    // closed again while the list was being drawn (a second press, Esc, a press outside): nothing to show
+    if (!open || !menu) return;
     topLayer(menu, true);
     place(menu, btn);
     reveal();
@@ -94,7 +95,9 @@
         ev.stopPropagation();
         hide();
       } else if (k === 'Tab') {
-        set(active);
+        // Tab picks the highlighted value of a select (as a native one does), but never runs an action of a
+        // menu: tabbing past the bulk bar's menus must not move or reroute anything
+        if (menuLabel == null) set(active);
         hide(false);
         return;
       } else if (printable) {
@@ -155,6 +158,7 @@
           hide();
         }}
         onpointermove={() => (active = i)}
+        onpointerdown={(ev) => ev.preventDefault()}
       >
         <span class="dd-menu__label" lang={o[2]}>{o[1]}</span>{#if menuLabel == null && o[0] === value}<Icon id="check" cls="dd-menu__check" />{/if}
       </div>

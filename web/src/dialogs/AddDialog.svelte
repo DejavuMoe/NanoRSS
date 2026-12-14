@@ -2,6 +2,7 @@
   // Add a subscription: a feed URL or site (discovery, then pick a candidate), or a GitHub repository
   // (detected as you type, with its sub-feeds). One <form> per step; Enter submits.
   import { api, sessionEpoch } from '../lib/api/client';
+  import { latest } from '../lib/model/async.ts';
   import type { Candidate, Feed } from '../lib/api/types';
   import { errorText } from '../lib/errors';
   import { tr, trc } from '../lib/i18n.svelte';
@@ -9,7 +10,7 @@
   import { router } from '../lib/router.svelte';
   import { data } from '../lib/stores/data.svelte';
   import { shell } from '../lib/stores/shell.svelte';
-  import { toast } from '../lib/ui.svelte';
+  import { announce, toast } from '../lib/ui.svelte';
   import { Validator } from '../lib/validate.svelte';
   import Dropdown from '../ui/Dropdown.svelte';
   import Field from '../ui/Field.svelte';
@@ -27,45 +28,74 @@
 
   const v = new Validator();
   let form = $state<HTMLFormElement>();
-  // Typing an address, or the addresses found for it with the one picked: the candidates exist only in `found`.
-  type Stage = { is: 'input' } | { is: 'found'; candidates: Candidate[]; chosen: string };
+  /**
+   * input: typing an address; discovering: looking for feeds at it; found: picking one of the feeds found (they
+   * exist only there); subscribing: the subscription is on its way, from the screen it was asked on.
+   */
+  type Screen = { is: 'input' } | { is: 'found'; candidates: Candidate[]; chosen: string };
+  type Stage = Screen | { is: 'discovering' } | { is: 'subscribing'; from: Screen };
   let stage = $state<Stage>({ is: 'input' });
+  /** What is on screen: a discovery shows the address it looks at, a subscription the screen it was asked on. */
+  const screen = $derived<Screen>(stage.is === 'subscribing' ? stage.from : stage.is === 'discovering' ? { is: 'input' } : stage);
+  const busy = $derived(stage.is === 'discovering' || stage.is === 'subscribing');
   let value = $state('');
   let netOpen = $state(false);
   let kinds = $state<string[]>(['releases']);
+  let kindsMissing = $state(false);
   let folder = $state('');
   let net = $state('inherit');
-  let busy = $state(false);
+  /** Only the discovery of the address as it is now may answer: typing meanwhile makes it stale. */
+  const discovering = latest();
 
   // every open starts fresh
   $effect(() => {
     void shell.addSeq;
+    discovering.cancel();
     stage = { is: 'input' };
     value = '';
     netOpen = false;
     kinds = ['releases'];
+    kindsMissing = false;
     folder = '';
     net = 'inherit';
-    busy = false;
     v.reset();
   });
 
-  const gh = $derived(stage.is === 'input' ? GITHUB_RE.exec(value.trim()) : null);
+  const gh = $derived(screen.is === 'input' ? GITHUB_RE.exec(value.trim()) : null);
   const open = $derived(shell.dialog === 'add');
+
+  /** The address changed: what was found for the old one, or is still being looked for, is about another address. */
+  function typed(): void {
+    if (stage.is === 'discovering' || stage.is === 'found') {
+      discovering.cancel();
+      stage = { is: 'input' };
+    }
+  }
 
   function done(feeds: Feed[], name: string, mine: boolean): void {
     if (mine) shell.close();
-    // the server reuses the id of the newest feed once it is gone: this one is not the unsubscribed feed that had it
+    // the server reuses the id of the newest feed once it is gone: these are new, whatever went under their ids before
     data.addFeeds(feeds);
     void Promise.all([data.loadFeeds(), data.loadCounters()]);
-    toast(name, { label: tr('查看'), run: () => router.navigate(`/feed/${feeds[0]!.id}`) });
+    const first = feeds[0];
+    toast(name, first ? { label: tr('查看'), run: () => router.navigate(`/feed/${first.id}`) } : undefined);
   }
 
   async function submit(ev: SubmitEvent): Promise<void> {
     ev.preventDefault();
     if (busy || !v.check(form)) return;
-    busy = true;
-    const at = stage;
+    // what is asked for, as it is now: the form may change while the answer is on its way
+    const repo = gh ? `${gh[1]}/${gh[2]}` : null;
+    const picked = [...kinds];
+    if (repo && !picked.length) {
+      kindsMissing = true;
+      announce(tr('请至少选择一个子源'), 400);
+      return;
+    }
+    const from = screen;
+    const discovery = !repo && from.is === 'input';
+    // only the discovery of the address as it is now may answer: typing meanwhile cancels it (`typed`)
+    const current = discovery ? discovering.begin() : () => true;
     const where = { folder_id: folderId(folder), ...network(net) };
     // An answer belongs to the dialog that asked. Once that one was closed (and maybe opened again, empty), a
     // subscription still counts, but nothing of the answer is put into the form.
@@ -74,31 +104,35 @@
     const mine = (): boolean => epoch === sessionEpoch && opened === shell.addSeq && shell.dialog === 'add';
     // A discovery answers for the address and route it was asked with: when either was edited meanwhile it is dropped.
     const sent = { url: value.trim(), net };
-    const asked = (): boolean => mine() && value.trim() === sent.url && net === sent.net;
+    const same = (): boolean => value.trim() === sent.url && net === sent.net;
     try {
-      if (gh) {
-        const repo = `${gh[1]}/${gh[2]}`;
-        const feeds = await api<Feed[]>('POST', '/github/repos', { repo, sources: kinds.map((kind) => ({ kind })), ...where });
+      if (repo) {
+        stage = { is: 'subscribing', from };
+        const feeds = await api<Feed[]>('POST', '/github/repos', { repo, sources: picked.map((kind) => ({ kind })), ...where });
         if (epoch !== sessionEpoch) return;
         // repositories are only queued by the server: follow their first fetch
         data.watchFetches();
-        done(feeds, tr('已订阅 {repo} 的 {kinds}', { repo, kinds: KINDS.filter((k) => kinds.includes(k[0])).map((k) => k[1]).join(', ') }), mine());
-      } else if (at.is === 'input') {
+        const names = KINDS.filter((k) => picked.includes(k[0])).map((k) => k[1]).join(', ');
+        done(feeds, tr('已订阅 {repo} 的 {kinds}', { repo, kinds: names }), mine());
+      } else if (discovery) {
+        stage = { is: 'discovering' };
         const r = await api<{ candidates: Candidate[] }>('POST', '/feeds/discover', { url: sent.url, ...network(sent.net) });
-        if (!asked()) return;
-        stage = { is: 'found', candidates: r.candidates, chosen: r.candidates[0]?.url ?? '' };
-      } else {
-        const feed = await api<Feed>('POST', '/feeds', { url: at.chosen, ...where });
+        if (!mine() || !current()) return;
+        stage = same() ? { is: 'found', candidates: r.candidates, chosen: r.candidates[0]?.url ?? '' } : { is: 'input' };
+        return;
+      } else if (from.is === 'found') {
+        stage = { is: 'subscribing', from };
+        const feed = await api<Feed>('POST', '/feeds', { url: from.chosen, ...where });
         if (epoch !== sessionEpoch) return;
         done([feed], tr('已订阅 {name}', { name: feed.title }), mine());
       }
+      if (mine()) stage = { is: 'input' };
     } catch (e) {
-      // a discovery that failed for an address that is no longer in the box says nothing about the one that is
-      if (at.is === 'input' && !gh ? !asked() : !mine()) return;
+      if (!mine() || !current()) return;
       stage = { is: 'input' };
+      // a discovery that failed for an address or route that is no longer the form's says nothing about the one that is
+      if (discovery && !same()) return;
       v.fail('add-url', errorText(e));
-    } finally {
-      if (opened === shell.addSeq) busy = false;
     }
   }
 </script>
@@ -141,16 +175,14 @@
           spellcheck="false"
           required
           bind:value
-          oninput={() => {
-            if (stage.is !== 'input') stage = { is: 'input' };
-          }}
+          oninput={typed}
         />
       </Field>
       {#if gh}
         <p class="detected">
           <Icon id="branch" /><span><Rich text={tr('GitHub 仓库 {repo}')}><strong>{gh[1]}/{gh[2]}</strong></Rich></span>
         </p>
-        <fieldset>
+        <fieldset aria-describedby={kindsMissing ? 'add-kinds-error' : undefined}>
           <legend class="legend">{tr('子源')}</legend>
           <div class="checks-inline">
             {#each KINDS as [k, label] (k)}
@@ -160,17 +192,21 @@
                   name="kinds"
                   value={k}
                   checked={kinds.includes(k)}
-                  onchange={(ev) => (kinds = ev.currentTarget.checked ? [...kinds, k] : kinds.filter((x) => x !== k))}
+                  onchange={(ev) => {
+                    kinds = ev.currentTarget.checked ? [...kinds, k] : kinds.filter((x) => x !== k);
+                    kindsMissing = false;
+                  }}
                 /><span
                   ><Icon id="check" cls="pill__on" /><Icon id="plus" cls="pill__off" />{label}</span
                 ></label
               >
             {/each}
           </div>
+          {#if kindsMissing}<p class="field__error" id="add-kinds-error"><Icon id="alert" /><span>{tr('请至少选择一个子源')}</span></p>{/if}
         </fieldset>
         {@render place()}
-      {:else if stage.is === 'found' && stage.candidates.length === 1}
-        {@const only = stage.candidates[0]!}
+      {:else if screen.is === 'found' && screen.candidates.length === 1}
+        {@const only = screen.candidates[0]!}
         <!-- one address found: nothing to choose, the card says what will be subscribed -->
         <div>
           <p class="legend">{tr('找到这个订阅')}</p>
@@ -181,8 +217,8 @@
           </div>
         </div>
         {@render place()}
-      {:else if stage.is === 'found'}
-        {@const found = stage}
+      {:else if screen.is === 'found'}
+        {@const found = screen}
         <fieldset>
           <legend class="legend">{tr('找到 {n} 个订阅地址，选择一个', { n: found.candidates.length })}</legend>
           <div class="choices">
@@ -210,7 +246,7 @@
       {/if}
     </div>
     <div class="dialog__foot">
-      {#if stage.is === 'found'}
+      {#if screen.is === 'found'}
         <button type="button" class="btn" onclick={() => (stage = { is: 'input' })}>{tr('返回')}</button>{@render primary(trc('verb', '订阅'))}
       {:else}
         <button type="button" class="btn" onclick={() => shell.close()}>{tr('取消')}</button>{@render primary(

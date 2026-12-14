@@ -56,9 +56,12 @@ export function titleWidth(s: string): number {
   return n;
 }
 
-/** A title long enough that the article's heading steps one size down (about four lines at the larger size). */
-export const LONG_TITLE = 120;
-export const isLongTitle = (s: string | null | undefined): boolean => titleWidth(s ?? '') > LONG_TITLE;
+/**
+ * A title long enough that the article's heading steps one size down (about four lines at the larger size). The
+ * public page draws the same headings and counts the same way (`LONG_TITLE` in src/public/mod.rs).
+ */
+const LONG_TITLE = 120;
+export const isLongTitle = (s: string | null | undefined): boolean => titleWidth(s ?? '') >= LONG_TITLE;
 
 const norm = (s: string): string => s.replace(/\s+/g, ' ').trim().toLowerCase();
 

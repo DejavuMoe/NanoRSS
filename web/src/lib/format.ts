@@ -2,6 +2,7 @@
 // spacing rule (a space between Chinese and digits: «4 天前», «12 月 2 日 星期三»), see model/text.ts.
 
 import { i18n, tr } from './i18n.svelte';
+import { dayOf } from './model/dates.ts';
 import { compactCount, spaced } from './model/text.ts';
 
 type Fmt = {
@@ -48,13 +49,11 @@ export function relative(ts: number | null | undefined): string {
 
 export const dateTime = (ts: number | null | undefined): string => (ts == null ? '—' : spaced(f().dtf.format(ts * 1000)));
 
-const dayKey = (ts: number): string => new Date(ts * 1000).toDateString();
-
-/** Day heading in the entry list: 今天 / 昨天 / a weekday date. */
+/** Day heading in the entry list: 今天 / 昨天 / a weekday date (calendar days, see model/dates.ts). */
 export function dayLabel(ts: number): string {
-  const k = dayKey(ts);
-  if (k === dayKey(now())) return tr('今天');
-  if (k === dayKey(now() - 86400)) return tr('昨天');
+  const d = dayOf(ts, now());
+  if (d === 'today') return tr('今天');
+  if (d === 'yesterday') return tr('昨天');
   return spaced(f().df.format(ts * 1000));
 }
 

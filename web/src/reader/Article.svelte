@@ -6,7 +6,7 @@
   import { fileName, isLongTitle } from '../lib/model/text.ts';
   import { tr } from '../lib/i18n.svelte';
   import { data } from '../lib/stores/data.svelte';
-  import { MOD } from '../lib/ui.svelte';
+  import { media, MOD } from '../lib/ui.svelte';
   import Icon from '../ui/Icon.svelte';
   import IconButton from '../ui/IconButton.svelte';
   import Failure from '../ui/Failure.svelte';
@@ -81,8 +81,11 @@
     const cur = at ?? list.find((b) => b === document.activeElement) ?? list.find((b) => b.tabIndex === 0) ?? list[0];
     for (const b of list) b.tabIndex = b === cur ? 0 : -1;
   }
+  // the phone layout hides some of the bar's items (they move to the action bar at the bottom): the one tab stop
+  // has to be an item that is shown, so crossing the breakpoint moves it too
+  const narrow = media('(width < 48em)');
   $effect(() => {
-    void [entry?.id, prev, next, zen, fullBusy];
+    void [entry?.id, prev, next, zen, fullBusy, narrow.current];
     rove();
   });
   function keys(ev: KeyboardEvent): void {
@@ -238,7 +241,8 @@
       {#if entry.enclosures?.length}
         <section class="enclosures">
           <h2>{tr('附件')}</h2>
-          {#each entry.enclosures as x (x.url)}
+          <!-- a feed may list the same file twice: the position keeps the keys apart -->
+          {#each entry.enclosures as x, i (`${i}\u0000${x.url}`)}
             <!-- the file's name first; its type, size and host are notes -->
             {@const name = fileName(x.url)}
             <a class="enclosure" href={x.url} target="_blank" rel="noopener noreferrer"

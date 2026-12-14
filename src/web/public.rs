@@ -126,7 +126,8 @@ pub async fn page(
     if slug == "style.css" {
         return cached(public::STYLE.into(), "text/css; charset=utf-8", false, false, &headers);
     }
-    let before = match query.as_deref().map(parse_before) {
+    // `/p/{slug}?` (an empty query) is the first page.
+    let before = match query.as_deref().filter(|q| !q.is_empty()).map(parse_before) {
         None => None,
         Some(Some(c)) => Some(c),
         Some(None) => return not_found(),
@@ -157,9 +158,7 @@ pub async fn file(
 /// One entry with its neighbours. Titles-only collections have no entry
 /// pages; their titles link to the original instead.
 async fn entry(state: &AppState, slug: String, at: i64, ident: String, headers: &HeaderMap) -> Response {
-    if public::slug_problem(&slug).is_some() && !is_generated(&slug) {
-        return not_found();
-    }
+    let Some(slug) = lookup_slug(slug) else { return not_found() };
     let loaded = state
         .inner
         .store
@@ -199,9 +198,7 @@ async fn render(
     before: Option<(i64, String)>,
     headers: &HeaderMap,
 ) -> Response {
-    if public::slug_problem(&slug).is_some() && !is_generated(&slug) {
-        return not_found();
-    }
+    let Some(slug) = lookup_slug(slug) else { return not_found() };
     let loaded = state
         .inner
         .store
@@ -210,10 +207,7 @@ async fn render(
             let (entries, feeds) = match format {
                 Format::Html => {
                     let before = before.as_ref().map(|(at, id)| (*at, id.as_str()));
-                    (
-                        collections::entries(c, col.id, col.settings.show_content, before, public::HTML_PAGE + 1)?,
-                        Vec::new(),
-                    )
+                    (html_page(c, &col, before)?, Vec::new())
                 }
                 Format::Opml if !col.settings.publish_opml => return Ok(None),
                 Format::Opml => (Vec::new(), collections::feeds(c, col.id)?),
@@ -252,6 +246,41 @@ async fn render(
         Format::Opml => public::opml(&view, &feeds),
     };
     cached(body, format.content_type(), col.settings.noindex, format == Format::Html, headers)
+}
+
+/// The page's entries (one more than [`public::HTML_PAGE`] when an older page follows). The pages together show
+/// the newest `max_items` entries, as the feeds do: the last page stops there.
+fn html_page(
+    c: &rusqlite::Connection,
+    col: &Collection,
+    before: Option<(i64, &str)>,
+) -> anyhow::Result<Vec<PublicEntry>> {
+    let (show, max) = (col.settings.show_content, usize::try_from(col.settings.max_items).unwrap_or(0));
+    let shown = match before {
+        None => 0,
+        Some((at, ident)) => {
+            // How many entries the pages up to the cursor showed: its position in the newest `max` (titles only, so
+            // this stays cheap). A cursor whose entry is gone stands before its whole `sort_at` group, as in
+            // `collections::entries`.
+            let window = collections::entries(c, col.id, ShowContent::Title, None, max)?;
+            match window.iter().position(|e| e.sort_at == at && e.identity == ident) {
+                Some(i) => i + 1,
+                None => window.iter().take_while(|e| e.sort_at > at).count(),
+            }
+        }
+    };
+    let left = max.saturating_sub(shown);
+    if left == 0 {
+        return Ok(Vec::new());
+    }
+    // The look-ahead entry tells that a next page exists, and is only asked for while one can.
+    collections::entries(c, col.id, show, before, left.min(public::HTML_PAGE + 1))
+}
+
+/// The slug as stored (slugs are lowercase; addresses are not case-sensitive), if it can name a collection at all.
+fn lookup_slug(slug: String) -> Option<String> {
+    let slug = slug.to_ascii_lowercase();
+    (public::slug_problem(&slug).is_none() || is_generated(&slug)).then_some(slug)
 }
 
 /// Slugs from [`public::random_slug`] are always valid; this only keeps
@@ -356,6 +385,36 @@ mod tests {
         let later = t0 + Duration::from_secs(61);
         assert!(l.take(newcomer(3_000_000), later).is_ok());
         assert_eq!(len(&l), 1);
+    }
+
+    /// Regression: with every bucket in use, a new client added a bucket anyway (and scanned the whole table for
+    /// each), so many addresses at once grew the map without bound.
+    #[test]
+    fn limiter_never_holds_more_than_max_buckets() {
+        let l = Limiter::default();
+        let t0 = Instant::now();
+        let ip = |i: usize| Some(IpAddr::from(std::net::Ipv6Addr::from(i as u128 + 1)));
+        let len = |l: &Limiter| l.state.lock().unwrap().by_ip.len();
+        // Each client takes a token, so no bucket is full and none can be dropped as idle. Past the cap they share
+        // the overflow bucket, which runs dry: those requests may be refused.
+        for i in 0..MAX_BUCKETS + 2_007 {
+            let _ = l.take(ip(i), t0 + Duration::from_micros(i as u64));
+            assert!(len(&l) <= MAX_BUCKETS, "after client {i}");
+        }
+        let state = l.state.lock().unwrap();
+        // The clients that found room keep their buckets; the later ones got none of their own.
+        assert!(state.by_ip.contains_key(&ip(0)));
+        assert!(!state.by_ip.contains_key(&ip(MAX_BUCKETS + 2_006)));
+        drop(state);
+        // A client still known keeps its state: it is not evicted to make room for itself.
+        let busy = ip(0);
+        let now = t0 + Duration::from_secs(1);
+        let mut granted = 0;
+        while l.take(busy, now).is_ok() {
+            granted += 1;
+        }
+        assert!(granted < 130, "{granted}");
+        assert_eq!(l.take(busy, now), Err(1));
     }
 
     #[test]

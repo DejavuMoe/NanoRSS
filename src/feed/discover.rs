@@ -79,7 +79,9 @@ pub fn icons(html: &str, base: &Url) -> Vec<Url> {
         } else {
             continue;
         };
-        if get("type").is_some_and(|t| t.trim().eq_ignore_ascii_case("image/svg+xml")) {
+        if get("type")
+            .is_some_and(|t| t.split(';').next().unwrap_or_default().trim().eq_ignore_ascii_case("image/svg+xml"))
+        {
             continue;
         }
         let Some(Ok(mut url)) = get("href").map(|h| base.join(h.trim())) else { continue };
@@ -100,48 +102,80 @@ pub fn icons(html: &str, base: &Url) -> Vec<Url> {
     plain
 }
 
+/// The first `<base>` that has an `href` (a `<base target>` before it does not count).
 fn base_href(html: &str, lower: &str) -> Option<String> {
-    let attrs = tags(html, lower, "base").next()?;
-    attrs.into_iter().find(|(k, _)| k == "href").map(|(_, v)| v)
+    tags(html, lower, "base").find_map(|attrs| attrs.into_iter().find(|(k, _)| k == "href").map(|(_, v)| v))
 }
 
-/// Attribute lists of every `<name …>` start tag, outside comments.
+/// Elements whose content is raw text: a `<link>` written inside a script is not a link.
+const RAW_TEXT: [&str; 4] = ["script", "style", "textarea", "title"];
+
+/// Attribute lists of every `<name …>` start tag outside comments and raw text. Tags are read with their quoted
+/// values, so a `>` or a tag inside a value neither ends the tag nor starts another.
 ///
-/// One pass over the page: the next tag opening and the next comment opening are each searched for once and kept
-/// until the scan moves past them. Searching the rest of the page for `<!--` at every tag made a page of many tags
-/// and no comment quadratic.
+/// One pass over the page: every `<`, comment, tag and raw-text body is stepped over once, so a page of many tags
+/// and no comment (or many comments) is scanned in linear time.
 fn tags<'a>(html: &'a str, lower: &'a str, name: &'a str) -> impl Iterator<Item = Vec<(String, String)>> + 'a {
-    let open = format!("<{name}");
     let mut pos = 0;
-    // Absolute position of the next match at or after `pos` (`None` inside: there is none), once searched for.
-    let mut next_tag: Option<Option<usize>> = None;
-    let mut next_comment: Option<Option<usize>> = None;
-    let next = move |cache: &mut Option<Option<usize>>, pos: usize, needle: &str| -> Option<usize> {
-        match *cache {
-            Some(Some(at)) if at >= pos => Some(at),
-            Some(None) => None,
-            _ => {
-                let found = lower[pos..].find(needle).map(|i| pos + i);
-                *cache = Some(found);
-                found
-            }
-        }
-    };
     std::iter::from_fn(move || {
-        loop {
-            let tag = next(&mut next_tag, pos, &open)?;
-            if let Some(comment) = next(&mut next_comment, pos, "<!--").filter(|c| *c < tag) {
-                pos = lower[comment..].find("-->").map_or(lower.len(), |e| comment + e + 3);
+        while let Some(found) = lower[pos..].find('<') {
+            let start = pos + found;
+            let rest = &lower[start..];
+            if let Some(body) = rest.strip_prefix("<!--") {
+                pos = if body.starts_with('>') {
+                    start + 5
+                } else if body.starts_with("->") {
+                    start + 6
+                } else {
+                    body.find("-->").map_or(lower.len(), |e| start + 4 + e + 3)
+                };
                 continue;
             }
-            let start = tag + open.len();
-            let end = lower[start..].find('>').map_or(lower.len(), |e| start + e);
-            pos = end;
-            if lower[start..].starts_with(|c: char| c.is_ascii_whitespace() || c == '/') {
-                return Some(attributes(&html[start..end]));
+            let name_len = rest[1..].find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(rest.len() - 1);
+            let tag = &rest[1..1 + name_len];
+            if tag.is_empty() {
+                pos = start + 1;
+                continue;
+            }
+            let attrs_start = start + 1 + name_len;
+            let end = tag_end(lower, attrs_start);
+            pos = (end + 1).min(lower.len());
+            if RAW_TEXT.contains(&tag) {
+                // Raw text runs to the first matching end tag, whatever is in it.
+                let close = format!("</{tag}");
+                pos = lower[pos..].find(&close).map_or(lower.len(), |e| pos + e);
+            }
+            if tag == name {
+                return Some(attributes(&html[attrs_start..end]));
             }
         }
+        None
     })
+}
+
+/// Position of the `>` that ends a tag whose attributes start at `from` (the end of input if there is none). A
+/// quote opens a value only right after `=`.
+fn tag_end(s: &str, from: usize) -> usize {
+    let mut quote: Option<u8> = None;
+    let mut after_eq = false;
+    for (i, &b) in s.as_bytes().iter().enumerate().skip(from) {
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None => match b {
+                b'>' => return i,
+                b'"' | b'\'' if after_eq => quote = Some(b),
+                b'=' => {
+                    after_eq = true;
+                    continue;
+                }
+                b if b.is_ascii_whitespace() && after_eq => continue,
+                _ => {}
+            },
+        }
+        after_eq = false;
+    }
+    s.len()
 }
 
 /// `name=value` pairs; names lowercased, values entity-decoded.
@@ -177,17 +211,52 @@ fn attributes(s: &str) -> Vec<(String, String)> {
     }
 }
 
+/// Character references in an attribute value: numeric ones (`&#39;`, `&#x27;`) and the common named ones, in any
+/// case. Anything else is left as written.
 fn decode_entities(s: &str) -> String {
     if !s.contains('&') {
         return s.to_owned();
     }
-    s.replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&#x27;", "'")
-        .replace("&apos;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&amp;", "&")
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        rest = &rest[amp..];
+        let decoded = rest[1..].find(';').filter(|&semi| semi <= 32).and_then(|semi| {
+            let name = &rest[1..1 + semi];
+            let c = if let Some(num) = name.strip_prefix('#') {
+                let n = match num.strip_prefix(['x', 'X']) {
+                    Some(hex) => u32::from_str_radix(hex, 16).ok(),
+                    None => num.parse::<u32>().ok(),
+                }?;
+                // NUL and invalid code points read as U+FFFD, as in HTML.
+                Some(char::from_u32(n).filter(|c| *c != '\0').unwrap_or('\u{fffd}'))
+            } else {
+                match name.to_ascii_lowercase().as_str() {
+                    "amp" => Some('&'),
+                    "lt" => Some('<'),
+                    "gt" => Some('>'),
+                    "quot" => Some('"'),
+                    "apos" => Some('\''),
+                    "nbsp" => Some('\u{a0}'),
+                    _ => None,
+                }
+            }?;
+            Some((c, semi + 2))
+        });
+        match decoded {
+            Some((c, len)) => {
+                out.push(c);
+                rest = &rest[len..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 #[cfg(test)]
@@ -248,6 +317,34 @@ mod tests {
         assert!(links("<link", &base).is_empty());
     }
 
+    /// Links in comments (abrupt ones included), scripts and styles are not links; a `>` inside a quoted value does
+    /// not end the tag; every `<base>` is read until one has an `href`.
+    #[test]
+    fn reads_tags_like_a_browser() {
+        let base = Url::parse("https://site.test/a/b").unwrap();
+        let html = r#"<!--><link rel="alternate" type="application/rss+xml" href="/after-abrupt-comment">
+            <script>var s = '<link rel="alternate" type="application/rss+xml" href="/in-script">';</script>
+            <style>/* <link rel=alternate type=application/rss+xml href=/in-style> */</style>
+            <base target="_blank"><base href="https://other.test/x/">
+            <link title="a > b" rel="alternate" type="application/rss+xml" href="rss">"#;
+        let urls: Vec<String> = links(html, &base).into_iter().map(|c| c.url).collect();
+        assert_eq!(urls, ["https://other.test/after-abrupt-comment", "https://other.test/x/rss"]);
+    }
+
+    #[test]
+    fn decodes_character_references() {
+        assert_eq!(decode_entities("a&#38;b&#x26;c&AMP;d&Lt;&gt;&quot;&#39;&apos;"), "a&b&c&d<>\"''");
+        assert_eq!(decode_entities("&unknown; &#xZZ; & &#0;"), "&unknown; &#xZZ; & \u{fffd}");
+        let base = Url::parse("https://site.test/").unwrap();
+        let html = r#"<link rel=alternate type=application/rss+xml href="/f?a=1&#38;b=2" title="&#x4e2d;&#25991;">"#;
+        let got = links(html, &base);
+        assert_eq!(got[0].url, "https://site.test/f?a=1&b=2");
+        assert_eq!(got[0].title.as_deref(), Some("中文"));
+        // an SVG icon is skipped whatever its parameters
+        let html = r#"<link rel=icon type="image/svg+xml; charset=utf-8" href=/i.png><link rel=icon href=/j.png>"#;
+        assert_eq!(icons(html, &base), [Url::parse("https://site.test/j.png").unwrap()]);
+    }
+
     #[test]
     fn stops_at_the_caps() {
         let base = Url::parse("https://site.test/").unwrap();
@@ -264,28 +361,6 @@ mod tests {
         assert_eq!(got[MAX_CANDIDATES - 1].url, format!("https://site.test/f{}", MAX_CANDIDATES - 1));
         let icons: Vec<String> = icons(&html, &base).into_iter().map(String::from).collect();
         assert_eq!(icons, ["https://site.test/i0.png", "https://site.test/i1.png", "https://site.test/i2.png"]);
-    }
-
-    /// The scanner as it was before it became one pass: it searched the rest of the page for `<!--` at every tag.
-    /// Kept as the reference the one-pass scanner must agree with.
-    fn tags_reference(html: &str, name: &str) -> Vec<Vec<(String, String)>> {
-        let lower = html.to_ascii_lowercase();
-        let open = format!("<{name}");
-        let (mut pos, mut out) = (0, Vec::new());
-        loop {
-            let rest = &lower[pos..];
-            let Some(tag) = rest.find(&open) else { return out };
-            if let Some(comment) = rest.find("<!--").filter(|c| *c < tag) {
-                pos += comment + rest[comment..].find("-->").map_or(rest.len() - comment, |e| e + 3);
-                continue;
-            }
-            let start = pos + tag + open.len();
-            let end = lower[start..].find('>').map_or(lower.len(), |e| start + e);
-            pos = end;
-            if lower[start..].starts_with(|c: char| c.is_ascii_whitespace() || c == '/') {
-                out.push(attributes(&html[start..end]));
-            }
-        }
     }
 
     /// A page of 10,000 tags and no comment (and one of 10,000 comments before its only link) is scanned in linear
@@ -372,8 +447,9 @@ mod tests {
             proptest::prop_assert_eq!(&found, &links(&html, &base));
             let lower = html.to_ascii_lowercase();
             for name in ["link", "base"] {
-                let got: Vec<_> = tags(&html, &lower, name).collect();
-                proptest::prop_assert_eq!(got, tags_reference(&html, name), "<{}> in {:?}", name, html);
+                // Every tag found starts at a `<name`, and comments, raw text and quoted values only hide some.
+                let found = tags(&html, &lower, name).count();
+                proptest::prop_assert!(found <= lower.matches(&format!("<{name}")).count(), "<{}> in {:?}", name, html);
             }
 
             let icons = icons(&html, &base);

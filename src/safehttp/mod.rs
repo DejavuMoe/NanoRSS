@@ -9,8 +9,9 @@
 //!   for those routes only URL-level checks apply and the proxy is the
 //!   private-network boundary (the UI says so).
 //! * A failing proxy is an error. There is never a silent direct fallback.
-//! * Redirects are followed manually (at most [`MAX_REDIRECTS`]); request
-//!   headers are dropped once a hop leaves the original origin. The
+//! * Redirects are followed manually (at most [`MAX_REDIRECTS`]), within one
+//!   deadline for the whole chain; request headers but `Accept` and
+//!   `User-Agent` are dropped once a hop leaves the original origin. The
 //!   decompressed body is capped while streaming.
 
 mod addr;
@@ -19,7 +20,7 @@ mod resolver;
 mod tests;
 pub mod ua;
 
-pub use addr::{Cidr, DEFAULT_PORTS, Denied, Policy};
+pub use addr::{Cidr, DEFAULT_PORTS, Denied, MAX_URL_LEN, Policy};
 
 use reqwest::header::{self, HeaderMap, HeaderValue};
 use reqwest::{Client, StatusCode};
@@ -32,6 +33,11 @@ use std::time::Duration;
 use url::Url;
 
 pub const MAX_REDIRECTS: usize = 3;
+/// Body kept of an error response (not 2xx): enough for a message, never enough to hide its status behind
+/// [`Error::BodyTooLarge`].
+const ERROR_BODY: usize = 64 << 10;
+/// Most memory reserved up front from a `Content-Length`, which the server may not honour.
+const INITIAL_CAPACITY: usize = 64 << 10;
 
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -124,7 +130,8 @@ pub enum Route<'a> {
 pub struct Request {
     pub url: Url,
     /// Extra headers (conditional GET, Accept, Authorization, ...). All of
-    /// them are dropped as soon as a redirect leaves the original origin.
+    /// them but `Accept` are dropped as soon as a redirect leaves the original
+    /// origin.
     pub headers: HeaderMap,
     /// Sent instead of the default `User-Agent`. Unlike `headers` it is kept
     /// across origins: it says who is asking and is no secret.
@@ -258,7 +265,13 @@ impl SafeHttp {
         Ok(client)
     }
 
+    /// One request and its redirects, all within [`Options::timeout`].
     pub async fn get(&self, route: Route<'_>, req: Request) -> Result<Fetched, Error> {
+        let deadline = tokio::time::Instant::now() + self.opts.timeout;
+        tokio::time::timeout_at(deadline, self.follow(route, req)).await.map_err(|_| Error::Timeout)?
+    }
+
+    async fn follow(&self, route: Route<'_>, req: Request) -> Result<Fetched, Error> {
         let client = self.client(route)?;
         let origin = req.url.origin();
         let mut url = req.url;
@@ -287,16 +300,23 @@ impl SafeHttp {
                 if hops == MAX_REDIRECTS {
                     return Err(Error::TooManyRedirects);
                 }
-                let next = resp
+                let mut next = resp
                     .headers()
                     .get(header::LOCATION)
                     .and_then(|v| v.to_str().ok())
                     .and_then(|loc| url.join(loc).ok())
                     .ok_or(Error::BadRedirect)?;
+                // A fragment is the client's business: never sent, and never part of a URL we store.
+                next.set_fragment(None);
                 permanent &= matches!(status.as_u16(), 301 | 308);
                 if next.origin() != origin {
+                    // Credentials, validators and cookies belong to the first origin. What we accept and who is
+                    // asking are no secret, and the same on every hop.
+                    let accept = extra.remove(header::ACCEPT);
                     extra.clear();
-                    // Who is asking is no secret, and the same on every hop.
+                    if let Some(a) = accept {
+                        extra.insert(header::ACCEPT, a);
+                    }
                     if let Some(ua) = &user_agent {
                         extra.insert(header::USER_AGENT, ua.clone());
                     }
@@ -306,7 +326,12 @@ impl SafeHttp {
                 continue;
             }
             let headers = resp.headers().clone();
-            let body = read_capped(resp, limit, req.truncate).await?;
+            // An error page is read only as far as a message goes: a long 429 or 503 must still say so.
+            let body = if status.is_success() {
+                read_capped(resp, limit, req.truncate).await?
+            } else {
+                read_capped(resp, limit.min(ERROR_BODY), true).await?
+            };
             return Ok(Fetched { status, headers, url, permanent_redirect: hops > 0 && permanent, body });
         }
     }
@@ -335,8 +360,9 @@ fn build_client(
         let host = if p.host.contains(':') { format!("[{}]", p.host) } else { p.host.clone() };
         let mut px = reqwest::Proxy::all(format!("{}://{host}:{}", p.scheme.as_str(), p.port))
             .map_err(|e| Error::Proxy(error_chain(&e)))?;
-        if let Some(user) = &p.username {
-            px = px.basic_auth(user, p.password.as_deref().unwrap_or_default());
+        // A password alone is still a credential (an empty user name).
+        if p.username.is_some() || p.password.is_some() {
+            px = px.basic_auth(p.username.as_deref().unwrap_or_default(), p.password.as_deref().unwrap_or_default());
         }
         builder = builder.proxy(px);
     }
@@ -350,7 +376,7 @@ async fn read_capped(mut resp: reqwest::Response, limit: usize, truncate: bool) 
     if declared > limit as u64 && !truncate {
         return Err(too_large);
     }
-    let mut body = Vec::with_capacity(declared.min(limit as u64) as usize);
+    let mut body = Vec::with_capacity(declared.min(limit.min(INITIAL_CAPACITY) as u64) as usize);
     while let Some(chunk) = resp.chunk().await.map_err(classify)? {
         let room = limit - body.len();
         if chunk.len() > room {

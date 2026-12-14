@@ -13,5 +13,6 @@ export const entries = $state(
     starred: (delta) => data.adjustStarred(delta),
     recount: () => data.loadCounters(),
     markReadOnOpen: () => data.settings?.mark_read_on_open ?? true,
+    folderOf: (feedId) => data.feedById.get(feedId)?.folder_id,
   }),
 );

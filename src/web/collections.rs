@@ -195,9 +195,7 @@ pub async fn update(
             if let Err(e) = check_member_ids(tx, body.feed_ids.as_deref(), body.folder_ids.as_deref())? {
                 return Ok(Err(e));
             }
-            if settings != current.settings {
-                col::update(tx, id, &settings, now)?;
-            }
+            // Every check comes before the first write: an `Ok(Err(_))` commits what was already written.
             let new_slug = match slug {
                 Some(s) if s == current.slug => None,
                 Some(s) if col::slug_taken(tx, &s, Some(id))? => {
@@ -207,6 +205,9 @@ pub async fn update(
                 None if body.rotate_slug => Some(public::random_slug()),
                 None => None,
             };
+            if settings != current.settings {
+                col::update(tx, id, &settings, now)?;
+            }
             if let Some(s) = new_slug {
                 col::set_slug(tx, id, &s, now)?;
             }

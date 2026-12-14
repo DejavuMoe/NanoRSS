@@ -122,8 +122,15 @@ impl Sanitizer {
             .set_tag_attribute_value("img", "loading", "lazy")
             .set_tag_attribute_value("img", "referrerpolicy", "no-referrer")
             .attribute_filter(|element, attribute, value| {
+                // `mailto:` is a link target, nothing else: an image or video cannot load it. Only URL attributes
+                // are judged; `alt="mailto: me"` is text.
+                let url_attribute = matches!(attribute, "href" | "src" | "poster" | "cite");
                 let mailto = value.trim_start().get(..7).is_some_and(|p| p.eq_ignore_ascii_case("mailto:"));
-                if mailto && !(element == "a" && attribute == "href") { None } else { Some(Cow::Borrowed(value)) }
+                if url_attribute && mailto && !(element == "a" && attribute == "href") {
+                    None
+                } else {
+                    Some(Cow::Borrowed(value))
+                }
             })
             .strip_comments(true);
         Self { builder, base: None }
@@ -159,8 +166,13 @@ const IMG_SET: &str = r#" loading="lazy" referrerpolicy="no-referrer">"#;
 /// attribute value `"` is `&quot;`. Swapping two attributes changes nothing else.
 const IMG_SET_SWAPPED: &str = r#" referrerpolicy="no-referrer" loading="lazy">"#;
 
-/// Escape plain text for embedding in HTML, keeping paragraph breaks.
+/// Escape plain text for embedding in HTML, keeping paragraph breaks (`\r\n` and `\r` line ends count too).
 pub fn text_to_html(text: &str) -> String {
+    let text = if text.contains('\r') {
+        Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        Cow::Borrowed(text)
+    };
     let escaped = escape(text.trim());
     escaped
         .split("\n\n")
@@ -205,9 +217,165 @@ static TEXT: LazyLock<Builder<'static>> = LazyLock::new(|| {
 });
 
 /// Plain text of an HTML fragment, whitespace collapsed, at most `max` chars. Only the first [`TEXT_INPUT_BYTES`]
-/// of `html` are read.
+/// of `html` are read, after scripts, styles, inline SVG and comments are taken out: a page that starts with 64 KiB
+/// of script still has a summary.
 pub fn text(html: &str, max: usize) -> String {
-    text_unbounded(prefix(html, TEXT_INPUT_BYTES), max)
+    if html.len() <= TEXT_INPUT_BYTES {
+        return text_unbounded(html, max);
+    }
+    let stripped = strip_inert_until(html, TEXT_INPUT_BYTES);
+    text_unbounded(prefix(&stripped, TEXT_INPUT_BYTES), max)
+}
+
+/// Elements whose content no reader shows. `svg` is not raw text, but nothing in it is article text.
+const INERT: [&str; 3] = ["script", "style", "svg"];
+
+/// `html` without comments, scripts, styles and inline SVG. Readers drop them anyway, but only after they became
+/// part of a DOM; on real pages they are often most of the bytes. Like an HTML parser, a script or style ends at the
+/// first matching end tag, whatever is in between; tags are read with their quoted attribute values, so a `>` or a
+/// `<script>` inside a value neither ends nor starts anything, and nested SVG ends at its own end tag.
+pub fn strip_inert(html: &str) -> String {
+    strip_inert_until(html, usize::MAX)
+}
+
+/// [`strip_inert`], stopping once at least `max` bytes are kept (the result may run past `max`; cut it with
+/// [`prefix`]).
+pub fn strip_inert_until(html: &str, max: usize) -> String {
+    let mut out = String::with_capacity(html.len().min(max.saturating_add(1)));
+    let mut copied = 0;
+    let mut at = 0;
+    while let Some(found) = html[at..].find('<') {
+        let start = at + found;
+        if out.len() + (start - copied) >= max {
+            break;
+        }
+        let rest = &html[start..];
+        let end = if rest.starts_with("<!--") {
+            comment_end(html, start)
+        } else if let Some(name) = INERT.iter().find(|n| opens(rest, n)) {
+            let open_end = tag_end(html, start);
+            if *name == "svg" {
+                if html[..open_end].ends_with("/>") { open_end } else { svg_end(html, open_end) }
+            } else {
+                closing(html, open_end, name).unwrap_or(html.len())
+            }
+        } else if starts_tag(rest) {
+            // Some other tag: step over it whole, quoted values included.
+            at = tag_end(html, start);
+            continue;
+        } else {
+            at = start + 1;
+            continue;
+        };
+        out.push_str(&html[copied..start]);
+        copied = end;
+        at = end;
+    }
+    let room = max.saturating_sub(out.len());
+    out.push_str(prefix(&html[copied..], room));
+    out
+}
+
+/// Does `rest` start a start or end tag (`<a`, `</a`)?
+fn starts_tag(rest: &str) -> bool {
+    let b = rest.as_bytes();
+    let name = if b.get(1) == Some(&b'/') { 2 } else { 1 };
+    b.get(name).is_some_and(u8::is_ascii_alphabetic)
+}
+
+/// Just after the comment that starts at `start` (`<!--`), with HTML's abrupt endings `<!-->` and `<!--->`.
+fn comment_end(html: &str, start: usize) -> usize {
+    let body = &html[start + 4..];
+    if body.starts_with('>') {
+        start + 5
+    } else if body.starts_with("->") {
+        start + 6
+    } else {
+        body.find("-->").map_or(html.len(), |i| start + 4 + i + 3)
+    }
+}
+
+/// Just after the tag that starts at `start`. A quote opens a value only right after `=` (as in HTML): an
+/// apostrophe in an unquoted value or a name does not swallow the rest of the page.
+fn tag_end(html: &str, start: usize) -> usize {
+    let mut quote: Option<u8> = None;
+    let mut after_eq = false;
+    for (i, &b) in html.as_bytes().iter().enumerate().skip(start + 1) {
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None => match b {
+                b'>' => return i + 1,
+                b'"' | b'\'' if after_eq => quote = Some(b),
+                b'=' => {
+                    after_eq = true;
+                    continue;
+                }
+                b' ' | b'\t' | b'\n' | b'\r' | b'\x0c' if after_eq => continue,
+                _ => {}
+            },
+        }
+        after_eq = false;
+    }
+    html.len()
+}
+
+/// Just after the `</svg>` that closes the one opened before `from`, counting nested `<svg>` elements.
+fn svg_end(html: &str, from: usize) -> usize {
+    let mut depth = 1usize;
+    let mut at = from;
+    while let Some(found) = html[at..].find('<') {
+        let start = at + found;
+        let rest = &html[start..];
+        if rest.starts_with("<!--") {
+            at = comment_end(html, start);
+        } else if opens(rest, "svg") {
+            at = tag_end(html, start);
+            if !html[..at].ends_with("/>") {
+                depth += 1;
+            }
+        } else if rest.len() >= 5
+            && rest.as_bytes()[2..5].eq_ignore_ascii_case(b"svg")
+            && rest.starts_with("</")
+            && rest.as_bytes().get(5).is_none_or(|c| !c.is_ascii_alphanumeric())
+        {
+            at = tag_end(html, start);
+            depth -= 1;
+            if depth == 0 {
+                return at;
+            }
+        } else if starts_tag(rest) {
+            at = tag_end(html, start);
+        } else {
+            at = start + 1;
+        }
+    }
+    html.len()
+}
+
+/// Does `rest` start with the start tag `<name` (any case), followed by the end of the name?
+fn opens(rest: &str, name: &str) -> bool {
+    let b = rest.as_bytes();
+    b.len() > name.len() + 1
+        && b[1..=name.len()].eq_ignore_ascii_case(name.as_bytes())
+        && matches!(b[name.len() + 1], b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r' | b'\x0c')
+}
+
+/// Just after the first end tag `</name ...>` (any case) at or after `from`.
+fn closing(html: &str, from: usize, name: &str) -> Option<usize> {
+    let mut at = from;
+    while let Some(found) = html[at..].find("</") {
+        let start = at + found;
+        let b = &html.as_bytes()[start + 2..];
+        if b.len() >= name.len()
+            && b[..name.len()].eq_ignore_ascii_case(name.as_bytes())
+            && b.get(name.len()).is_none_or(|c| !c.is_ascii_alphanumeric())
+        {
+            return Some(html[start..].find('>').map_or(html.len(), |i| start + i + 1));
+        }
+        at = start + 2;
+    }
+    None
 }
 
 /// [`text`] over the whole input, for a caller that keeps far more than a summary and has bounded the input itself.
@@ -428,7 +596,76 @@ mod tests {
             proptest::prop_assert!(html.len() > TEXT_INPUT_BYTES);
             let out = text(&html, SUMMARY);
             proptest::prop_assert!(out.chars().count() <= SUMMARY, "{}", out.chars().count());
-            proptest::prop_assert_eq!(&out, &text_unbounded(prefix(&html, TEXT_INPUT_BYTES), SUMMARY));
+            let stripped = strip_inert(&html);
+            proptest::prop_assert_eq!(&out, &text_unbounded(prefix(&stripped, TEXT_INPUT_BYTES), SUMMARY));
+        }
+    }
+
+    /// A page whose first 64 KiB are script and style still has a summary: they are taken out before the cut.
+    #[test]
+    fn inert_markup_does_not_use_up_the_text_budget() {
+        let html = format!(
+            "<script>{}</script><style>{}</style><!-- {} --><p>The real text.</p>",
+            "x();".repeat(TEXT_INPUT_BYTES / 4),
+            "p{}".repeat(TEXT_INPUT_BYTES / 3),
+            "c".repeat(TEXT_INPUT_BYTES)
+        );
+        assert!(html.len() > 3 * TEXT_INPUT_BYTES);
+        assert_eq!(text(&html, SUMMARY), "The real text.");
+    }
+
+    /// `mailto:` only matters in URL attributes: text attributes that happen to start with it are kept.
+    #[test]
+    fn mailto_is_judged_in_url_attributes_only() {
+        let out =
+            html(r#"<img src="/a.png" alt="mailto: the author" title="mailto:x"><q cite="mailto:x">q</q>"#, &base());
+        assert!(out.contains(r#"alt="mailto: the author""#), "{out}");
+        assert!(out.contains(r#"title="mailto:x""#), "{out}");
+        assert!(!out.contains("cite="), "{out}");
+    }
+
+    /// Text with Windows or old Mac line ends keeps its paragraphs and line breaks.
+    #[test]
+    fn text_to_html_reads_every_line_end() {
+        assert_eq!(text_to_html("one\r\n\r\ntwo\r\nthree"), "<p>one</p><p>two<br>three</p>");
+        assert_eq!(text_to_html("a\r\rb"), "<p>a</p><p>b</p>");
+    }
+
+    #[test]
+    fn inert_markup_is_found_by_a_tag_reader() {
+        let cases = [
+            // a `<script>` or `>` inside a quoted value starts and ends nothing
+            (r#"<a title="<script>">x</a><p>y</p>"#, r#"<a title="<script>">x</a><p>y</p>"#),
+            (r#"<div data-x="a>b"><script>s</script>z</div>"#, r#"<div data-x="a>b">z</div>"#),
+            (r#"<svg title='a>b'><path/></svg>after"#, "after"),
+            // an apostrophe in an unquoted value is no quote
+            ("<p class=it's>a</p><script>x</script>b", "<p class=it's>a</p>b"),
+            // HTML's abrupt comments
+            ("<!-->kept<!--->kept2<!---->kept3", "keptkept2kept3"),
+            // nested SVG ends at its own end tag
+            ("<svg><svg></svg><p>inside</p></svg><p>after</p>", "<p>after</p>"),
+            ("<svg><svg/><g></g></svg>x", "x"),
+        ];
+        for (input, want) in cases {
+            assert_eq!(strip_inert(input), want, "{input}");
+        }
+    }
+
+    proptest::proptest! {
+        /// Stopping early keeps exactly the start of what the whole pass keeps.
+        #[test]
+        fn stripping_until_a_limit_is_a_prefix(
+            tokens in proptest::collection::vec(proptest::sample::select(vec![
+                "<p>", "</p>", "text", "中", "<script>", "</script>", "<svg>", "</svg>", "<!--", "-->", "\"", "'",
+                "=", ">", "<a href=\"x>y\">", "<style>", "</style>",
+            ]), 0..40),
+            max in 0usize..64,
+        ) {
+            let html = tokens.concat();
+            let whole = strip_inert(&html);
+            let part = strip_inert_until(&html, max);
+            proptest::prop_assert_eq!(prefix(&part, max), prefix(&whole, max));
+            proptest::prop_assert!(whole.len() <= html.len());
         }
     }
 

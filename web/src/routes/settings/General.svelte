@@ -39,7 +39,8 @@
   // proxies page goes back to the saved one: it is not among the choices any more, and a save would be refused.
   function arriving(): SettingsForm {
     const saved = settingsForm(data.settings!);
-    const kept = drafts.kept.general;
+    // a copy: the form on screen is edited, never what waits
+    const kept = drafts.get('general');
     if (kept?.proxy && !known([Number(kept.proxy)], data.proxies).length) kept.proxy = saved.proxy;
     return kept ?? saved;
   }
@@ -81,11 +82,14 @@
   }
   const backup = (): Promise<unknown> =>
     backingUp.run(async () => {
+      const epoch = sessionEpoch;
       try {
-        backedUp = await api<Backup>('POST', '/system/backup');
+        const done = await api<Backup>('POST', '/system/backup');
+        if (epoch !== sessionEpoch) return;
+        backedUp = done;
         announce(tr('已备份'));
       } catch (e) {
-        toast(errorText(e));
+        if (epoch === sessionEpoch) toast(errorText(e));
       }
     });
 </script>
@@ -124,7 +128,12 @@
         ['en', 'English', 'en'],
       ]}
       value={i18n.pref}
-      onchange={(l) => i18n.set(l as LangPref).then(() => announce(tr('界面语言已切换')))}
+      onchange={(l) =>
+        i18n.set(l as LangPref).then(() => {
+          // the catalog could not be read: nothing changed, and the choice shows what is still in use
+          if (i18n.pref === l) announce(tr('界面语言已切换'));
+          else toast(tr('无法加载英文界面，请稍后再试'));
+        })}
     />
   </Srow>
 </Group>

@@ -39,7 +39,7 @@ const escapeXml = (s: string): string =>
   s.replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[c] ?? c);
 
 type Format = 'rss' | 'atom' | 'json';
-type Encoding = 'br' | 'gzip' | 'identity';
+type Encoding = 'gzip' | 'identity';
 
 interface FeedShape {
   index: number;
@@ -67,7 +67,8 @@ export function feedShape(n: number): FeedShape {
     format: n % 10 === 3 ? 'json' : n % 5 === 1 ? 'atom' : 'rss',
     items: large ? 150 : 8 + Math.floor(r() * 43),
     large,
-    encoding: n % 4 === 1 ? 'br' : n % 2 === 0 ? 'gzip' : 'identity',
+    // NanoRSS never asks for brotli (reqwest's `brotli` feature is off), so gzip and plain are what it can get
+    encoding: n % 2 === 0 || n % 4 === 1 ? 'gzip' : 'identity',
     largePages: n % 10 === 3,
   };
 }
@@ -76,7 +77,7 @@ export function feedShape(n: number): FeedShape {
 const changes = (n: number, round: number): boolean => round > 0 && (n + round) % 3 === 0;
 
 const HOUR = 3_600_000;
-const FIXED = { a: ['Local First Weekly', 12], b: ['Quiet Tools', 30] } as const;
+const FIXED = { a: ['Local First Weekly', 12] } as const;
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
   'base64',
@@ -94,8 +95,8 @@ export interface OriginStats {
 export interface Origin {
   port: number;
   url: string;
-  /** Address of a small fixed feed for the browser tests: `a` (Local First Weekly, 12) or `b` (Quiet Tools, 30). */
-  fixed(key: 'a' | 'b'): string;
+  /** Address of a small fixed feed for the browser tests: `a` (Local First Weekly, 12 articles). */
+  fixed(key: 'a'): string;
   /** OPML of feeds 0..count-1 in `folders` folders (every tenth feed without one). */
   opml(count: number, folders: number): string;
   /** Start the next round: about a third of the feeds publish a new article. */
@@ -105,8 +106,6 @@ export interface Origin {
 }
 
 export interface OriginOptions {
-  /** Answer brotli-shaped feeds in brotli when the client accepts it (default); gzip otherwise. */
-  brotli?: boolean;
   /**
    * Spread the numbered feeds over this many hosts, 127.0.1.1 and up (Linux answers on all of 127/8), as real feeds
    * are: NanoRSS fetches at most two at a time from one host. Default 1: everything on 127.0.0.1.
@@ -115,7 +114,6 @@ export interface OriginOptions {
 }
 
 export async function startOrigin(options: OriginOptions = {}): Promise<Origin> {
-  const brotli = options.brotli ?? true;
   const hosts = Math.max(1, options.hosts ?? 1);
   const started = Date.now();
   let round = 0;
@@ -224,7 +222,7 @@ export async function startOrigin(options: OriginOptions = {}): Promise<Origin> 
   }
 
   /** The browser tests' feeds: `count` articles, the newest first, each long enough to scroll. */
-  function fixedFeed(key: 'a' | 'b'): string {
+  function fixedFeed(key: 'a'): string {
     const [title, count] = FIXED[key];
     const items = Array.from({ length: count }, (_, i) => {
       const body = `<p>Article ${i + 1} of ${title}, first paragraph.</p>${'<p>Synthetic text to give the article some height. </p>'.repeat(40)}`;
@@ -243,14 +241,6 @@ export async function startOrigin(options: OriginOptions = {}): Promise<Origin> 
   }
 
   function encode(body: Buffer, shape: Encoding, accept: string): [Buffer, Encoding] {
-    if (shape === 'br' && brotli && /\bbr\b/.test(accept)) {
-      const params = {
-        [zlib.constants.BROTLI_PARAM_QUALITY]: 5,
-        [zlib.constants.BROTLI_PARAM_LGWIN]: 22,
-        [zlib.constants.BROTLI_PARAM_SIZE_HINT]: body.length,
-      };
-      return [zlib.brotliCompressSync(body, { params }), 'br'];
-    }
     if (shape !== 'identity' && /\bgzip\b/.test(accept)) return [zlib.gzipSync(body, { level: 6 }), 'gzip'];
     return [body, 'identity'];
   }
@@ -259,8 +249,8 @@ export async function startOrigin(options: OriginOptions = {}): Promise<Origin> 
     const path = (req.url ?? '/').split('?')[0];
     const accept = String(req.headers['accept-encoding'] ?? '');
     let m: RegExpExecArray | null;
-    if ((m = /^\/fixed\/([ab])\/feed\.xml$/.exec(path))) {
-      res.writeHead(200, { 'Content-Type': 'application/rss+xml; charset=utf-8' }).end(fixedFeed(m[1] as 'a' | 'b'));
+    if ((m = /^\/fixed\/(a)\/feed\.xml$/.exec(path))) {
+      res.writeHead(200, { 'Content-Type': 'application/rss+xml; charset=utf-8' }).end(fixedFeed(m[1] as 'a'));
       return;
     }
     let type = 'text/html; charset=utf-8';

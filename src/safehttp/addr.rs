@@ -167,6 +167,11 @@ impl Default for Policy {
 }
 
 impl Policy {
+    fn allows_loopback(&self) -> bool {
+        self.allowed(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
+            || self.allowed(IpAddr::V6(std::net::Ipv6Addr::LOCALHOST))
+    }
+
     fn allowed(&self, ip: IpAddr) -> bool {
         self.allow_cidrs.iter().any(|c| c.contains(ip))
     }
@@ -218,7 +223,9 @@ impl Policy {
         match url.host() {
             Some(Host::Ipv4(ip)) => self.check_ip(ip.into()),
             Some(Host::Ipv6(ip)) => self.check_ip(ip.into()),
-            Some(Host::Domain(d)) if is_local_name(d) => Err(Denied::LocalName),
+            // `localhost` names resolve to loopback only: refused unless loopback was opened on purpose (the
+            // resolver still checks every address they resolve to).
+            Some(Host::Domain(d)) if is_local_name(d) && !self.allows_loopback() => Err(Denied::LocalName),
             Some(Host::Domain(_)) => Ok(()),
             None => Err(Denied::NoHost),
         }

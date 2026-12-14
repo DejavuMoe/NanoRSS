@@ -49,7 +49,7 @@
 - 不保留空闲 HTTP 连接（`pool_max_idle_per_host(0)`）：同一订阅下次抓取在几十分钟之后，连接池里的连接却一直占着读写缓冲（40 个主机时约 3 MiB）。代价是同一主机的连续请求各自握手。
 - 二次抓取跳过重复清洗（迁移 `0007` `entries.source_hash`）：按原始输入 + 清洗版本计算哈希，命中已入库哈希的条目直接跳过 `ammonia`；摘要抽取限长 64 KiB；公开页 `summary`/`title` 模式不查 `content_html`；裁剪未用 SQLite 扩展（`.cargo/config.toml` `LIBSQLITE3_FLAGS`，保留 JSON1 与 STAT4）及 `reqwest` `brotli` 解码窗口（回退 gzip）。
 
-前端预算按「全部 JS+CSS 的 gzip 总和」计（CI 统计 `dist/assets`，现为 92 KiB）；它从 60 KiB 起，随界面实现几次上调，每次都是在清掉无用代码之后，只能删功能才能压回去时才调，历次数字与取舍见 git 历史。新增前端代码前先量 `dist/assets` 的 gzip 体积；省体积的做法优先于调预算：Vite 不生成 modulepreload polyfill、组件一律按 runes 模式编译、状态模型不依赖 Svelte。
+前端预算按「全部 JS+CSS 的 gzip 总和」计（CI 统计 `dist/assets`，现为 100 KiB）；它从 60 KiB 起，随界面实现与状态模型收口几次上调（2026-12 清理无用图标/文案后，因全量修复前端竞态并将隐式状态机显式化为纯模型从 92 KiB 调至 100 KiB，实测约 95.4 KiB），每次都是在清掉无用代码之后、只能删功能或修复才能压回去时才调，历次数字与取舍见 git 历史。新增前端代码前先量 `dist/assets` 的 gzip 体积；省体积的做法优先于调预算：Vite 不生成 modulepreload polyfill、组件一律按 runes 模式编译、状态模型不依赖 Svelte。
 
 约定：**组件不展开属性**（不用 `{...rest}`），需要透传的属性写进 props 类型，类型检查会拒绝清单之外的属性；Svelte 的通用展开会带上 `<select>`、自定义元素、样式与类名合并等这里用不到的运行时（四个包装控件逐个列出属性后省了约 2.7 KB）。
 
@@ -229,12 +229,14 @@ CREATE TABLE feeds (
   redirect_to      TEXT,                      -- 永久重定向目标（待确认）
   redirect_count   INTEGER NOT NULL DEFAULT 0,-- 连续指向 redirect_to 的次数
   ttl_floor        INTEGER,                   -- 来自 RSS ttl / Cache-Control，秒
-  skip_hours       INTEGER NOT NULL DEFAULT 0,-- 位图 bit0..23
-  skip_days        INTEGER NOT NULL DEFAULT 0,-- 位图 bit0..6（周日=0）
+  skip_hours       INTEGER NOT NULL DEFAULT 0,-- 保留列（历史预留，运行时不再读取）
+  skip_days        INTEGER NOT NULL DEFAULT 0,-- 保留列（历史预留，运行时不再读取）
   error_count      INTEGER NOT NULL DEFAULT 0,
   last_error       TEXT,                      -- 已脱敏
   paused_reason    TEXT,                      -- 自动暂停原因
   -- user_agent    TEXT（0006 迁移）：该订阅自己的 User-Agent；NULL = 跟随全局，见 §5.4
+  -- config_rev    INTEGER NOT NULL DEFAULT 0（0009 迁移）：修改 URL/路由/UA/启停时递增，防在途抓取覆盖并发编辑
+  -- public_salt   TEXT（0009 迁移）：改址/重定向/仓库改名时锁定原 URL，保公开页永久链接与 RSS guid 稳定
   created_at       INTEGER NOT NULL,
   updated_at       INTEGER NOT NULL,
   CHECK ((proxy_mode = 'proxy') = (proxy_id IS NOT NULL))
@@ -355,19 +357,18 @@ CREATE TABLE collection_folders (
 ## 5. 抓取子系统
 
 ### 5.1 调度器
-- 单个 tokio 任务，每 30 s（或被“立即刷新”唤醒）查询 `feeds_due`：`enabled=1 AND next_fetch_at <= now ORDER BY next_fetch_at LIMIT 64`。
-- 已在途的 feed 记于内存 `HashSet` 防重复派发。
-- 并发：全局 `Semaphore(FETCH_CONCURRENCY)` + 每主机 `Semaphore(FETCH_PER_HOST)`（`Mutex<HashMap<host, Arc<Semaphore>>>`，无人持有时回收）；先取主机许可再取全局许可，避免同一主机（如 GitHub）的排队任务占住全局名额；同一订阅在途时不会重复派发，在途标记由 guard 释放（任务 panic 也不会卡住该订阅）。调度循环每 30 s 或任一抓取完成后取出最多 64 个到期订阅。
-- 手动刷新：单 feed 60 s 内最多一次；“全部刷新”只是把 `next_fetch_at` 置为 now。
+- 单个 tokio 任务，每 30 s（或被“立即刷新”唤醒）查询 `feeds_due`：`enabled=1 AND next_fetch_at <= now` 且排除已在 `inflight` 中的订阅，`ORDER BY next_fetch_at LIMIT 64`（避免慢主机队头阻塞其他健康订阅）。
+- 已在途的 feed 记于内存 `HashSet` 防重复派发；新建订阅首抓期间短时延后 `next_fetch_at`，确保由创建请求独占首抓与失败回滚。
+- 并发：全局 `Semaphore(FETCH_CONCURRENCY)` + 每主机 `Semaphore(FETCH_PER_HOST)`（`Mutex<HashMap<host, Arc<Semaphore>>>`，无人持有时回收）；先取主机许可再取全局许可，避免同一主机（如 GitHub）的排队任务占住全局名额；同一订阅在途时不会重复派发，在途标记由 guard 释放（任务 panic 也不会卡住该订阅）。调度循环每 30 s 或任一抓取完成后取出最多 64 个非在途到期订阅。
+- 手动刷新：单 feed 30 s 内最多一次；“全部刷新”只是把 `next_fetch_at` 置为 now。
 
 ### 5.2 下一次抓取时间
 ```
 base     = interval_override ?? settings.default_interval (3600 s)
 observed = 近 14 天有发布时间的条目的到达间隔中位数（≥3 条才启用；无日期条目一律记为抓取时刻，不参与）
 target   = interval_override ?? clamp(observed / 2, 300 s, 86400 s) ?? base
-floor    = max(ttl_floor, Cache-Control max-age, Expires) // 不早于
-next     = now + max(target, floor) ± 10% 抖动（自适应时抖动后仍 ≥ 300 s）
-若落在 skip_hours/skip_days → 推到下一个允许时刻；next ≤ now + 24 h
+floor    = max(ttl_floor, Cache-Control max-age, Expires) // 不早于；no-cache/no-store 覆盖 Expires
+next     = now + clamp(max(target, floor) ± 10% 抖动, max(lo, floor), cap)（自适应时 lo = 300 s，负抖动不击穿 floor）
 ```
 失败：`Retry-After` 最优先；429/503 无该头 → 5 min 起指数退避（×2，上限 6 h）；其他错误同样退避；`error_count ≥ 10` 且最近一次成功 > 7 天 → 自动暂停，写 `paused_reason`，UI 显示。成功 → `error_count = 0`。网络设置变了（默认代理改变、某个代理被编辑）→ 所有启用且出错中的订阅立即重试，不等退避：失败的原因可能已经消失。
 
@@ -559,27 +560,27 @@ Cache-Control: no-store                        (/api/v1/*)
 | GET | `/counters` | 各 feed/folder 未读数、星标数 |
 | GET | `/folders` | |
 | POST | `/folders` | `{ name }` |
-| PATCH | `/folders/{id}` | `{ name?, position? }` |
+| PATCH | `/folders/{id}` | `{ name? }`（排序统一走 `PUT /folders/order`） |
 | PUT | `/folders/order` | `{ ids }`：全部文件夹的完整顺序，单事务写成位置 0..n-1，返回新列表；缺少、未知或重复的 id 返回 422 `invalid_order`，不改任何位置 |
 | DELETE | `/folders/{id}` | 其下 feed 变为未分类 |
-| GET | `/feeds` | 列表（含状态、错误、下次抓取时间；GitHub 子源附 `github: {owner,name,kind,branch,private}`） |
+| GET | `/feeds` | 列表（含 `status: {is, ...}` 结构化健康状态、错误、下次抓取时间；GitHub 子源附 `github: {owner,name,kind,branch,private}`） |
 | POST | `/feeds/discover` | `{ url, proxy_mode?, proxy_id? }` → `{ candidates: [{url,title}] }`；本身是 feed 则返回自身，HTML 页面则解析 `<link rel=alternate>` |
-| POST | `/feeds` | `{ url, folder_id?, proxy_mode, proxy_id?, title? }`；同步抓取一次，失败则不保留并返回 422 `fetch_failed`；重复 URL → 409 |
+| POST | `/feeds` | `{ url, folder_id?, proxy_mode?, proxy_id?, title?, user_agent?, fulltext?, interval?, enabled? }`；默认同步抓取一次（使用所传 UA/代理），失败则不保留并返回 422 `fetch_failed`；`enabled: false` 时跳过首抓直接暂停保存；重复 URL → 409 |
 | GET | `/feeds/{id}` | |
-| PATCH | `/feeds/{id}` | `{ title?, folder_id?, proxy_mode?, proxy_id?, enabled?, interval?, url?, fulltext?, user_agent? }`（`null` 清除）；`user_agent` 为 `null` 或空串表示跟随全局，不合格 → 422 `invalid_user_agent`，改变后立即抓取；恢复启用会清除自动暂停并立即抓取。`url` 只适用于普通订阅（GitHub 子源 → 422 `url_fixed`）：经 `safehttp` 校验（422 `invalid_url`），已被其他订阅使用 → 409 `duplicate`；改动后丢弃旧地址的 ETag / Last-Modified / body hash / 待确认重定向并立即抓取，已有文章保留 |
+| PATCH | `/feeds/{id}` | `{ title?, folder_id?, proxy_mode?, proxy_id?, enabled?, interval?, url?, fulltext?, user_agent? }`（`null` 清除）；仅在值实际变化时触发立即抓取，并在响应中返回 `refetch_scheduled`；`user_agent` 为 `null` 或空串表示跟随全局，不合格 → 422 `invalid_user_agent`；恢复启用会清除自动暂停与旧错误并立即抓取。`url` 只适用于普通订阅（GitHub 子源 → 422 `url_fixed`）：经 `safehttp` 校验（422 `invalid_url`），已被其他订阅使用 → 409 `duplicate`；改动后锁定 `public_salt`、丢弃旧地址的 ETag / Last-Modified / body hash / 图标 / 待确认重定向并立即抓取，已有文章保留 |
 | DELETE | `/feeds/{id}` | |
 | POST | `/feeds/{id}/refresh` | 立即抓取；距上次抓取 < 30 s → 429，正在抓取 → 409 |
 | POST | `/feeds/{id}/test` | `{ url?, proxy_mode?, proxy_id?, user_agent? }`，缺省的项取订阅已保存的值；按这组设置抓取一次并尝试解析，**不修改订阅，也不影响调度**，用于保存前验证。返回 `{ ok, status, elapsed_ms, error, user_agent }`：`ok` 表示拿到了可解析的 Feed；`status` 为 HTTP 状态（网络错误时为 `null`）；`error` 为网络错误或解析失败的原因（仅 HTTP 状态非 2xx 时为 `null`）；`user_agent` 为实际发送的值 |
 | GET | `/feeds/{id}/icon` | 网站图标（§5.6）；没有 → 404。Feed 对象的 `icon` 为图标版本号，没有图标时为 `null` |
 | POST | `/feeds/refresh` | 全部置为到期并唤醒调度器（每 60 s 一次） |
-| PATCH | `/feeds/bulk` | `{ ids: [], folder_id?, proxy_mode?, proxy_id?, enabled? }`（1–1000 个）；单个事务，任一 id 不存在则全部不改（422 `invalid_feed`）；返回更新后的 Feed 数组 |
+| PATCH | `/feeds/bulk` | `{ ids: [], folder_id?, proxy_mode?, proxy_id?, enabled? }`（1–1000 个，自动去重）；单个事务，任一 id 不存在则全部不改（422 `invalid_feed`）；返回更新后的 Feed 数组 |
 | POST | `/feeds/bulk/delete` | `{ ids: [] }` → `{ deleted }`；已不存在的 id 跳过 |
 | POST | `/feeds/bulk/refresh` | `{ ids: [] }` → 202 `{ scheduled }`；只对启用的订阅生效 |
-| GET | `/entries` | `?view=all\|unread\|starred&feed_id&folder_id&cursor&limit(≤100，默认 page_size)&order=desc\|asc` → `{ items, next_cursor, newest_cursor }` |
-| GET | `/entries/{id}` | 含 `content_html`，以及取得过全文时的 `full_html` |
+| GET | `/entries` | `?view=all\|unread\|starred&feed_id&folder_id&cursor&limit(≤100，默认 page_size)&order=desc\|asc` → `{ items, next_cursor, newest_cursor }`（`newest_cursor` 为到达水位令牌，与 `order` 无关） |
+| GET | `/entries/{id}` | 含 `content_html`、`full_html` 与 `fulltext_tried` |
 | POST | `/entries/{id}/fulltext` | 抓取文章网页并提取正文（§5.7），返回带 `full_html` 的条目；没有可用正文 → 422 `no_fulltext` |
 | PATCH | `/entries/{id}` | `{ read?, starred? }` → 204 |
-| POST | `/entries/mark-read` | `{ ids: [] }`（≤ 1000）或 `{ scope: {view,feed_id?,folder_id?}, before?: cursor }`；`before` 含该位置及更旧的条目，客户端传列表的 `newest_cursor`，之后到达的新条目保持未读 |
+| POST | `/entries/mark-read` | `{ ids: [] }`（≤ 1000）或 `{ scope: {view,feed_id?,folder_id?}, before?: cursor }`；`before` 传列表的 `newest_cursor`（到达水位，兼容旧游标），之后到达的新条目（即使发布时间较早）一律保持未读 |
 | GET | `/github/token` | `{ configured, last4, login, state, rate }` |
 | PUT | `/github/token` | `{ token }` → `GET /user` 校验并保存；被拒 → 422 `invalid_token`，GitHub 不可达 → 502 `github_unreachable` |
 | DELETE | `/github/token` | 204 |

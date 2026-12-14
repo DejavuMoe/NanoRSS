@@ -15,7 +15,7 @@
 | 负载与内存 | `e2e/load/memory.ts`（`runs.ts` 连跑三次） | `mise run load`、CI `load` 作业 | 约一分钟的真实用法走完一遍，全程读 `/proc`，三次运行的中位数须满足 `docs/design.md` §1.3 的峰值内存与冷启动预算；流程与假站点见 `e2e/README.md` |
 | 前端 | `web/` | `pnpm check`、CI `web` 作业 | 类型检查与包体预算 |
 | 前端状态模型 | `web/src/lib/model/*.test.ts` | `pnpm test`（`node --test`，无额外依赖）、CI `web` 作业 | 列表 / 文章 / 全文 / 启动阶段 / 页面数据读取的状态迁移与竞态：过期响应不覆盖新状态、乐观更新失败回滚；订阅页的筛选、分组、选择修剪和编辑表单（保存、测试抓取、重新订阅各发送什么）；通用页表单与设置互转；未保存的设置在分区之间保留、回来时去掉已被删除的引用；公开页面表单的改动判断；代理表单保存时密码的三种发送方式 |
-| 样式约束 | `web/src/styles/tokens.test.ts` | `pnpm test`、CI `web` 作业 | 两段暗色调色板完全相同；`app.css` 不出现原始颜色、字重和层级字面值，也不引用未定义的令牌 |
+| 样式与静态约束 | `web/src/styles/tokens.test.ts`、`web/src/lib/i18n.test.ts` | `pnpm test`、CI `web` 作业 | 两段暗色调色板完全相同；`app.css` 不出现原始颜色、字重和层级字面值，也不引用未定义的令牌；公开页调色板与 `tokens.css` 保持一致；`web/index.html` 中所有 SVG 符号均有引用；`en.json` 与源码翻译键及占位符完整对应且无死键 |
 | 架构约束（Rust） | `src/arch_tests.rs` | `cargo test` | 仓库自身的规则：出站 HTTP 只在 `safehttp`、只用 pnpm、Actions 与基础镜像按摘要固定、迁移编号连续并登记、两份 README 结构与链接一致；`clippy.toml` 与 `[lints.clippy]` 禁止生产代码 `unwrap`/`todo`/`dbg!`/`unimplemented` |
 | 架构约束（前端） | `web/src/lib/model/purity.test.ts`、`web/src/lib/html.test.ts`、`web/src/styles/a11y.test.ts` | `pnpm test`、CI `web` 作业 | 状态模型不含 rune、DOM 与 `.svelte` 导入；`{@html}` 只渲染服务端已清洗的字段；忙碌状态只用 `aria-busy`、没有 `.busy` 类。每条规则的校验函数都有一个合成违规用例，证明它确实会拒绝 |
 | 浏览器 | `e2e/tests/`（Playwright，独立的包与锁文件） | `mise run e2e`、CI `e2e` 作业（每个引擎一个作业） | 在 Chromium、Firefox、WebKit 上跑原先发版前人工核对的流程：初始化、添加订阅、键盘阅读、栏不随内容滚动、表单按钮一次点击即响应、文件夹排序与重命名（行高不变）、保存条、未保存的设置在分区之间保留、清除代理密码、手机宽度、退出与登录。每个测试一个全新实例，并行执行 |
@@ -67,7 +67,7 @@
   worker 一个的本机假站点（`lib/origin.ts`）提供。测试之间不共享状态，所以并行、可单独运行；失败时报告附带服务端日志，
   页面里出现未捕获的异常或服务端没有正常退出也算失败。三个引擎是三个并行作业。
 - 负载与内存：`load/memory.ts` 起一个实例、一个假站点和一个本机 SOCKS5 代理，按上表的流程走一遍，逐阶段记录常驻内存、
-  峰值和线程数，写进作业摘要；超出预算即失败。假站点的订阅覆盖 RSS / Atom / JSON Feed、gzip 与 brotli、ETag / 304、
+  峰值和线程数，写进作业摘要；超出预算即失败。假站点的订阅覆盖 RSS / Atom / JSON Feed、gzip、ETag / 304、
   150 条的大订阅和约 1 MiB 的文章页（内联 JSON、SVG、大样式表），第二轮只有三分之一订阅有新文章。
 
 读屏朗读和真机触屏仍然只能人工核对。本地运行见 `e2e/README.md`。

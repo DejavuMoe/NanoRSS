@@ -31,6 +31,9 @@ export class ApiError extends Error {
 
 type Method = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
 
+/** The requests whose 401 is an answer about the request, not about the session. */
+const SIGN_IN_OUT = new Set(['/auth/login', '/auth/logout']);
+
 async function request<T>(method: Method, path: string, body?: BodyInit, contentType?: string): Promise<T> {
   const epoch = sessionEpoch;
   const headers: Record<string, string> = { Accept: 'application/json' };
@@ -54,7 +57,9 @@ async function request<T>(method: Method, path: string, body?: BodyInit, content
     } catch {
       // non-JSON error body
     }
-    if (res.status === 401 && epoch === sessionEpoch && !path.startsWith('/auth/')) onUnauthorized?.();
+    // A 401 means the session is gone, wherever it was asked for (changing the password included). Signing in
+    // and out answer 401 for their own reasons: a wrong password, or no session to end.
+    if (res.status === 401 && epoch === sessionEpoch && !SIGN_IN_OUT.has(path)) onUnauthorized?.();
     const retry = Number(res.headers.get('Retry-After'));
     throw new ApiError(res.status, code, message, Number.isFinite(retry) && retry > 0 ? retry : null);
   }
@@ -67,7 +72,10 @@ export function api<T>(method: Method, path: string, body?: unknown): Promise<T>
     : request<T>(method, path, JSON.stringify(body), 'application/json');
 }
 
-/** POST a raw text body (OPML import). */
-export function apiText<T>(path: string, text: string, contentType: string): Promise<T> {
-  return request<T>('POST', path, text, contentType);
+/**
+ * POST a file as it is (OPML import). Its bytes are sent unread: the server decides what encoding they are in, and
+ * refuses what is not UTF-8 instead of receiving it already mangled into replacement characters.
+ */
+export function apiRaw<T>(path: string, body: Blob, contentType: string): Promise<T> {
+  return request<T>('POST', path, body, contentType);
 }

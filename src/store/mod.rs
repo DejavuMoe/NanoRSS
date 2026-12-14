@@ -23,6 +23,7 @@ use anyhow::{Context, anyhow};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
+use std::thread::JoinHandle;
 use tokio::sync::{Semaphore, oneshot};
 
 pub const DB_FILE: &str = "nanorss.db";
@@ -42,9 +43,24 @@ pub struct Store {
 
 struct Inner {
     path: PathBuf,
-    writer: mpsc::Sender<Job>,
+    /// `None` only while dropping: closing the channel is what ends the writer thread.
+    writer: Option<mpsc::Sender<Job>>,
+    /// Joined when the last `Store` clone goes, so every queued write is done before the process exits.
+    writer_thread: Option<JoinHandle<()>>,
     readers: Mutex<Vec<Connection>>,
-    read_slots: Semaphore,
+    read_slots: Arc<Semaphore>,
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        drop(self.writer.take());
+        if let Some(thread) = self.writer_thread.take() {
+            // A job that held the last clone would otherwise wait for its own thread.
+            if thread.thread().id() != std::thread::current().id() && thread.join().is_err() {
+                tracing::error!("the database writer thread panicked");
+            }
+        }
+    }
 }
 
 impl Store {
@@ -53,12 +69,13 @@ impl Store {
     pub fn open(data_dir: &Path) -> anyhow::Result<Self> {
         std::fs::create_dir_all(data_dir).with_context(|| format!("create data dir {}", data_dir.display()))?;
         let path = data_dir.join(DB_FILE);
-        let fresh = !path.exists();
+        // An empty file is as fresh as a missing one: its header was never written, so auto_vacuum still applies.
+        let fresh = std::fs::metadata(&path).map_or(true, |m| m.len() == 0);
         let mut conn = open_connection(&path, fresh)?;
         migrate::run(&mut conn)?;
 
         let (tx, rx) = mpsc::channel::<Job>();
-        std::thread::Builder::new()
+        let writer_thread = std::thread::Builder::new()
             .name("db-writer".into())
             .spawn(move || {
                 let mut conn = conn;
@@ -77,9 +94,10 @@ impl Store {
         Ok(Self {
             inner: Arc::new(Inner {
                 path,
-                writer: tx,
+                writer: Some(tx),
+                writer_thread: Some(writer_thread),
                 readers: Mutex::new(Vec::new()),
-                read_slots: Semaphore::new(READERS),
+                read_slots: Arc::new(Semaphore::new(READERS)),
             }),
         })
     }
@@ -101,8 +119,13 @@ impl Store {
             })();
             let _ = done.send(res);
         });
-        self.inner.writer.send(job).map_err(|_| anyhow!("db writer stopped"))?;
+        self.send(job)?;
         result.await.map_err(|_| anyhow!("db writer dropped the job"))?
+    }
+
+    fn send(&self, job: Job) -> anyhow::Result<()> {
+        let writer = self.inner.writer.as_ref().ok_or_else(|| anyhow!("db writer stopped"))?;
+        writer.send(job).map_err(|_| anyhow!("db writer stopped"))
     }
 
     /// Run `f` on the writer connection without a transaction (for
@@ -116,19 +139,22 @@ impl Store {
         let job: Job = Box::new(move |conn| {
             let _ = done.send(f(conn));
         });
-        self.inner.writer.send(job).map_err(|_| anyhow!("db writer stopped"))?;
+        self.send(job)?;
         result.await.map_err(|_| anyhow!("db writer dropped the job"))?
     }
 
-    /// Run a read-only query on a pooled connection.
+    /// Run a read-only query on a pooled connection, inside one read transaction: every statement of `f` sees the
+    /// same snapshot, even while the writer commits in between.
     pub async fn read<R, F>(&self, f: F) -> anyhow::Result<R>
     where
         R: Send + 'static,
         F: FnOnce(&Connection) -> anyhow::Result<R> + Send + 'static,
     {
-        let _slot = self.inner.read_slots.acquire().await?;
+        // Held by the blocking job itself: a cancelled caller must not free the slot while the query still runs.
+        let slot = self.inner.read_slots.clone().acquire_owned().await?;
         let inner = self.inner.clone();
         crate::blocking(move || {
+            let _slot = slot;
             let pooled = inner.readers.lock().unwrap_or_else(|e| e.into_inner()).pop();
             let conn = match pooled {
                 Some(c) => c,
@@ -140,8 +166,16 @@ impl Store {
                     c
                 }
             };
+            conn.execute_batch("BEGIN DEFERRED")?;
             let out = f(&conn);
-            inner.readers.lock().unwrap_or_else(|e| e.into_inner()).push(conn);
+            // Nothing was written: ending the transaction either way only releases the snapshot.
+            let ended = conn.execute_batch("COMMIT").or_else(|_| conn.execute_batch("ROLLBACK"));
+            if ended.is_ok() && conn.is_autocommit() {
+                let mut readers = inner.readers.lock().unwrap_or_else(|e| e.into_inner());
+                if readers.len() < READERS {
+                    readers.push(conn);
+                }
+            }
             out
         })
         .await?
@@ -198,7 +232,9 @@ where
 pub fn is_unique_violation(err: &anyhow::Error) -> bool {
     matches!(
         err.downcast_ref::<rusqlite::Error>(),
-        Some(rusqlite::Error::SqliteFailure(f, _)) if f.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
+        Some(rusqlite::Error::SqliteFailure(f, _))
+            if f.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
+                || f.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY
     )
 }
 
@@ -253,6 +289,74 @@ mod tests {
         }
         let json: String = conn.query_row("SELECT json_object('a', 1)", [], |r| r.get(0)).unwrap();
         assert_eq!(json, r#"{"a":1}"#);
+    }
+
+    /// An empty database file (created by an operator, or left by a failed first start) is treated as fresh.
+    #[test]
+    fn an_empty_file_gets_incremental_auto_vacuum() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(DB_FILE), b"").unwrap();
+        let conn = Store::open(dir.path()).unwrap().connect().unwrap();
+        let auto_vacuum: i64 = conn.query_row("PRAGMA auto_vacuum", [], |r| r.get(0)).unwrap();
+        assert_eq!(auto_vacuum, 2);
+    }
+
+    #[test]
+    fn primary_key_violations_count_as_unique() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE t (k INTEGER PRIMARY KEY, u TEXT UNIQUE); INSERT INTO t VALUES (1, 'a');")
+            .unwrap();
+        for sql in ["INSERT INTO t VALUES (1, 'b')", "INSERT INTO t VALUES (2, 'a')"] {
+            let err = anyhow::Error::from(conn.execute(sql, []).unwrap_err());
+            assert!(is_unique_violation(&err), "{sql}: {err}");
+        }
+        let other = anyhow::Error::from(conn.execute("INSERT INTO nope VALUES (1)", []).unwrap_err());
+        assert!(!is_unique_violation(&other));
+    }
+
+    /// A read sees one snapshot: a write committed between two of its statements is not half visible.
+    #[tokio::test]
+    async fn a_read_is_one_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let writer = store.clone();
+        let (first, second) = store
+            .read(move |c| {
+                let count =
+                    || -> anyhow::Result<i64> { Ok(c.query_row("SELECT count(*) FROM settings", [], |r| r.get(0))?) };
+                let first = count()?;
+                // Another connection commits a row while this read is between statements.
+                let other = writer.connect()?;
+                other.execute("INSERT INTO settings (key, value) VALUES ('x', '1')", [])?;
+                Ok((first, count()?))
+            })
+            .await
+            .unwrap();
+        assert_eq!((first, second), (0, 0));
+        let after = store.read(|c| Ok(c.query_row("SELECT count(*) FROM settings", [], |r| r.get::<_, i64>(0))?));
+        assert_eq!(after.await.unwrap(), 1);
+    }
+
+    /// The pool never keeps more connections than there are read slots, and dropping the last clone waits for the
+    /// writer to finish what was queued.
+    #[tokio::test]
+    async fn the_pool_is_bounded_and_drop_joins_the_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let mut reads = tokio::task::JoinSet::new();
+        for _ in 0..8 {
+            let store = store.clone();
+            reads.spawn(async move { store.read(|c| Ok(c.query_row("SELECT 1", [], |r| r.get::<_, i64>(0))?)).await });
+        }
+        while let Some(r) = reads.join_next().await {
+            assert_eq!(r.unwrap().unwrap(), 1);
+        }
+        assert!(store.inner.readers.lock().unwrap().len() <= READERS);
+        store.write(|tx| Ok(tx.execute("INSERT INTO settings (key, value) VALUES ('k', 'v')", [])?)).await.unwrap();
+        drop(store);
+        let conn = Connection::open(dir.path().join(DB_FILE)).unwrap();
+        let n: i64 = conn.query_row("SELECT count(*) FROM settings", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
     }
 
     #[test]

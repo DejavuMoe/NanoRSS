@@ -1,6 +1,7 @@
 //! OPML 2.0 subscription lists: export, parse and import (one folder level).
 
-use crate::store::feeds::{self, FeedInfo, NewFeed, ProxyMode};
+use crate::safehttp::MAX_URL_LEN;
+use crate::store::feeds::{self, Changes, FeedInfo, NewFeed, ProxyMode};
 use crate::store::folders::{self, Folder};
 use quick_xml::XmlVersion;
 use quick_xml::escape::escape;
@@ -12,19 +13,27 @@ use std::fmt::Write as _;
 pub const MAX_BYTES: usize = 2 << 20;
 pub const MAX_OUTLINES: usize = 5000;
 const TITLE_CHARS: usize = 300;
+/// Namespace of our own outline attribute `nanorss:userTitle="1"`: the title is the owner's, not the feed's.
+pub const NAMESPACE: &str = "https://github.com/DejavuMoe/NanoRSS";
 
 /// One subscription found in an OPML document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outline {
+    /// Whole, up to [`MAX_URL_LEN`]; a longer one is kept one character longer than that, so validation rejects it
+    /// instead of subscribing to a cut-off address.
     pub url: String,
     pub title: Option<String>,
     /// Name of the nearest enclosing category outline.
     pub folder: Option<String>,
+    /// The title was set by the owner (`nanorss:userTitle="1"`): keep it as the feed's own title changes.
+    pub user_title: bool,
 }
 
 pub fn export(folders: &[Folder], feeds: &[FeedInfo], created: i64) -> String {
     let date = httpdate::fmt_http_date(std::time::UNIX_EPOCH + std::time::Duration::from_secs(created.max(0) as u64));
-    let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\">\n<head>\n");
+    let mut out = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\" xmlns:nanorss=\"{NAMESPACE}\">\n<head>\n"
+    );
     let _ =
         writeln!(out, "  <title>NanoRSS subscriptions</title>\n  <dateCreated>{date}</dateCreated>\n</head>\n<body>");
     let feed_line = |out: &mut String, f: &FeedInfo, indent: &str| {
@@ -36,6 +45,9 @@ pub fn export(folders: &[Folder], feeds: &[FeedInfo], created: i64) -> String {
         );
         if let Some(site) = &f.site_url {
             let _ = write!(out, " htmlUrl=\"{}\"", escape(site.as_str()));
+        }
+        if f.user_title.is_some() {
+            out.push_str(" nanorss:userTitle=\"1\"");
         }
         out.push_str("/>\n");
     };
@@ -102,20 +114,25 @@ pub fn parse(body: &[u8]) -> Result<Vec<Outline>, String> {
 struct RawOutline {
     url: Option<String>,
     label: Option<String>,
+    user_title: bool,
 }
 
 fn outline(e: &BytesStart<'_>) -> Result<RawOutline, String> {
-    let (mut url, mut title, mut text) = (None, None, None);
+    let (mut url, mut title, mut text, mut user_title) = (None, None, None, false);
     for attr in e.attributes() {
         let attr = attr.map_err(|e| format!("invalid XML attribute: {e}"))?;
         let key = attr.key.local_name();
         let key = key.as_ref();
-        let slot = if key.eq_ignore_ascii_case("xmlUrl") {
-            &mut url
-        } else if key == "title" {
-            &mut title
-        } else if key == "text" {
-            &mut text
+        let prefixed = attr.key.prefix().is_some();
+        let (slot, limit) = if key.eq_ignore_ascii_case("xmlUrl") && !prefixed {
+            (&mut url, MAX_URL_LEN + 1)
+        } else if key == "title" && !prefixed {
+            (&mut title, TITLE_CHARS)
+        } else if key == "text" && !prefixed {
+            (&mut text, TITLE_CHARS)
+        } else if key == "userTitle" && prefixed {
+            user_title = attr.value.as_ref() == "1";
+            continue;
         } else {
             continue;
         };
@@ -123,10 +140,10 @@ fn outline(e: &BytesStart<'_>) -> Result<RawOutline, String> {
             attr.normalized_value(XmlVersion::Implicit1_0).map_err(|e| format!("invalid XML attribute: {e}"))?;
         let value = value.trim();
         if !value.is_empty() {
-            *slot = Some(value.chars().take(TITLE_CHARS).collect::<String>());
+            *slot = Some(value.chars().take(limit).collect::<String>());
         }
     }
-    Ok(RawOutline { url, label: title.or(text) })
+    Ok(RawOutline { url, label: title.or(text), user_title })
 }
 
 fn push_feed(out: &mut Vec<Outline>, o: RawOutline, parents: &[Option<String>]) -> Result<(), String> {
@@ -135,7 +152,8 @@ fn push_feed(out: &mut Vec<Outline>, o: RawOutline, parents: &[Option<String>]) 
         return Err(format!("more than {MAX_OUTLINES} subscriptions"));
     }
     let folder = parents.iter().rev().find_map(Clone::clone);
-    out.push(Outline { url, title: o.label, folder });
+    let user_title = o.user_title && o.label.is_some();
+    out.push(Outline { url, title: o.label, folder, user_title });
     Ok(())
 }
 
@@ -163,13 +181,22 @@ pub fn import(conn: &Connection, items: &[(String, Outline)], now: i64) -> anyho
             stats.existing += 1;
             continue;
         }
-        let folder_id = match o.folder.as_deref().and_then(folders::clean_name) {
+        let folder_id = match o.folder.as_deref().and_then(folder_name) {
             Some(name) => Some(folders::find_or_create(conn, &name, now)?),
             None => None,
         };
         let title = o.title.clone().unwrap_or_else(|| fallback_title(url));
-        let feed = NewFeed { url: url.clone(), title, folder_id, proxy_mode: ProxyMode::Inherit, proxy_id: None };
-        feeds::insert(conn, &feed, now)?;
+        let feed = NewFeed {
+            url: url.clone(),
+            title: title.clone(),
+            folder_id,
+            proxy_mode: ProxyMode::Inherit,
+            proxy_id: None,
+        };
+        let id = feeds::insert(conn, &feed, now)?;
+        if o.user_title && o.title.is_some() {
+            feeds::update(conn, id, &Changes { user_title: Some(Some(title)), ..Default::default() }, now)?;
+        }
         stats.imported += 1;
     }
     Ok(stats)
@@ -183,6 +210,14 @@ fn fallback_title(url: &str) -> String {
         .and_then(|u| u.host_str().map(|h| h.trim_start_matches('[').trim_end_matches(']').to_owned()))
         .filter(|h| !h.is_empty())
         .unwrap_or_else(|| "(untitled)".to_owned())
+}
+
+/// A category label as a folder name: control characters dropped, cut to the longest name a folder may have.
+/// Another reader's long or odd label still files its feeds together rather than not at all.
+fn folder_name(label: &str) -> Option<String> {
+    let clean: String = label.chars().filter(|c| !c.is_control()).collect();
+    let cut: String = clean.trim().chars().take(folders::MAX_NAME_CHARS).collect();
+    folders::clean_name(&cut)
 }
 
 #[cfg(test)]
@@ -207,6 +242,7 @@ mod tests {
             url: url.into(),
             title: Some(title.into()),
             folder: folder.map(Into::into),
+            user_title: false,
         };
         assert_eq!(
             got,
@@ -234,8 +270,12 @@ mod tests {
             pairs
                 .iter()
                 .map(|(url, title, folder)| {
-                    let o =
-                        Outline { url: (*url).into(), title: Some((*title).into()), folder: folder.map(Into::into) };
+                    let o = Outline {
+                        url: (*url).into(),
+                        title: Some((*title).into()),
+                        folder: folder.map(Into::into),
+                        user_title: false,
+                    };
                     ((*url).to_owned(), o)
                 })
                 .collect()
@@ -288,7 +328,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         let c = store.connect().unwrap();
-        let untitled = |url: &str| (url.to_owned(), Outline { url: url.into(), title: None, folder: None });
+        let untitled =
+            |url: &str| (url.to_owned(), Outline { url: url.into(), title: None, folder: None, user_title: false });
         let items = [
             untitled("https://user:secret@private.example/feed?token=abc123#frag"),
             untitled("https://plain.example/rss.xml"),
@@ -339,7 +380,7 @@ mod tests {
         }
 
         /// The same for documents built from OPML-shaped pieces, which get past the first few checks; every
-        /// subscription found has a non-blank URL of at most 300 characters.
+        /// subscription found has a non-blank URL of bounded length.
         #[test]
         fn opml_shaped_input_never_panics(tokens in proptest::collection::vec(proptest::sample::select(vec![
             "<opml>", "</opml>", "<body>", "</body>", "<outline", " xmlUrl=\"https://x.example/f\"", " XMLURL='u'",
@@ -348,7 +389,7 @@ mod tests {
         ]), 0..40)) {
             if let Ok(list) = parse(tokens.concat().as_bytes()) {
                 for o in list {
-                    proptest::prop_assert!(!o.url.trim().is_empty() && o.url.chars().count() <= TITLE_CHARS);
+                    proptest::prop_assert!(!o.url.trim().is_empty() && o.url.chars().count() <= MAX_URL_LEN + 1);
                 }
             }
         }
@@ -373,7 +414,7 @@ mod tests {
             let c = store.connect().unwrap();
             let items: Vec<(String, Outline)> = items
                 .into_iter()
-                .map(|(url, title, folder)| (url.clone(), Outline { url, title, folder }))
+                .map(|(url, title, folder)| (url.clone(), Outline { url, title, folder, user_title: false }))
                 .collect();
             let first = import(&c, &items, 1).unwrap();
             let distinct: std::collections::HashSet<&str> = items.iter().map(|(u, _)| u.as_str()).collect();
@@ -385,5 +426,70 @@ mod tests {
             proptest::prop_assert_eq!(second, ImportStats { imported: 0, existing: items.len(), failed: vec![] });
             proptest::prop_assert_eq!(snapshot(&c), before);
         }
+    }
+
+    #[test]
+    fn long_urls_are_kept_whole_or_refused() {
+        let long = format!("https://a.test/{}", "x".repeat(400));
+        let huge = format!("https://a.test/{}", "x".repeat(MAX_URL_LEN));
+        let doc = format!(
+            "<opml><body><outline text=\"L\" xmlUrl=\"{long}\"/><outline text=\"H\" xmlUrl=\"{huge}\"/></body></opml>"
+        );
+        let got = parse(doc.as_bytes()).unwrap();
+        assert_eq!(got[0].url, long, "a long address is not cut into another one");
+        assert_eq!(got[1].url.len(), MAX_URL_LEN + 1, "an over-long one stays too long to be accepted");
+    }
+
+    #[test]
+    fn odd_category_names_still_make_folders() {
+        assert_eq!(folder_name(&"n".repeat(150)), Some("n".repeat(folders::MAX_NAME_CHARS)));
+        assert_eq!(folder_name(" Tech\u{7}\tNews "), Some("TechNews".into()));
+        assert_eq!(folder_name("\u{1}\u{2}"), None);
+        assert_eq!(folder_name("   "), None);
+    }
+
+    #[tokio::test]
+    async fn user_titles_survive_a_roundtrip_and_later_fetches() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let c = store.connect().unwrap();
+        let feed = |url: &str| NewFeed {
+            url: url.into(),
+            title: "Theirs".into(),
+            folder_id: None,
+            proxy_mode: ProxyMode::Inherit,
+            proxy_id: None,
+        };
+        let mine = feeds::insert(&c, &feed("https://a.test/feed"), 1).unwrap();
+        feeds::insert(&c, &feed("https://b.test/feed"), 1).unwrap();
+        feeds::update(&c, mine, &Changes { user_title: Some(Some("Mine".into())), ..Default::default() }, 2).unwrap();
+        let xml = export(&folders::list(&c).unwrap(), &feeds::list(&c).unwrap(), 3);
+        assert!(xml.contains(&format!("xmlns:nanorss=\"{NAMESPACE}\"")));
+        assert_eq!(xml.matches("nanorss:userTitle=\"1\"").count(), 1);
+        let parsed = parse(xml.as_bytes()).unwrap();
+        assert_eq!(parsed.iter().filter(|o| o.user_title).count(), 1);
+
+        let dir2 = tempfile::tempdir().unwrap();
+        let store2 = Store::open(dir2.path()).unwrap();
+        let c2 = store2.connect().unwrap();
+        let items: Vec<(String, Outline)> = parsed.into_iter().map(|o| (o.url.clone(), o)).collect();
+        import(&c2, &items, 4).unwrap();
+        // The feed later calls itself something else: only the title that was not the owner's follows.
+        for f in feeds::list(&c2).unwrap() {
+            let state = feeds::fetch_state(&c2, f.id).unwrap().unwrap();
+            let ok = feeds::Success {
+                result: feeds::FetchSuccess::Updated {
+                    meta: feeds::FeedMeta { title: Some("Renamed".into()), ..Default::default() },
+                    validators: feeds::Validators::default(),
+                    body_hash: vec![1],
+                },
+                next_fetch_at: 10,
+                ..Default::default()
+            };
+            assert!(feeds::record_success(&c2, &state, &ok, 5).unwrap());
+        }
+        let titles: Vec<(String, String)> = feeds::list(&c2).unwrap().into_iter().map(|f| (f.url, f.title)).collect();
+        assert!(titles.contains(&("https://a.test/feed".into(), "Mine".into())), "{titles:?}");
+        assert!(titles.contains(&("https://b.test/feed".into(), "Renamed".into())), "{titles:?}");
     }
 }

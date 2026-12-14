@@ -10,7 +10,7 @@
 mod tests;
 
 use crate::feed::{self, sanitize};
-use crate::fetch::{Fetcher, Outcome};
+use crate::fetch::{Fetcher, Outcome, schedule};
 use crate::safehttp::Request;
 use crate::secret::Keyring;
 use crate::store::entries::{self, NewEntry};
@@ -272,6 +272,16 @@ fn header_i64(h: &HeaderMap, name: &str) -> Option<i64> {
     h.get(name)?.to_str().ok()?.trim().parse().ok()
 }
 
+/// A 403 for GitHub's secondary rate limit: no rate headers say so, only the message
+/// ("You have exceeded a secondary rate limit ...").
+fn secondary_limit(body: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    struct Message {
+        message: String,
+    }
+    serde_json::from_slice::<Message>(body).is_ok_and(|m| m.message.to_ascii_lowercase().contains("rate limit"))
+}
+
 fn rate(h: &HeaderMap) -> Option<Rate> {
     Some(Rate {
         limit: header_i64(h, "x-ratelimit-limit")?,
@@ -410,8 +420,8 @@ fn release_entry(r: ApiRelease) -> Option<NewEntry> {
 
 fn commit_entry(c: ApiCommit) -> Option<NewEntry> {
     let title = c.commit.message.lines().next().unwrap_or_default();
-    let at =
-        c.commit.committer.as_ref().or(c.commit.author.as_ref()).and_then(|p| p.date.as_deref()).and_then(parse_time);
+    let date = |p: &Option<ApiPerson>| p.as_ref().and_then(|p| p.date.as_deref()).and_then(parse_time);
+    let at = date(&c.commit.committer).or_else(|| date(&c.commit.author));
     let author = c.author.map(|a| a.login).or_else(|| c.commit.author.and_then(|a| a.name));
     backfill_entry(&c.html_url, title, author, &c.commit.message, at)
 }
@@ -472,11 +482,14 @@ impl GitHub {
             401 => Err(RestError::Unauthorized),
             404 => Err(RestError::NotFound),
             s @ (403 | 429) => {
-                let retry = header_i64(&fetched.headers, "retry-after").map(|r| now + r.clamp(1, DAY));
-                let exhausted = rate.filter(|r| r.remaining == 0).map(|r| r.reset_at.clamp(now + 1, now + DAY));
+                // `Retry-After` is seconds or an HTTP date.
+                let retry = schedule::retry_after(&fetched.headers, now);
+                let exhausted = rate.filter(|r| r.remaining == 0).map(|r| r.reset_at);
                 match retry.or(exhausted) {
-                    Some(until) => Err(RestError::RateLimited(until)),
-                    None if s == 429 => Err(RestError::RateLimited(now + DEFAULT_COOLDOWN)),
+                    Some(until) => Err(RestError::RateLimited(until.clamp(now + 1, now + DAY))),
+                    None if s == 429 || secondary_limit(&fetched.body) => {
+                        Err(RestError::RateLimited(now + DEFAULT_COOLDOWN))
+                    }
                     None => Err(RestError::Http(s)),
                 }
             }
@@ -500,13 +513,19 @@ impl GitHub {
         };
         let (rate, result) = self.call(path, &token, now).await?;
         drop(token);
+        let sealed = row.token_enc;
         let invalid = matches!(result, Err(RestError::Unauthorized));
         let cooldown = match result {
             Err(RestError::RateLimited(until)) => Some(until),
             _ => None,
         };
         if rate.is_some() || invalid || cooldown.is_some() {
-            self.store.write(move |tx| gh::record_response(tx, rate, invalid, cooldown, now)).await?;
+            let current =
+                self.store.write(move |tx| gh::record_response(tx, &sealed, rate, invalid, cooldown, now)).await?;
+            if !current {
+                // The token was replaced while this call ran; its verdict is about the old one.
+                return Ok(Err(RestError::Unavailable));
+            }
         }
         if invalid {
             tracing::warn!("GitHub token rejected (401); REST calls stop until it is replaced");
@@ -590,7 +609,25 @@ impl GitHub {
             }
         };
         let checked = meta.is_some();
-        let meta = meta.unwrap_or(RepoMeta { gh_id: None, owner, name, default_branch: None, is_private: false });
+        let meta = match meta {
+            Some(m) => m,
+            None => {
+                // Without REST, what an earlier check stored is the best knowledge: the canonical name (the Atom
+                // URLs of the sources already there) and the default branch.
+                let guess = RepoMeta { gh_id: None, owner, name, default_branch: None, is_private: false };
+                let lookup = guess.clone();
+                match self.store.read(move |c| gh::find_repo(c, &lookup)).await? {
+                    Some(r) => RepoMeta {
+                        gh_id: r.gh_id,
+                        owner: r.owner,
+                        name: r.name,
+                        default_branch: r.default_branch,
+                        is_private: false,
+                    },
+                    None => guess,
+                }
+            }
+        };
 
         struct Planned {
             kind: SourceKind,
@@ -614,9 +651,44 @@ impl GitHub {
         let created = self
             .store
             .write(move |tx| {
-                for p in &planned {
-                    if feeds::id_by_url(tx, &p.url)?.is_some() {
-                        let what = source_title(&m.owner, &m.name, p.kind, p.branch.as_deref());
+                // Checked by the caller before the REST call, again here: the folder or the proxy may have been
+                // deleted while it ran, and a dangling reference is the user's mistake, not an internal error.
+                if let Some(id) = folder_id
+                    && store::folders::get(tx, id)?.is_none()
+                {
+                    return Ok(Err(AddError::Invalid("invalid_folder", "no such folder".into())));
+                }
+                if let (ProxyMode::Proxy, Some(id)) = (proxy_mode, proxy_id)
+                    && !store::proxies::exists(tx, id)?
+                {
+                    return Ok(Err(AddError::Invalid("invalid_proxy", "no such proxy".into())));
+                }
+                let stored = gh::find_repo(tx, &m)?;
+                let default_branch = m.default_branch.clone().or_else(|| stored.as_ref()?.default_branch.clone());
+                let existing = match &stored {
+                    Some(r) => gh::sources(tx, r.id)?,
+                    None => Vec::new(),
+                };
+                for (i, p) in planned.iter().enumerate() {
+                    let as_source = Source {
+                        feed_id: 0,
+                        repo_id: 0,
+                        kind: p.kind,
+                        branch: p.branch.clone(),
+                        follows_default: p.follows_default,
+                    };
+                    let same = |q: &Planned| {
+                        as_source.same_as(q.kind, q.branch.as_deref(), q.follows_default, default_branch.as_deref())
+                    };
+                    let what = source_title(&m.owner, &m.name, p.kind, p.branch.as_deref());
+                    // Two sources that resolve to one Atom address are one feed, whatever they were asked as.
+                    if planned[..i].iter().any(|q| same(q) || q.url == p.url) {
+                        return Ok(Err(AddError::Invalid("duplicate_source", format!("{what} is asked for twice"))));
+                    }
+                    let subscribed = existing
+                        .iter()
+                        .any(|s| s.same_as(p.kind, p.branch.as_deref(), p.follows_default, default_branch.as_deref()));
+                    if subscribed || feeds::id_by_url(tx, &p.url)?.is_some() {
                         return Ok(Err(AddError::Duplicate(format!("already subscribed to {what}"))));
                     }
                 }
@@ -632,13 +704,14 @@ impl GitHub {
                         proxy_id,
                     };
                     let feed_id = feeds::insert_kind(tx, "github", &feed, now)?;
+                    // The first fetch below belongs to this request (it rolls everything back on a failure).
+                    feeds::hold_for_first_fetch(tx, feed_id, now)?;
                     let source = Source {
                         feed_id,
                         repo_id,
                         kind: p.kind,
                         branch: p.branch.clone(),
                         follows_default: p.follows_default,
-                        backfilled_at: None,
                     };
                     gh::add_source(tx, &source)?;
                     created.push((feed_id, p.kind, p.branch));
@@ -651,22 +724,34 @@ impl GitHub {
             Err(e) => return Ok(Err(e)),
         };
 
+        let ids: Vec<i64> = created.iter().map(|c| c.0).collect();
+        let remove = |ids: Vec<i64>| {
+            move |tx: &rusqlite::Transaction<'_>| {
+                for id in ids {
+                    feeds::delete(tx, id)?;
+                }
+                gh::purge_orphans(tx)
+            }
+        };
         let mut failures = Vec::new();
         for (id, kind, _) in &created {
-            if let Outcome::Failed(msg) = self.fetcher.refresh(*id).await? {
-                failures.push(format!("{}: {msg}", kind.as_str()));
-            }
+            // Only a feed that answered counts: a fetch that was skipped or taken by someone else proved nothing.
+            let why = match self.fetcher.refresh(*id).await {
+                Ok(Outcome::Updated(_) | Outcome::NotModified) => continue,
+                Ok(Outcome::Failed(msg)) => msg,
+                Ok(Outcome::Busy) => "already being fetched; try again".to_owned(),
+                Ok(Outcome::Skipped) => "changed during its first fetch; try again".to_owned(),
+                Err(e) => {
+                    if let Err(cleanup) = self.store.write(remove(ids.clone())).await {
+                        tracing::warn!(error = %format!("{cleanup:#}"), "removing sources after a failed first fetch");
+                    }
+                    return Err(e);
+                }
+            };
+            failures.push(format!("{}: {why}", kind.as_str()));
         }
         if !failures.is_empty() {
-            let ids: Vec<i64> = created.iter().map(|c| c.0).collect();
-            self.store
-                .write(move |tx| {
-                    for id in ids {
-                        feeds::delete(tx, id)?;
-                    }
-                    gh::purge_orphans(tx)
-                })
-                .await?;
+            self.store.write(remove(ids.clone())).await?;
             return Ok(Err(AddError::Failed(failures.join("; "))));
         }
 
@@ -677,7 +762,6 @@ impl GitHub {
                 }
             }
         }
-        let ids: Vec<i64> = created.iter().map(|c| c.0).collect();
         let infos = self
             .store
             .read(move |c| {
@@ -779,7 +863,14 @@ impl GitHub {
                     default_branch: repo.default_branch.clone(),
                     is_private: true,
                 },
-                Err(RestError::Unavailable | RestError::Unauthorized | RestError::RateLimited(_)) => break,
+                // Nothing was learnt about this repository, and the next one would fare no better: stop, and leave
+                // it due so the next tick tries again.
+                Err(
+                    RestError::Unavailable
+                    | RestError::Unauthorized
+                    | RestError::RateLimited(_)
+                    | RestError::Network(_),
+                ) => break,
                 Err(e) => {
                     tracing::info!(repo = repo.id, error = %e, "GitHub metadata refresh skipped");
                     let id = repo.id;

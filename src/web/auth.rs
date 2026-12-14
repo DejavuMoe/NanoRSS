@@ -199,6 +199,7 @@ fn user_agent(headers: &HeaderMap) -> Option<String> {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SetupBody {
     setup_token: String,
     username: String,
@@ -227,25 +228,34 @@ pub async fn setup(
     let now = store::now();
     let (username, ua, ip) = (body.username, user_agent(&headers), ip.map(|i| i.to_string()));
     let name = username.clone();
-    let created = state
-        .inner
-        .store
-        .write(move |tx| {
-            if !session::create_user(tx, &name, &hash, now)? {
-                return Ok(None);
-            }
-            session::create(tx, now, ua.as_deref(), ip.as_deref()).map(Some)
-        })
-        .await?;
+    // In a task of its own: a client that goes away once the user is committed cannot leave the token live.
+    let st = state.clone();
+    let created = tokio::spawn(async move {
+        let created = st
+            .inner
+            .store
+            .write(move |tx| {
+                if !session::create_user(tx, &name, &hash, now)? {
+                    return Ok(None);
+                }
+                session::create(tx, now, ua.as_deref(), ip.as_deref()).map(Some)
+            })
+            .await?;
+        // Created now, or by a concurrent setup: either way the token has done its job.
+        st.finish_setup();
+        anyhow::Ok(created)
+    })
+    .await
+    .map_err(anyhow::Error::from)??;
     let Some(new) = created else {
         return Err(ApiError::not_found());
     };
-    state.finish_setup();
     tracing::info!(username = %username, "setup complete");
     Ok(state.logged_in(new, username))
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LoginBody {
     username: String,
     password: String,
@@ -266,45 +276,70 @@ pub async fn login(
     let plausible = body.password.chars().count() <= auth::MAX_PASSWORD_CHARS;
     let ok = plausible && state.inner.hasher.verify(body.password.clone(), phc.clone()).await?;
     let (Some(phc), true) = (phc, ok) else {
-        record_failures(&state, keys, now).await?;
+        // Verifying takes a while: the failure is recorded at the time it was known, so a lock it sets lasts its
+        // full length.
+        record_failures(&state, keys, store::now()).await?;
         tracing::info!(ip = ?ip, "login failed");
-        return Err(ApiError::new(StatusCode::UNAUTHORIZED, "invalid_credentials", "wrong username or password"));
+        return Err(invalid_credentials());
     };
 
     let rehash =
         if state.inner.hasher.needs_rehash(&phc) { Some(state.inner.hasher.hash(body.password).await?) } else { None };
-    // Rotate: the session presented with the login request (if any) ends.
-    let old = cookie(&headers, state.cookie_name()).map(session::hash_token);
-    let (ua, ip_text) = (user_agent(&headers), ip.map(|i| i.to_string()));
-    let username = body.username.clone();
-    let new = state
-        .inner
-        .store
-        .write(move |tx| {
-            // The password was verified against `phc` outside this transaction. Changed since (a password change
-            // that finished meanwhile): the password just checked is no longer the user's, so no session, and the
-            // new hash is not overwritten by a rehash of the old password.
-            if !session::credentials_unchanged(tx, &username, &phc)? {
-                return Ok(None);
-            }
-            for key in &keys {
-                throttle::clear(tx, key)?;
-            }
-            if let Some(hash) = &rehash {
-                session::rehash(tx, &phc, hash)?;
-            }
-            if let Some(old) = &old {
-                session::delete(tx, old)?;
-            }
-            session::create(tx, now, ua.as_deref(), ip_text.as_deref()).map(Some)
-        })
-        .await?;
-    let Some(new) = new else {
+    let login = Login {
+        username: body.username.clone(),
+        verified: phc,
+        rehash,
+        keys,
+        // Rotate: the session presented with the login request (if any) ends.
+        old_session: cookie(&headers, state.cookie_name()).map(session::hash_token),
+        now: store::now(),
+        user_agent: user_agent(&headers),
+        ip: ip.map(|i| i.to_string()),
+    };
+    let Some(new) = state.inner.store.write(move |tx| finish_login(tx, &login)).await? else {
         tracing::info!(ip = ?ip, "login refused: the password changed while it was being checked");
-        return Err(ApiError::new(StatusCode::UNAUTHORIZED, "invalid_credentials", "wrong username or password"));
+        return Err(invalid_credentials());
     };
     tracing::info!(ip = ?ip, "login");
     Ok(state.logged_in(new, body.username))
+}
+
+fn invalid_credentials() -> ApiError {
+    ApiError::new(StatusCode::UNAUTHORIZED, "invalid_credentials", "wrong username or password")
+}
+
+/// A login whose password was verified against `verified` (the hash read before verifying).
+struct Login {
+    username: String,
+    verified: String,
+    /// The same password under the current hash parameters, if the stored hash is outdated.
+    rehash: Option<String>,
+    keys: Vec<String>,
+    old_session: Option<Vec<u8>>,
+    now: i64,
+    user_agent: Option<String>,
+    ip: Option<String>,
+}
+
+/// Clear the throttle, upgrade the hash, rotate the session, in one transaction, only while the stored hash is
+/// still the one the password was verified against: a password change that landed during the (slow) verification
+/// wins, and the login gets no session (`None`) and leaves the new hash alone.
+fn finish_login(tx: &rusqlite::Connection, l: &Login) -> anyhow::Result<Option<session::NewSession>> {
+    if !session::credentials_unchanged(tx, &l.username, &l.verified)? {
+        return Ok(None);
+    }
+    for key in &l.keys {
+        throttle::clear(tx, key)?;
+    }
+    if let Some(hash) = &l.rehash
+        && !session::rehash(tx, &l.verified, hash)?
+    {
+        return Ok(None);
+    }
+    if let Some(old) = &l.old_session {
+        session::delete(tx, old)?;
+    }
+    session::create(tx, l.now, l.user_agent.as_deref(), l.ip.as_deref()).map(Some)
 }
 
 pub async fn logout(
@@ -318,6 +353,7 @@ pub async fn logout(
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PasswordBody {
     current: String,
     new: String,
@@ -336,14 +372,16 @@ pub async fn change_password(
         return Err(ApiError::new(StatusCode::UNAUTHORIZED, "unauthenticated", "login required"));
     };
     let plausible = body.current.chars().count() <= auth::MAX_PASSWORD_CHARS;
+    let wrong = || ApiError::new(StatusCode::FORBIDDEN, "wrong_password", "the current password is wrong");
     if !(plausible && state.inner.hasher.verify(body.current, Some(phc.clone())).await?) {
-        record_failures(&state, keys, now).await?;
-        return Err(ApiError::new(StatusCode::FORBIDDEN, "wrong_password", "the current password is wrong"));
+        record_failures(&state, keys, store::now()).await?;
+        return Err(wrong());
     }
     if let Some(problem) = auth::password_problem(&body.new, &username) {
         return Err(ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "weak_password", problem));
     }
     let hash = state.inner.hasher.hash(body.new).await?;
+    let now = store::now();
     let revoked = state
         .inner
         .store
@@ -358,10 +396,8 @@ pub async fn change_password(
             }
             session::delete_others(tx, &current.id_hash).map(Some)
         })
-        .await?;
-    let Some(revoked) = revoked else {
-        return Err(ApiError::new(StatusCode::FORBIDDEN, "wrong_password", "the current password is wrong"));
-    };
+        .await?
+        .ok_or_else(wrong)?;
     tracing::info!(revoked_sessions = revoked, "password changed");
     Ok(StatusCode::NO_CONTENT)
 }

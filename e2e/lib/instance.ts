@@ -88,16 +88,26 @@ async function startOnPort(o: StartOptions, port: number): Promise<Instance> {
 
   try {
     const setupToken = await new Promise<string>((ok, fail) => {
+      // cleared on every way out, so a settled wait never leaves a 30 s timer holding the process open
+      const timer = setTimeout(() => fail(new Error('no setup token after 30 s')), 30_000);
       const read = (chunk: Buffer): void => {
         log += chunk.toString();
         const token = /setup_token["=: ]+([A-Za-z0-9_-]{8,})/.exec(log)?.[1];
-        if (token) ok(token);
+        if (token) {
+          clearTimeout(timer);
+          ok(token);
+        }
       };
       child.stdout?.on('data', read);
       child.stderr?.on('data', read);
-      child.once('error', fail);
-      void exited.then((code) => fail(new Error(`nanorss exited with ${code}`)));
-      setTimeout(() => fail(new Error('no setup token after 30 s')), 30_000);
+      child.once('error', (e) => {
+        clearTimeout(timer);
+        fail(e);
+      });
+      void exited.then((code) => {
+        clearTimeout(timer);
+        fail(new Error(`nanorss exited with ${code}`));
+      });
     });
     // it prints the token before it listens
     for (let i = 0; ; i++) {
@@ -160,8 +170,6 @@ export class Api {
   get = <T>(url: string): Promise<T> => this.request<T>('GET', `/api/v1${url}`);
   post = <T>(url: string, body?: unknown): Promise<T> => this.request<T>('POST', `/api/v1${url}`, body ?? {});
   patch = <T>(url: string, body: unknown): Promise<T> => this.request<T>('PATCH', `/api/v1${url}`, body);
-  put = <T>(url: string, body: unknown): Promise<T> => this.request<T>('PUT', `/api/v1${url}`, body);
-  del = <T>(url: string): Promise<T> => this.request<T>('DELETE', `/api/v1${url}`);
   /** A page outside the API (public pages, the SPA). */
   page = (url: string): Promise<string> => this.request<string>('GET', url);
 

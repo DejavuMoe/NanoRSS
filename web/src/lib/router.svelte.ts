@@ -3,8 +3,9 @@
 // directional view transition.
 
 import { tick } from 'svelte';
+import { linkAction } from './model/route.ts';
 
-export type Params = Record<string, string>;
+export { match, type Params } from './model/route.ts';
 
 /** Paths served by the backend that must trigger a full page load. */
 const SERVER_PREFIXES = ['/api/', '/p/', '/healthz', '/i18n/'];
@@ -65,25 +66,12 @@ class Router {
     const a = (e.target as Element | null)?.closest('a');
     if (!a || a.target || a.hasAttribute('download') || a.origin !== location.origin) return;
     if (SERVER_PREFIXES.some((p) => a.pathname.startsWith(p))) return;
+    // a jump to an anchor of the page that is open is the browser's (it scrolls, and keeps the history right)
+    const what = linkAction(a, location);
+    if (what === 'browser') return;
     e.preventDefault();
-    if (a.pathname + a.search === location.pathname + location.search) return;
-    this.navigate(a.pathname + a.search + a.hash);
+    if (what === 'navigate') this.navigate(a.pathname + a.search + a.hash);
   }
-}
-
-/** Match `/feed/:id` style patterns. Returns params or null. */
-export function match(pattern: string, path: string): Params | null {
-  const want = pattern.split('/').filter(Boolean);
-  const got = path.split('/').filter(Boolean);
-  if (want.length !== got.length) return null;
-  const params: Params = {};
-  for (let i = 0; i < want.length; i++) {
-    const w = want[i]!;
-    const g = got[i]!;
-    if (w.startsWith(':')) params[w.slice(1)] = decodeURIComponent(g);
-    else if (w !== g) return null;
-  }
-  return params;
 }
 
 export const router = new Router();

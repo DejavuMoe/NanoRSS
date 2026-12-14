@@ -4,9 +4,11 @@
   import type { Proxy, ProxyScheme, ProxyTest } from '../../lib/api/types';
   import { errorText } from '../../lib/errors';
   import { tr } from '../../lib/i18n.svelte';
+  import { latest } from '../../lib/model/async.ts';
   import { CLOSED, closedFor, editingId, toggleProxyEditor, type ProxyEditor } from '../../lib/model/ops.ts';
   import { proxyBody, proxyForm } from '../../lib/model/proxies.ts';
   import { data } from '../../lib/stores/data.svelte';
+  import { pruneProxy } from '../../lib/stores/drafts.svelte';
   import { Task } from '../../lib/task.svelte';
   import { announce, toast } from '../../lib/ui.svelte';
   import { Validator } from '../../lib/validate.svelte';
@@ -37,10 +39,23 @@
   const hasPassword = $derived(data.proxies.some((p) => p.id === editingId(editor) && p.has_password));
   const saving = new Task();
   let tests = $state<Record<number, ProxyTest | 'running'>>({});
+  /** Per proxy, the test whose answer may still be shown: an edit or a deletion makes a pending one stale. */
+  const testRuns = new Map<number, ReturnType<typeof latest>>();
+  const testsOf = (id: number): ReturnType<typeof latest> => {
+    let t = testRuns.get(id);
+    if (!t) testRuns.set(id, (t = latest()));
+    return t;
+  };
+  /** The proxy a deletion was refused for (it is in use), with the server's current numbers. */
   let blocked = $state<number | null>(null);
 
-  // "N feeds use it" and "default" change on other pages: read them again on arrival
-  const reload = (): Promise<void> => data.loadProxies().catch(() => {});
+  // "N feeds use it" and "default" change on other pages: read them again on arrival. A refusal said earlier is
+  // about the numbers then; once they are read again it is gone.
+  const reload = (): Promise<void> =>
+    data.loadProxies().then(
+      () => void (blocked = null),
+      () => {},
+    );
   onMount(reload);
 
   async function openForm(p: Proxy | null): Promise<void> {
@@ -50,6 +65,7 @@
     v.reset();
     f = proxyForm(p);
     clearing = false;
+    blocked = null;
     await tick();
     document.getElementById('px-name')?.focus();
   }
@@ -67,6 +83,7 @@
           if (epoch !== sessionEpoch) return;
           // an edited proxy makes the server retry the feeds that were failing; an earlier test was of the old one
           data.watchFetches();
+          testsOf(at.id).cancel();
           delete tests[at.id];
         } else await api<Proxy>('POST', '/proxies', body);
         if (epoch !== sessionEpoch) return;
@@ -82,23 +99,35 @@
   }
   async function test(p: Proxy): Promise<void> {
     if (tests[p.id] === 'running') return;
+    const epoch = sessionEpoch;
+    const current = testsOf(p.id).begin();
     tests[p.id] = 'running';
     try {
-      tests[p.id] = await api<ProxyTest>('POST', `/proxies/${p.id}/test`);
+      const result = await api<ProxyTest>('POST', `/proxies/${p.id}/test`);
+      if (epoch === sessionEpoch && current()) tests[p.id] = result;
     } catch (e) {
-      tests[p.id] = { ok: false, status: null, elapsed_ms: 0, error: errorText(e) };
+      if (epoch === sessionEpoch && current()) tests[p.id] = { ok: false, status: null, elapsed_ms: 0, error: errorText(e) };
+    } finally {
+      if (epoch === sessionEpoch && !current() && tests[p.id] === 'running') delete tests[p.id];
     }
   }
   async function remove(p: Proxy): Promise<void> {
+    const epoch = sessionEpoch;
     try {
-      const was = editor;
       await api('DELETE', `/proxies/${p.id}`);
-      // the form of the proxy that is gone closes; any other stays as the user left it
-      if (editingId(was) === p.id) editor = closedFor(editor, was);
+      if (epoch !== sessionEpoch) return;
+      // the form of the proxy that is gone closes (any other stays as the user left it); a test of it has nothing
+      // left to say
+      if (editingId(editor) === p.id) editor = CLOSED;
+      testsOf(p.id).cancel();
+      delete tests[p.id];
+      // an unsaved default network on the General page that named it goes back to the saved one
+      pruneProxy(p.id, data.settings?.default_proxy_id ? String(data.settings.default_proxy_id) : '');
       await reload();
       document.querySelector<HTMLElement>('.pagehead__actions .btn')?.focus();
       announce(tr('已删除代理 {name}', { name: p.name }));
     } catch (e) {
+      if (epoch !== sessionEpoch) return;
       // the server knows who uses it; show its current numbers with the refusal
       if (e instanceof ApiError && e.code === 'in_use') {
         await reload();
@@ -107,6 +136,8 @@
       void tick().then(() => document.querySelector<HTMLElement>(`[data-del="${p.id}"]`)?.focus());
     }
   }
+  /** A failed test says why: the network error, else the HTTP status, else that it failed. */
+  const failedText = (t: ProxyTest): string => t.error ?? (t.status ? `HTTP ${t.status}` : tr('测试失败'));
 </script>
 
 {#snippet pass()}<PassInput id="px-pass" autocomplete="new-password" disabled={clearing} bind:value={f.password} />{/snippet}
@@ -194,7 +225,7 @@
           {:else if t}
             <span class="status {t.ok ? 'status--ok' : 'status--danger'}"
               ><span class="status__dot" aria-hidden="true"></span><span class="status__text"
-                >{t.ok ? tr('连接正常（HTTP {status} · {ms} ms）', { status: String(t.status), ms: t.elapsed_ms }) : t.error}</span
+                >{t.ok ? tr('连接正常（HTTP {status} · {ms} ms）', { status: String(t.status), ms: t.elapsed_ms }) : failedText(t)}</span
               ></span
             >
           {/if}
