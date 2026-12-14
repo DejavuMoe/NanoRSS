@@ -66,9 +66,7 @@ impl Config {
     fn from_lookup(get: impl Fn(&str) -> Option<String>) -> anyhow::Result<Self> {
         let var = |name: &str| get(&format!("NANORSS_{name}")).filter(|v| !v.trim().is_empty());
 
-        let listen_raw = var("LISTEN").unwrap_or_else(|| DEFAULT_LISTEN.into());
-        let listen =
-            listen_raw.parse().with_context(|| format!("NANORSS_LISTEN is not a socket address: {listen_raw}"))?;
+        let listen = parse_listen(var("LISTEN").as_deref()).map_err(anyhow::Error::msg)?;
 
         let data_dir = PathBuf::from(var("DATA_DIR").unwrap_or_else(|| "/data".into()));
 
@@ -76,7 +74,7 @@ impl Config {
         let base_url = normalize_base_url(&base_url)?;
 
         let log = var("LOG").unwrap_or_else(|| "info".into());
-        let log_format = match var("LOG_FORMAT").as_deref() {
+        let log_format = match var("LOG_FORMAT").as_deref().map(str::trim) {
             None | Some("text") => LogFormat::Text,
             Some("json") => LogFormat::Json,
             Some(other) => bail!("NANORSS_LOG_FORMAT must be `text` or `json`, got `{other}`"),
@@ -170,14 +168,27 @@ impl Config {
     }
 }
 
+/// `NANORSS_LISTEN` (unset, empty or blank: [`DEFAULT_LISTEN`]); shared with `nanorss healthcheck`, which must
+/// probe the address the server listens on.
+pub fn parse_listen(raw: Option<&str>) -> Result<SocketAddr, String> {
+    let raw = raw.map(str::trim).filter(|v| !v.is_empty()).unwrap_or(DEFAULT_LISTEN);
+    raw.parse().map_err(|_| format!("NANORSS_LISTEN is not a socket address: {raw}"))
+}
+
 fn normalize_base_url(raw: &str) -> anyhow::Result<String> {
     let trimmed = raw.trim().trim_end_matches('/');
     let rest = trimmed
         .strip_prefix("https://")
         .or_else(|| trimmed.strip_prefix("http://"))
         .with_context(|| format!("NANORSS_BASE_URL must start with http:// or https://, got `{raw}`"))?;
-    if rest.is_empty() || rest.contains(['@', '?', '#', ' ']) {
-        bail!("NANORSS_BASE_URL is not a valid origin/base URL: `{raw}`");
+    let invalid = || anyhow::anyhow!("NANORSS_BASE_URL is not a valid origin/base URL: `{raw}`");
+    if rest.is_empty() || rest.contains(['@', '?', '#', ' ', '\\']) {
+        return Err(invalid());
+    }
+    // What a browser makes of it: a host it can reach, a port that exists.
+    let url = url::Url::parse(trimmed).map_err(|_| invalid())?;
+    if url.host_str().is_none_or(str::is_empty) || url.cannot_be_a_base() {
+        return Err(invalid());
     }
     Ok(trimmed.to_string())
 }
@@ -200,7 +211,7 @@ fn parse_duration(raw: &str) -> anyhow::Result<Duration> {
     Ok(match unit.trim() {
         "" | "s" => Duration::from_secs(n),
         "ms" => Duration::from_millis(n),
-        "m" => Duration::from_secs(n * 60),
+        "m" => Duration::from_secs(n.checked_mul(60).with_context(|| format!("duration `{raw}` is too long"))?),
         _ => bail!("invalid duration `{raw}` (use e.g. 20s, 1500ms, 2m)"),
     })
 }
@@ -249,6 +260,30 @@ mod tests {
         assert!(cfg(&[("NANORSS_BASE_URL", "ftp://x")]).is_err());
         assert!(cfg(&[("NANORSS_BASE_URL", "https://user@x")]).is_err());
         assert!(cfg(&[("NANORSS_BASE_URL", "https://")]).is_err());
+        assert!(cfg(&[("NANORSS_BASE_URL", "https://rss.example.com:99999")]).is_err());
+        assert!(cfg(&[("NANORSS_BASE_URL", "https://exa mple.com")]).is_err());
+        assert!(cfg(&[("NANORSS_BASE_URL", "https://[::1")]).is_err());
+        assert!(cfg(&[("NANORSS_BASE_URL", "https://:443")]).is_err());
+        assert_eq!(
+            cfg(&[("NANORSS_BASE_URL", " https://example.com/reader/ ")]).unwrap().base_url,
+            "https://example.com/reader"
+        );
+    }
+
+    #[test]
+    fn listen_and_log_format_are_trimmed() {
+        let c = cfg(&[("NANORSS_LISTEN", " 127.0.0.1:9000 "), ("NANORSS_LOG_FORMAT", " json\n")]).unwrap();
+        assert_eq!(c.listen.to_string(), "127.0.0.1:9000");
+        assert_eq!(c.log_format, LogFormat::Json);
+        assert_eq!(parse_listen(None).unwrap().to_string(), DEFAULT_LISTEN);
+        assert_eq!(parse_listen(Some("   ")).unwrap().to_string(), DEFAULT_LISTEN);
+        assert!(parse_listen(Some("8080")).is_err());
+    }
+
+    #[test]
+    fn huge_durations_are_errors_not_overflows() {
+        assert!(parse_duration(&format!("{}m", u64::MAX / 2)).is_err());
+        assert!(cfg(&[("NANORSS_FETCH_TIMEOUT", "307445734561825861m")]).is_err());
     }
 
     #[test]

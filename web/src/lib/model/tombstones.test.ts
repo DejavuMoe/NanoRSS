@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { blocks, live, merged } from './tombstones.ts';
+import { blocks, bury, live, merged } from './tombstones.ts';
 
 const feed = (id: number, title = `Feed ${id}`, created_at = 100 + id) => ({ id, title, created_at });
 const ids = (list: { id: number }[]): number[] => list.map((f) => f.id);
@@ -51,4 +51,41 @@ test('a late reply about the unsubscribed feed is dropped even after a new feed 
   // the PATCH sent for A before it went answers now, with A's own `created_at` (and maybe a new address)
   assert.deepEqual(merged(now, [{ ...a, title: 'A renamed' }], g), now);
   assert.deepEqual(merged(now, [feed(7, 'B edited', 2000)], g), [feed(1), feed(7, 'B edited', 2000)]);
+});
+
+test('a new feed made later under an unsubscribed id stays; a stale answer about the old one is still dropped', () => {
+  const g = new Map<number, number>();
+  bury(g, [{ id: 4, created_at: 100 }]);
+  assert.equal(blocks(g, { id: 4, created_at: 100 }), true);
+  assert.equal(blocks(g, { id: 5, created_at: 100 }), false);
+  assert.equal(blocks(g, { id: 4, created_at: 160 }), false);
+  // an older copy than the tombstone is the same (or an even older) feed
+  assert.equal(blocks(g, { id: 4, created_at: 90 }), true);
+});
+
+test('a tombstone is never moved back in time', () => {
+  const g = new Map<number, number>();
+  // a feed that was no longer listed is buried as made "now"; its real, older `created_at` must not lower that
+  bury(g, [{ id: 4, created_at: 500 }]);
+  bury(g, [{ id: 4, created_at: 100 }]);
+  assert.equal(blocks(g, { id: 4, created_at: 400 }), true);
+  assert.equal(blocks(g, { id: 4, created_at: 501 }), false);
+});
+
+test('a feed the page subscribed again within the same second is let in once its tombstone is forgotten', () => {
+  const g = new Map<number, number>();
+  bury(g, [{ id: 4, created_at: 100 }]);
+  g.delete(4);
+  assert.equal(blocks(g, { id: 4, created_at: 100 }), false);
+  assert.deepEqual(ids(merged([feed(1)], [feed(4, 'Again', 100)], g)), [1, 4]);
+});
+
+test('signing out (or importing) forgets every tombstone', () => {
+  const g = new Map<number, number>();
+  bury(g, [
+    { id: 1, created_at: 1 },
+    { id: 2, created_at: 2 },
+  ]);
+  g.clear();
+  assert.deepEqual(ids(live([feed(1, 'A', 1), feed(2, 'B', 2)], g)), [1, 2]);
 });

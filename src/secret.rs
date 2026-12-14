@@ -53,15 +53,19 @@ pub enum KekSource {
 impl Kek {
     /// Load the KEK from `kek_file`; when that is the default path and it does
     /// not exist, fall back to (or create) `${data_dir}/kek`.
+    ///
+    /// Only a file that is truly absent counts as missing: one that cannot be read (permissions, a dangling
+    /// symlink to a secret that is not mounted) is an error. Generating a new key then would seal secrets with the
+    /// wrong one, and the real key could never open them again.
     pub fn load(kek_file: &Path, explicit: bool, data_dir: &Path) -> anyhow::Result<(Self, KekSource)> {
-        if kek_file.exists() {
+        if present(kek_file)? {
             return Ok((Self::from_file(kek_file)?, KekSource::External));
         }
         if explicit {
             bail!("NANORSS_KEK_FILE {} does not exist", kek_file.display());
         }
         let local = data_dir.join("kek");
-        if !local.exists() {
+        if !present(&local)? {
             create_kek_file(&local)?;
             tracing::warn!(
                 path = %local.display(),
@@ -84,7 +88,22 @@ impl Kek {
     }
 }
 
-/// 32 raw bytes, or 64 hex digits, or base64 (standard or URL-safe) text.
+/// `false` only when nothing at all is at `path`.
+fn present(path: &Path) -> anyhow::Result<bool> {
+    match std::fs::metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // `metadata` follows symlinks: a link whose target is missing is something, not nothing.
+            if std::fs::symlink_metadata(path).is_ok() {
+                bail!("KEK {} is a symlink to a missing file", path.display());
+            }
+            Ok(false)
+        }
+        Err(e) => Err(anyhow::Error::new(e).context(format!("KEK {}", path.display()))),
+    }
+}
+
+/// 32 raw bytes, or 64 hex digits, or base64 (standard or URL-safe, padded or not) text.
 fn parse_key(raw: &[u8]) -> anyhow::Result<Zeroizing<[u8; 32]>> {
     let mut key = Zeroizing::new([0u8; 32]);
     if raw.len() == 32 {
@@ -95,9 +114,10 @@ fn parse_key(raw: &[u8]) -> anyhow::Result<Zeroizing<[u8; 32]>> {
     let decoded = Zeroizing::new(if text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit()) {
         (0..32).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16)).collect::<Result<Vec<_>, _>>()?
     } else {
-        use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+        use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE_NO_PAD};
         STANDARD
             .decode(text)
+            .or_else(|_| STANDARD_NO_PAD.decode(text))
             .or_else(|_| URL_SAFE_NO_PAD.decode(text.trim_end_matches('=')))
             .map_err(|_| anyhow!("must be 32 raw bytes, 64 hex digits or base64"))?
     });
@@ -108,18 +128,34 @@ fn parse_key(raw: &[u8]) -> anyhow::Result<Zeroizing<[u8; 32]>> {
     Ok(key)
 }
 
+/// Write a new key to `path` atomically: a temporary file, flushed, then renamed. A crash (or a full disk) never
+/// leaves a short or empty `kek` behind for the next start to choke on.
 fn create_kek_file(path: &Path) -> anyhow::Result<()> {
     use std::io::Write as _;
     let key = Zeroizing::new(random_bytes::<32>());
     let text = Zeroizing::new(format!("{}\n", base64::engine::general_purpose::STANDARD.encode(*key)));
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o400);
-    let mut f = opts.open(path).with_context(|| format!("create {}", path.display()))?;
-    f.write_all(text.as_bytes())?;
-    f.sync_all()?;
-    Ok(())
+    let tmp = path.with_extension(format!("tmp-{}", random_token::<6>()));
+    let write = || -> anyhow::Result<()> {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o400);
+        let mut f = opts.open(&tmp).with_context(|| format!("create {}", tmp.display()))?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path).with_context(|| format!("create {}", path.display()))?;
+        // The rename itself is durable once the directory is.
+        #[cfg(unix)]
+        if let Some(dir) = path.parent() {
+            std::fs::File::open(dir)?.sync_all()?;
+        }
+        Ok(())
+    };
+    let result = write();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
 }
 
 /// Unwrapped data keys, by `keyring.id`.
@@ -250,6 +286,12 @@ mod tests {
         let b64 = base64::engine::general_purpose::STANDARD.encode(raw);
         assert_eq!(*parse_key(format!("{b64}\n").as_bytes()).unwrap(), raw);
         assert!(parse_key(b"too short").is_err());
+        // 43 characters of standard base64 without the `=` (as `openssl rand -base64 32 | tr -d =` gives).
+        let unpadded = b64.trim_end_matches('=');
+        assert_eq!(unpadded.len(), 43);
+        assert_eq!(*parse_key(unpadded.as_bytes()).unwrap(), raw);
+        let url_safe = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([0xfbu8; 32]);
+        assert_eq!(*parse_key(url_safe.as_bytes()).unwrap(), [0xfb; 32]);
         assert!(parse_key(base64::engine::general_purpose::STANDARD.encode([1u8; 16]).as_bytes()).is_err());
     }
 
@@ -289,5 +331,32 @@ mod tests {
         let wrong = Kek::from_bytes(&[9u8; 32]).unwrap();
         let err = store.write(move |tx| Keyring::init(tx, &wrong, 3)).await.unwrap_err();
         assert!(format!("{err:#}").contains("does not match"), "{err:#}");
+    }
+
+    #[test]
+    fn generated_keys_leave_no_temporary_files() {
+        let dir = tempfile::tempdir().unwrap();
+        Kek::load(&dir.path().join("absent"), false, dir.path()).unwrap();
+        let names: Vec<String> =
+            std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        assert_eq!(names, ["kek"]);
+        let key = parse_key(&std::fs::read(dir.path().join("kek")).unwrap()).unwrap();
+        assert_eq!(key.len(), 32);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_key_is_an_error_not_a_new_key() {
+        let dir = tempfile::tempdir().unwrap();
+        // A secret mount that is not there: the link dangles.
+        let link = dir.path().join("secret");
+        std::os::unix::fs::symlink(dir.path().join("not-mounted"), &link).unwrap();
+        let err = Kek::load(&link, false, dir.path()).unwrap_err();
+        assert!(format!("{err:#}").contains("symlink"), "{err:#}");
+        assert!(!dir.path().join("kek").exists(), "no key generated in its place");
+        // The generated key behind a dangling link is refused too.
+        let data = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(data.path().join("gone"), data.path().join("kek")).unwrap();
+        assert!(Kek::load(&data.path().join("absent"), false, data.path()).is_err());
     }
 }

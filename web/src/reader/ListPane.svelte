@@ -3,6 +3,7 @@
   // All, Starred) has a short name, so title and tools share it. A feed or a folder has a name of any length, which
   // never shares a row with buttons: it opens the list instead, with the feed's status under it.
   // Then skeleton / error / empty states or the day-grouped entries, and an end that loads the next page.
+  import { sessionEpoch } from '../lib/api/client';
   import type { EntrySummary, View } from '../lib/api/types';
   import { errorText } from '../lib/errors';
   import { badge, dayLabel, iso, listTime, num } from '../lib/format';
@@ -26,6 +27,7 @@
     navOpen,
     reloading,
     marking,
+    canMark,
     menuBtn = $bindable(),
     onmenu,
     onreload,
@@ -41,6 +43,8 @@
     reloading: boolean;
     /** "Mark all read" is running. */
     marking: boolean;
+    /** The list "mark all read" counts from is on screen (not loading, not failed). */
+    canMark: boolean;
     menuBtn?: HTMLButtonElement;
     onmenu: () => void;
     /** Reload the list; in a feed, fetch the feed first (`resume`: a paused feed is resumed). */
@@ -74,6 +78,7 @@
   });
 
   async function quick(e: EntrySummary, star: boolean): Promise<void> {
+    const epoch = sessionEpoch;
     try {
       if (star) {
         await entries.setStarred(e.id, !e.starred);
@@ -83,7 +88,7 @@
         announce(e.read ? tr('已标为已读') : tr('已标为未读'));
       }
     } catch (err) {
-      toast(errorText(err));
+      if (epoch === sessionEpoch) toast(errorText(err));
     }
   }
   const subject = (e: EntrySummary): string => e.title || tr('无标题');
@@ -113,7 +118,7 @@
         cls="iconbtn"
         name={tr('全部标为已读')}
         tipKey="Shift+A"
-        disabled={!count}
+        disabled={!count || !canMark}
         confirm={tr('将 {n} 篇标为已读', { n: num(count) })}
         safe
         running={marking}

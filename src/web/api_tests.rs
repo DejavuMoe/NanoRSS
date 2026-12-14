@@ -3,6 +3,7 @@
 use super::*;
 use crate::safehttp::{Options, Policy, SafeHttp};
 use crate::secret::Keyring;
+use crate::store::feeds::ProxyMode;
 use crate::testutil::{header as head_header, http_server, path, resp};
 use axum::body::Body;
 use axum::http::{HeaderMap, Method};
@@ -28,6 +29,21 @@ fn rss(title: &str, items: &[&str]) -> Vec<u8> {
     let body = format!(
         r#"<rss version="2.0"><channel><title>{title}</title><link>https://site.test/</link>{items}</channel></rss>"#
     );
+    resp("200 OK", "Content-Type: application/rss+xml\r\n", body.as_bytes())
+}
+
+/// An RSS document whose items carry a publication date (Unix seconds).
+fn dated_rss(title: &str, items: &[(&str, i64)]) -> Vec<u8> {
+    let items: String = items
+        .iter()
+        .map(|(i, at)| {
+            let date = httpdate::fmt_http_date(std::time::UNIX_EPOCH + Duration::from_secs(*at as u64));
+            format!(
+                "<item><title>{i}</title><guid>{i}</guid><pubDate>{date}</pubDate><description>&lt;p&gt;{i} body&lt;/p&gt;</description></item>"
+            )
+        })
+        .collect();
+    let body = format!(r#"<rss version="2.0"><channel><title>{title}</title>{items}</channel></rss>"#);
     resp("200 OK", "Content-Type: application/rss+xml\r\n", body.as_bytes())
 }
 
@@ -69,7 +85,12 @@ impl Api {
         let addr = http_server(move |head| {
             h.lock().unwrap().push(head.to_owned());
             let routes = r.lock().unwrap();
-            Some(routes.get(path(head)).cloned().unwrap_or_else(|| resp("404 Not Found", "", b"")))
+            match routes.get(path(head)) {
+                // An empty response: never answer (see `Api::hang`).
+                Some(out) if out.is_empty() => None,
+                Some(out) => Some(out.clone()),
+                None => Some(resp("404 Not Found", "", b"")),
+            }
         })
         .await;
         let policy = Policy { allow_cidrs: vec!["127.0.0.0/8".parse().unwrap()], allow_ports: vec![addr.port()] };
@@ -114,6 +135,11 @@ impl Api {
 
     fn serve(&self, path: &str, response: Vec<u8>) {
         self.routes.lock().unwrap().insert(path.to_owned(), response);
+    }
+
+    /// Requests for `path` get no answer (until the client's timeout).
+    fn hang(&self, path: &str) {
+        self.serve(path, Vec::new());
     }
 
     fn url(&self, path: &str) -> String {
@@ -478,7 +504,13 @@ async fn full_text_on_request_and_for_feeds_that_ask() {
 #[tokio::test]
 async fn entries_paging_flags_and_counters() {
     let api = Api::new().await;
-    let feed = api.subscribe("/f", &["one", "two", "three"]).await;
+    let day = 86_400;
+    let now = crate::store::now();
+    let dated = [("one", now - 3 * day), ("two", now - 2 * day), ("three", now - day)];
+    api.serve("/f", dated_rss("Feed /f", &dated));
+    let r = api.post("/feeds", json!({"url": api.url("/f")})).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    let feed = r.body["id"].as_i64().unwrap();
     let other = api.subscribe("/g", &["x"]).await;
 
     let r = api.get(&format!("/entries?feed_id={feed}&limit=2")).await;
@@ -509,16 +541,23 @@ async fn entries_paging_flags_and_counters() {
     let starred = api.get("/entries?view=starred").await.body;
     assert_eq!(starred["items"].as_array().unwrap().len(), 1);
 
-    // An entry arriving after the list was loaded stays unread.
-    api.serve("/f", rss("Feed /f", &["one", "two", "three", "four"]));
+    // An entry arriving after the list was loaded stays unread, even one published before everything listed
+    // (it sorts below them: a list position would cover it).
+    let four = [("four", now - 10 * day)];
+    api.serve("/f", dated_rss("Feed /f", &[dated[0], dated[1], dated[2], four[0]]));
     api.sql("UPDATE feeds SET last_fetched_at = 0, etag = NULL, last_modified = NULL").await;
     assert_eq!(api.post(&format!("/feeds/{feed}/refresh"), json!({})).await.body["inserted"], 1);
+    let all = api.get(&format!("/entries?view=all&feed_id={feed}")).await.body;
+    let titles: Vec<&str> = all["items"].as_array().unwrap().iter().map(|e| e["title"].as_str().unwrap()).collect();
+    assert_eq!(titles, ["three", "two", "one", "four"], "the newcomer sorts last");
     let r =
         api.post("/entries/mark-read", json!({"scope": {"view": "unread", "feed_id": feed}, "before": newest})).await;
     assert_eq!(r.body["marked"], 2, "{:?}", r.body);
     let c = api.get("/counters").await.body;
     let unread_of = |id: i64| c["feeds"].as_array().unwrap().iter().find(|f| f["id"] == id).unwrap()["unread"].clone();
     assert_eq!((unread_of(feed), unread_of(other)), (json!(1), json!(1)));
+    let left = api.get(&format!("/entries?view=unread&feed_id={feed}")).await.body;
+    assert_eq!(left["items"][0]["title"], "four", "{left:?}");
 
     let ids: Vec<i64> = api.get("/entries?view=unread").await.body["items"]
         .as_array()
@@ -529,6 +568,47 @@ async fn entries_paging_flags_and_counters() {
     assert_eq!(api.post("/entries/mark-read", json!({"ids": ids})).await.body["marked"], 2);
     assert_eq!(api.get("/counters").await.body["unread"], 0);
     assert_eq!(api.post("/entries/mark-read", json!({})).await.code(), "bad_request");
+    // A misspelled scope field is refused, not read as "every feed".
+    let r = api.post("/entries/mark-read", json!({"scope": {"view": "unread", "feedId": feed}})).await;
+    assert_eq!((r.status, r.code()), (StatusCode::BAD_REQUEST, "bad_request"), "{:?}", r.body);
+}
+
+/// Oldest first: every entry once across pages, and "mark all read" still stops at what was loaded.
+#[tokio::test]
+async fn entries_oldest_first() {
+    let api = Api::new().await;
+    let (day, now) = (86_400, crate::store::now());
+    let items: Vec<(String, i64)> = (0..5).map(|i| (format!("e{i}"), now - (10 - i) * day)).collect();
+    let refs: Vec<(&str, i64)> = items.iter().map(|(t, at)| (t.as_str(), *at)).collect();
+    api.serve("/f", dated_rss("F", &refs));
+    let feed = api.post("/feeds", json!({"url": api.url("/f")})).await.body["id"].as_i64().unwrap();
+
+    let mut seen = Vec::new();
+    let mut cursor = String::new();
+    let mut newest = None;
+    for _ in 0..5 {
+        let r = api.get(&format!("/entries?feed_id={feed}&order=asc&limit=2&cursor={cursor}")).await;
+        assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+        seen.extend(r.body["items"].as_array().unwrap().iter().map(|e| e["title"].as_str().unwrap().to_owned()));
+        newest = newest.or(r.body["newest_cursor"].as_str().map(str::to_owned));
+        match r.body["next_cursor"].as_str() {
+            Some(next) => cursor = next.to_owned(),
+            None => break,
+        }
+    }
+    assert_eq!(seen, ["e0", "e1", "e2", "e3", "e4"]);
+
+    // An entry that arrives later, wherever it sorts, is not covered by the first page's mark.
+    let mut more = refs.clone();
+    more.push(("late", now - 20 * day));
+    api.serve("/f", dated_rss("F", &more));
+    api.sql("UPDATE feeds SET last_fetched_at = 0, etag = NULL, last_modified = NULL").await;
+    assert_eq!(api.post(&format!("/feeds/{feed}/refresh"), json!({})).await.body["inserted"], 1);
+    let body = json!({"scope": {"view": "unread", "feed_id": feed}, "before": newest.unwrap()});
+    assert_eq!(api.post("/entries/mark-read", body).await.body["marked"], 5);
+    let left = api.get(&format!("/entries?view=unread&feed_id={feed}&order=asc")).await.body;
+    let left: Vec<&str> = left["items"].as_array().unwrap().iter().map(|e| e["title"].as_str().unwrap()).collect();
+    assert_eq!(left, ["late"]);
 }
 
 #[tokio::test]
@@ -1300,7 +1380,7 @@ fn entry_links(body: &str, home: &str) -> Vec<String> {
 async fn public_entry_pages() {
     let api = Api::new().await;
     let a = api.subscribe("/feed-a.xml", &["a1", "a2", "a3"]).await;
-    let _hidden = api.subscribe("/feed-b.xml", &["b1"]).await;
+    let hidden = api.subscribe("/feed-b.xml", &["b1"]).await;
     // a2 and a3 share a sort_at: neighbours inside a tie and across it.
     api.sql("UPDATE entries SET sort_at = 2000 WHERE title IN ('a2', 'a3')").await;
     api.sql("UPDATE entries SET sort_at = 1000 WHERE title = 'a1'").await;
@@ -1332,8 +1412,15 @@ async fn public_entry_pages() {
     assert!(pages[2].contains(">a1</h1>"), "oldest last");
     assert!(!pages.iter().any(|p| p.contains(">b1<")), "other feeds never show");
 
-    // Unknown, malformed or foreign keys are 404s; so is any key once titles only are shown.
-    let b1 = format!("3000-{}", keys[0][keys[0].find('-').unwrap() + 1..].replace('a', "b"));
+    // Unknown, malformed or foreign keys are 404s; so is any key once titles only are shown. The foreign key is
+    // b1's real one, as a collection that does publish its feed links it.
+    let other = json!({"title": "Other", "slug": "other", "enabled": true, "feed_ids": [hidden]});
+    assert_eq!(api.post("/collections", other).await.status, StatusCode::CREATED);
+    let b_keys = entry_links(&api.public("/p/other", None).await.body, "/p/other");
+    assert_eq!(b_keys.len(), 1);
+    let b1 = b_keys[0].clone();
+    assert!(b1.starts_with("3000-"), "{b1}");
+    assert_eq!(api.public(&format!("/p/other/{b1}"), None).await.status, StatusCode::OK, "the key is real");
     for bad in ["1000-00112233445566778899aabbccddeeff", "1000-xyz", &b1] {
         assert_eq!(api.public(&format!("/p/picks/{bad}"), None).await.status, StatusCode::NOT_FOUND, "{bad}");
     }
@@ -1346,15 +1433,304 @@ async fn public_entry_pages() {
     assert!(list.contains("<h3 class=\"row__title\" dir=\"auto\">a1</h3>"), "no link of its own: plain text");
 }
 
+/// The bucket refills two tokens a second, so a slow runner gets a few more than 120 through before the 429; the
+/// exact arithmetic is `public::tests::limiter_refills`.
 #[tokio::test]
 async fn public_pages_are_rate_limited() {
     let api = Api::new().await;
-    for _ in 0..120 {
-        assert_eq!(api.public("/p/style.css", None).await.status, StatusCode::OK);
+    let started = std::time::Instant::now();
+    let mut ok = 0;
+    let limited = loop {
+        let page = api.public("/p/style.css", None).await;
+        if page.status != StatusCode::OK {
+            break page;
+        }
+        ok += 1;
+        assert!(ok <= 120 + 2 * (started.elapsed().as_secs() + 1), "no limit after {ok} requests");
+    };
+    assert!(ok >= 120, "limited after {ok}");
+    assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(limited.headers[header::RETRY_AFTER], "1");
+}
+
+// ---- regressions ----
+
+/// Regression: a `PATCH` whose slug was taken answered 409, yet had already saved its other fields.
+#[tokio::test]
+async fn a_refused_collection_update_changes_nothing() {
+    let api = Api::new().await;
+    let feed = api.subscribe("/f", &["a"]).await;
+    let one = api.post("/collections", json!({"title": "One", "slug": "one"})).await.body;
+    api.post("/collections", json!({"title": "Two", "slug": "two"})).await;
+    let id = one["id"].as_i64().unwrap();
+
+    let body = json!({"title": "Renamed", "enabled": true, "max_items": 7, "slug": "two", "feed_ids": [feed]});
+    let r = api.patch(&format!("/collections/{id}"), body).await;
+    assert_eq!((r.status, r.code()), (StatusCode::CONFLICT, "slug_taken"), "{:?}", r.body);
+    assert_eq!(api.get(&format!("/collections/{id}")).await.body, one, "nothing was saved");
+    assert_eq!(api.public("/p/one", None).await.status, StatusCode::NOT_FOUND, "still disabled");
+
+    // Valid, the same request saves everything.
+    let body = json!({"title": "Renamed", "enabled": true, "max_items": 7, "slug": "three", "feed_ids": [feed]});
+    let r = api.patch(&format!("/collections/{id}"), body).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!((r.body["title"].as_str(), r.body["slug"].as_str()), (Some("Renamed"), Some("three")));
+}
+
+/// Regression: a new feed was due at once, so the scheduler could take its first fetch from the request that added
+/// it. The request then saw `Busy`, skipped its rollback and kept a feed that never worked.
+#[tokio::test]
+async fn the_first_fetch_belongs_to_the_request() {
+    let api = Arc::new(Api::new().await);
+    api.hang("/slow.xml");
+    let adding = {
+        let api = api.clone();
+        tokio::spawn(async move { api.post("/feeds", json!({"url": api.url("/slow.xml")})).await })
+    };
+    // Wait for the first fetch to start.
+    let mut id = None;
+    for _ in 0..200 {
+        if api.state.inner.fetcher.inflight() == 1 {
+            id = api.get("/feeds").await.body[0]["id"].as_i64();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    let page = api.public("/p/style.css", None).await;
-    assert_eq!(page.status, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(page.headers[header::RETRY_AFTER], "1");
+    let id = id.expect("the first fetch started");
+    // Out of the scheduler's reach meanwhile ...
+    let due = "SELECT COUNT(*) FROM feeds WHERE next_fetch_at <= unixepoch()";
+    assert_eq!(api.sql_count(due).await, 0);
+    assert_eq!(api.get("/system/status").await.body["queued"], 0);
+    // ... and a manual refresh is told it is busy.
+    let r = api.post(&format!("/feeds/{id}/refresh"), json!({})).await;
+    assert_eq!((r.status, r.code()), (StatusCode::CONFLICT, "busy"), "{:?}", r.body);
+    // The request that added it sees the failure through and removes the feed.
+    let r = adding.await.unwrap();
+    assert_eq!((r.status, r.code()), (StatusCode::UNPROCESSABLE_ENTITY, "fetch_failed"), "{:?}", r.body);
+    assert_eq!(api.sql_count("SELECT COUNT(*) FROM feeds").await, 0);
+
+    // A feed that answers gets its real schedule from that first fetch (every 10 minutes here, not the hold).
+    api.serve("/f", rss("F", &["a"]));
+    let r = api.post("/feeds", json!({"url": api.url("/f"), "interval": 600})).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    let next = r.body["next_fetch_at"].as_i64().unwrap();
+    assert!(next <= crate::store::now() + 660, "{next}");
+}
+
+/// Regression: `PATCH /proxies/{id}` took the password out of the body before checking it, so its length limit
+/// only held on create.
+#[tokio::test]
+async fn proxy_password_limit_holds_on_update() {
+    let api = Api::new().await;
+    let r = api.post("/proxies", json!({"name": "p", "scheme": "socks5h", "host": "127.0.0.1", "port": 9})).await;
+    let id = r.body["id"].as_i64().unwrap();
+    let long = "x".repeat(1025);
+    let r =
+        api.post("/proxies", json!({"name": "q", "scheme": "socks5h", "host": "h", "port": 9, "password": long})).await;
+    assert_eq!(r.code(), "invalid_proxy");
+    let r = api.patch(&format!("/proxies/{id}"), json!({"password": long})).await;
+    assert_eq!((r.status, r.code()), (StatusCode::UNPROCESSABLE_ENTITY, "invalid_proxy"), "{:?}", r.body);
+    assert_eq!(api.get("/proxies").await.body[0]["has_password"], false);
+    let r = api.patch(&format!("/proxies/{id}"), json!({"password": "x".repeat(1024)})).await;
+    assert_eq!(r.body["has_password"], true, "{:?}", r.body);
+}
+
+/// "Subscribe again" sends every setting the feed had; the first fetch already uses them.
+#[tokio::test]
+async fn a_subscription_can_start_with_its_settings() {
+    let api = Api::new().await;
+    api.serve("/f", rss("F", &["a"]));
+    let r = api
+        .post(
+            "/feeds",
+            json!({"url": api.url("/f"), "user_agent": " Own/1.0 ", "fulltext": true, "interval": 900, "title": "Mine"}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    assert_eq!(api.ua_of("/f"), "Own/1.0", "the first fetch sent the feed's own name");
+    assert_eq!((r.body["user_agent"].as_str(), r.body["fulltext"].as_bool()), (Some("Own/1.0"), Some(true)));
+    assert_eq!((r.body["interval_override"].as_i64(), r.body["title"].as_str()), (Some(900), Some("Mine")));
+    assert!(r.body["last_success_at"].is_i64());
+
+    // Paused: kept as it is, and not fetched.
+    api.serve("/paused", rss("P", &["p"]));
+    let hits = api.heads.lock().unwrap().len();
+    let r = api.post("/feeds", json!({"url": api.url("/paused"), "enabled": false})).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    assert_eq!((r.body["enabled"].as_bool(), r.body["last_fetched_at"].is_null()), (Some(false), true));
+    assert_eq!(api.heads.lock().unwrap().len(), hits, "no request");
+    // Even from a dead address: nothing is fetched, so nothing can fail.
+    let r = api.post("/feeds", json!({"url": api.url("/missing"), "enabled": false})).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+
+    // The shape the interface sends, with every optional setting unset.
+    api.serve("/g", rss("G", &["g"]));
+    let body = json!({"url": api.url("/g"), "folder_id": null, "proxy_mode": "inherit", "proxy_id": null,
+        "title": null, "user_agent": null, "fulltext": false, "interval": null, "enabled": true});
+    let r = api.post("/feeds", body).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    assert!(r.body["user_agent"].is_null() && r.body["interval_override"].is_null());
+    assert_eq!((r.body["fulltext"].as_bool(), r.body["enabled"].as_bool()), (Some(false), Some(true)));
+
+    // Checked like an edit, before anything is stored.
+    let bad = api.post("/feeds", json!({"url": api.url("/h"), "user_agent": "a\r\nX: 1"})).await;
+    assert_eq!(bad.code(), "invalid_user_agent");
+    assert_eq!(api.post("/feeds", json!({"url": api.url("/h"), "interval": 5})).await.code(), "out_of_range");
+    assert_eq!(api.post("/feeds", json!({"url": api.url("/h"), "enabled": "yes"})).await.code(), "bad_request");
+    assert_eq!(api.sql_count("SELECT COUNT(*) FROM feeds").await, 4);
+}
+
+#[tokio::test]
+async fn feed_edits_report_and_keep_the_schedule() {
+    let api = Api::new().await;
+    let a = api.subscribe("/a.xml", &["a"]).await;
+    let b = api.subscribe("/b.xml", &["b"]).await;
+
+    // Only the title: no fetch is scheduled.
+    let before = api.get(&format!("/feeds/{a}")).await.body["next_fetch_at"].clone();
+    let r = api.patch(&format!("/feeds/{a}"), json!({"title": "Renamed"})).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!((&r.body["refetch_scheduled"], &r.body["next_fetch_at"]), (&json!(false), &before));
+    // A new name to send: fetched right away, and the reply says so.
+    let r = api.patch(&format!("/feeds/{a}"), json!({"user_agent": "Other/1.0"})).await;
+    assert_eq!(r.body["refetch_scheduled"], true, "{:?}", r.body);
+
+    // Bulk: each subscription once, in the order named.
+    let r = api.patch("/feeds/bulk", json!({"ids": [b, a, b, a, b], "enabled": false})).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let ids: Vec<i64> = r.body.as_array().unwrap().iter().map(|f| f["id"].as_i64().unwrap()).collect();
+    assert_eq!(ids, [b, a]);
+}
+
+/// Regression: "refresh all" counted a refresh whose write failed, and refused the next one for a minute.
+#[tokio::test]
+async fn refresh_all_counts_only_what_happened() {
+    let api = Api::new().await;
+    api.subscribe("/f", &["a"]).await;
+    // The write fails (the table is gone for a moment).
+    api.sql("ALTER TABLE feeds RENAME TO feeds_away").await;
+    let r = api.post("/feeds/refresh", json!({})).await;
+    assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR, "{:?}", r.body);
+    api.sql("ALTER TABLE feeds_away RENAME TO feeds").await;
+    let r = api.post("/feeds/refresh", json!({})).await;
+    assert_eq!((r.status, r.body["scheduled"].as_i64()), (StatusCode::ACCEPTED, Some(1)), "{:?}", r.body);
+    assert_eq!(api.post("/feeds/refresh", json!({})).await.code(), "too_soon");
+}
+
+/// Regression: two backups in one second collided on the file name (500), and the copy got its private mode only
+/// after the request was done, so a client that went away left it readable.
+#[tokio::test]
+async fn backups_are_private_and_one_per_second() {
+    let api = Arc::new(Api::new().await);
+    let mut pairs = 0;
+    loop {
+        pairs += 1;
+        let (x, y) = (api.clone(), api.clone());
+        let (a, b) = tokio::join!(x.post("/system/backup", json!({})), y.post("/system/backup", json!({})));
+        let mut codes = [a.status, b.status];
+        codes.sort();
+        if codes == [StatusCode::CREATED, StatusCode::CREATED] && pairs < 5 {
+            // The two straddled a second: try again.
+            assert_ne!(a.body["file"], b.body["file"]);
+            continue;
+        }
+        assert_eq!(codes, [StatusCode::CREATED, StatusCode::TOO_MANY_REQUESTS], "{:?} {:?}", a.body, b.body);
+        let refused = if a.status == StatusCode::CREATED { &b } else { &a };
+        assert_eq!(refused.code(), "too_soon");
+        assert_eq!(refused.headers[header::RETRY_AFTER], "1");
+        break;
+    }
+    let dir = api.state.inner.config.data_dir.join("backups");
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let meta = entry.unwrap().metadata().unwrap();
+        assert!(meta.len() > 0);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        }
+    }
+}
+
+/// Regression: a folder or proxy deleted while GitHub was asked about the repository made the insert fail on its
+/// foreign key (500); two sources resolving to one branch were caught only by the database's unique address.
+#[tokio::test]
+async fn github_sources_are_checked_where_they_are_stored() {
+    let api = Api::new().await;
+    api.keep_everything().await;
+    api.serve("/octo/demo/releases.atom", atom(&[("v1", "https://github.com/octo/demo/releases/tag/v1")]));
+    let gh = api.state.inner.github.clone();
+    let add = |folder_id: Option<i64>, proxy_mode: ProxyMode, proxy_id: Option<i64>| crate::github::AddRepo {
+        repo: crate::github::parse_repo("octo/demo").unwrap(),
+        sources: serde_json::from_value(json!([{"kind": "releases"}])).unwrap(),
+        folder_id,
+        proxy_mode,
+        proxy_id,
+    };
+    // As if the folder and the proxy went away after the request was checked.
+    match gh.add_repo(add(Some(999), ProxyMode::Inherit, None)).await.unwrap() {
+        Err(crate::github::AddError::Invalid(code, _)) => assert_eq!(code, "invalid_folder"),
+        other => panic!("{other:?}"),
+    }
+    match gh.add_repo(add(None, ProxyMode::Proxy, Some(999))).await.unwrap() {
+        Err(crate::github::AddError::Invalid(code, _)) => assert_eq!(code, "invalid_proxy"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(api.sql_count("SELECT COUNT(*) FROM feeds").await, 0);
+    assert_eq!(api.sql_count("SELECT COUNT(*) FROM github_repos").await, 0);
+
+    // With a token the default branch is known: "commits" and "commits on main" are the same feed.
+    api.serve("/user", api_json(json!({"login": "octocat"})));
+    assert_eq!(api.put("/github/token", json!({"token": "ghp_secret1234"})).await.status, StatusCode::OK);
+    let repo = json!({"id": 42, "full_name": "octo/demo", "default_branch": "main", "private": false});
+    api.serve("/repos/octo/demo", api_json(repo));
+    let sources = json!([{"kind": "commits"}, {"kind": "commits", "branch": "main"}]);
+    let r = api.post("/github/repos", json!({"repo": "octo/demo", "sources": sources})).await;
+    assert_eq!((r.status, r.code()), (StatusCode::UNPROCESSABLE_ENTITY, "duplicate_source"), "{:?}", r.body);
+    assert_eq!(api.sql_count("SELECT COUNT(*) FROM feeds").await, 0);
+}
+
+/// Regression: the HTML pages ignored `max_items` (the feeds honoured it), uppercase slugs and an empty query
+/// were 404s.
+#[tokio::test]
+async fn public_pages_honour_max_items_and_tolerate_addresses() {
+    let api = Api::new().await;
+    let items: Vec<String> = (0..40).map(|i| format!("item{i:02}")).collect();
+    let feed = api.subscribe("/many", &items.iter().map(String::as_str).collect::<Vec<_>>()).await;
+    let body = json!({"title": "P", "slug": "picks", "enabled": true, "feed_ids": [feed], "max_items": 35});
+    let id = api.post("/collections", body).await.body["id"].as_i64().unwrap();
+
+    // Walks the pages from `start`; returns the items shown on each.
+    async fn pages(api: &Api, start: &str) -> Vec<usize> {
+        let mut counts = Vec::new();
+        let mut path = start.to_owned();
+        while !path.is_empty() {
+            let page = api.public(&path, None).await;
+            assert_eq!(page.status, StatusCode::OK, "{path}");
+            counts.push(page.body.matches("class=\"row__title\"").count());
+            path = match page.body.split("?before=").nth(1) {
+                Some(rest) => format!("/p/picks?before={}", &rest[..rest.find('"').unwrap()]),
+                None => String::new(),
+            };
+            assert!(counts.len() < 5, "{counts:?}");
+        }
+        counts
+    }
+    assert_eq!(pages(&api, "/p/picks").await, [30, 5]);
+    api.patch(&format!("/collections/{id}"), json!({"max_items": 30})).await;
+    assert_eq!(pages(&api, "/p/picks").await, [30], "no page past max_items");
+    api.patch(&format!("/collections/{id}"), json!({"max_items": 12})).await;
+    assert_eq!(pages(&api, "/p/picks").await, [12]);
+    assert_eq!(titles(api.public("/p/picks/feed.atom", None).await.body.as_bytes()).len(), 12);
+
+    // Addresses: case does not matter, an empty query is the first page.
+    for path in ["/p/Picks", "/p/PICKS", "/p/picks?", "/p/Picks?"] {
+        assert_eq!(api.public(path, None).await.status, StatusCode::OK, "{path}");
+    }
+    assert_eq!(api.public("/p/PICKS/feed.xml", None).await.status, StatusCode::OK);
+    let key = entry_links(&api.public("/p/picks", None).await.body, "/p/picks")[0].clone();
+    assert_eq!(api.public(&format!("/p/Picks/{key}"), None).await.status, StatusCode::OK);
+    assert_eq!(api.public("/p/picks?before=", None).await.status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

@@ -7,7 +7,16 @@ function clock() {
   let now = 0;
   const timers: { at: number; fn: () => void }[] = [];
   return {
-    after: (fn: () => void, ms: number) => void timers.push({ at: now + ms, fn }),
+    after: (fn: () => void, ms: number) => {
+      const t = { at: now + ms, fn };
+      timers.push(t);
+      return t;
+    },
+    cancel: (t: { at: number; fn: () => void }) => {
+      const i = timers.indexOf(t);
+      if (i >= 0) timers.splice(i, 1);
+    },
+    pending: () => timers.length,
     advance(ms: number) {
       now += ms;
       for (const t of timers.filter((x) => x.at <= now)) {
@@ -21,7 +30,7 @@ function clock() {
 test('a message is gone when its time is up', () => {
   const c = clock();
   const texts: Record<string, string> = {};
-  const f = flasher(texts, c.after);
+  const f = flasher(texts, c);
   f.say('bulk', 'Saved', 4000);
   assert.equal(texts.bulk, 'Saved');
   c.advance(3999);
@@ -33,7 +42,7 @@ test('a message is gone when its time is up', () => {
 test('the same words said twice are one message from the second saying: the first timer does not cut it short', () => {
   const c = clock();
   const texts: Record<string, string> = {};
-  const f = flasher(texts, c.after);
+  const f = flasher(texts, c);
   f.say('bulk', 'Saved', 4000);
   c.advance(3000);
   f.say('bulk', 'Saved', 4000);
@@ -48,7 +57,7 @@ test('the same words said twice are one message from the second saying: the firs
 test('a newer message of another text replaces the older one, and the older timer leaves it alone', () => {
   const c = clock();
   const texts: Record<string, string> = {};
-  const f = flasher(texts, c.after);
+  const f = flasher(texts, c);
   f.say('f1', 'Saved', 4000);
   c.advance(1000);
   f.say('f1', 'Failed', 4000);
@@ -59,7 +68,7 @@ test('a newer message of another text replaces the older one, and the older time
 test('keys do not affect each other', () => {
   const c = clock();
   const texts: Record<string, string> = {};
-  const f = flasher(texts, c.after);
+  const f = flasher(texts, c);
   f.say('a', 'One', 1000);
   f.say('b', 'Two', 3000);
   c.advance(1000);
@@ -69,12 +78,25 @@ test('keys do not affect each other', () => {
 test('signing out clears everything, and a timer started before does not touch what is said after', () => {
   const c = clock();
   const texts: Record<string, string> = {};
-  const f = flasher(texts, c.after);
+  const f = flasher(texts, c);
   f.say('bulk', 'Saved', 4000);
   f.clear();
   assert.deepEqual(texts, {});
   c.advance(1000);
   f.say('bulk', 'Saved', 4000);
-  c.advance(3000); // the timer of the first one fires
+  c.advance(3000); // the timer of the first one would fire here
   assert.equal(texts.bulk, 'Saved');
+});
+
+test('a message said again cancels its older timer, and clearing leaves no timer behind', () => {
+  const c = clock();
+  const texts: Record<string, string> = {};
+  const f = flasher(texts, c);
+  f.say('a', 'One', 4000);
+  f.say('a', 'Two', 4000);
+  f.say('b', 'Three', 4000);
+  assert.equal(c.pending(), 2);
+  f.clear();
+  assert.equal(c.pending(), 0);
+  assert.deepEqual(texts, {});
 });

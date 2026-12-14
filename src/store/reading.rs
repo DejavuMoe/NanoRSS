@@ -56,6 +56,7 @@ pub struct Scope {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ScopeWire {
     #[serde(default)]
     view: View,
@@ -88,6 +89,49 @@ impl Cursor {
     }
 }
 
+/// How far "mark all read" reaches; opaque to clients.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkBefore {
+    /// Everything that had arrived when the list was loaded (`a:{first_seen_at}:{id}` of the newest row then).
+    /// Row ids grow in commit order, so an entry stored later is never covered, whatever its publication date and
+    /// in either list order; `first_seen_at` is the fetch's start time, which is not, so it only guards the id.
+    Arrived { first_seen_at: i64, id: i64 },
+    /// A list position (`{sort_at}:{id}`), as older clients send it: entries at or after it in newest-first order.
+    Position(Cursor),
+}
+
+impl MarkBefore {
+    pub fn encode(self) -> String {
+        match self {
+            Self::Arrived { first_seen_at, id } => {
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(format!("a:{first_seen_at}:{id}"))
+            }
+            Self::Position(c) => c.encode(),
+        }
+    }
+
+    pub fn decode(s: &str) -> Option<Self> {
+        let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(s).ok()?;
+        let text = std::str::from_utf8(&raw).ok()?;
+        match text.strip_prefix("a:") {
+            Some(rest) => {
+                let (at, id) = rest.split_once(':')?;
+                Some(Self::Arrived { first_seen_at: at.parse().ok()?, id: id.parse().ok()? })
+            }
+            None => Cursor::decode(s).map(Self::Position),
+        }
+    }
+}
+
+/// The arrival watermark right now: the newest stored row (the largest id, read from the rowid index alone).
+pub fn watermark(conn: &Connection) -> anyhow::Result<Option<MarkBefore>> {
+    Ok(conn
+        .query_row("SELECT id, first_seen_at FROM entries ORDER BY id DESC LIMIT 1", [], |r| {
+            Ok(MarkBefore::Arrived { id: r.get(0)?, first_seen_at: r.get(1)? })
+        })
+        .optional()?)
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct EntrySummary {
     pub id: i64,
@@ -113,6 +157,8 @@ pub struct EntryDetail {
     pub content_html: Option<String>,
     /// The article's own page reduced to its text (sanitised the same way), when it was fetched.
     pub full_html: Option<String>,
+    /// Its full text was asked for at least once (`full_html` stays empty when that failed).
+    pub fulltext_tried: bool,
 }
 
 const SUMMARY_COLUMNS: &str = "e.id, e.feed_id, e.title, e.url, e.author, e.summary_text, e.published_at, e.sort_at,
@@ -176,15 +222,15 @@ fn list_query(scope: &Scope, after: Option<Cursor>, limit: i64, ascending: bool)
     (format!("SELECT {SUMMARY_COLUMNS} FROM entries e {filter} ORDER BY e.sort_at {dir}, e.id {dir} LIMIT ?"), args)
 }
 
-/// One page of entries, newest first unless `ascending`, and the cursor
-/// for the next page.
+/// One page of entries, newest first unless `ascending`, the cursor for the next page, and (when the page is not
+/// empty) how far "mark all read" may reach for what this load showed: read in the same snapshot as the page.
 pub fn list(
     conn: &Connection,
     scope: &Scope,
     after: Option<Cursor>,
     limit: i64,
     ascending: bool,
-) -> anyhow::Result<(Vec<EntrySummary>, Option<Cursor>)> {
+) -> anyhow::Result<(Vec<EntrySummary>, Option<Cursor>, Option<MarkBefore>)> {
     let limit = limit.clamp(1, MAX_LIMIT);
     let (query, args) = list_query(scope, after, limit, ascending);
     // The query shapes are few (view, feed, folder, cursor, direction); the reader's cache keeps the common ones.
@@ -196,13 +242,15 @@ pub fn list(
     } else {
         None
     };
-    Ok((items, next))
+    let mark = if items.is_empty() { None } else { watermark(conn)? };
+    Ok((items, next, mark))
 }
 
 pub fn get(conn: &Connection, id: i64) -> anyhow::Result<Option<EntryDetail>> {
     static QUERY: LazyLock<String> = LazyLock::new(|| {
         format!(
-            "SELECT {SUMMARY_COLUMNS}, e.updated_at, COALESCE(f.user_title, f.title), e.content_html, e.full_html
+            "SELECT {SUMMARY_COLUMNS}, e.updated_at, COALESCE(f.user_title, f.title), e.content_html, e.full_html,
+                    e.full_at IS NOT NULL
              FROM entries e JOIN feeds f ON f.id = e.feed_id WHERE e.id = ?1"
         )
     });
@@ -215,6 +263,7 @@ pub fn get(conn: &Connection, id: i64) -> anyhow::Result<Option<EntryDetail>> {
                 feed_title: r.get(12)?,
                 content_html: r.get(13)?,
                 full_html: r.get(14)?,
+                fulltext_tried: r.get(15)?,
             })
         })
         .optional()?)
@@ -249,16 +298,22 @@ pub fn mark_read_ids(conn: &Connection, ids: &[i64], now: i64) -> anyhow::Result
     Ok(n)
 }
 
-/// Mark everything in `scope` read, up to and including `up_to` (in
-/// newest-first order: entries at or older than that position), so entries
-/// that arrived after the list was loaded stay unread.
-pub fn mark_read_scope(conn: &Connection, scope: &Scope, up_to: Option<Cursor>, now: i64) -> anyhow::Result<usize> {
+/// Mark everything in `scope` read, up to `up_to`, so entries that arrived after the list was loaded stay unread
+/// (see [`MarkBefore`]). `None` marks the whole scope.
+pub fn mark_read_scope(conn: &Connection, scope: &Scope, up_to: Option<MarkBefore>, now: i64) -> anyhow::Result<usize> {
     let mut sql = vec!["e.read_at IS NULL".to_owned()];
     let mut args = vec![Value::Integer(now)];
     scope_filter(scope, &mut sql, &mut args);
-    if let Some(c) = up_to {
-        sql.push("(e.sort_at, e.id) <= (?, ?)".into());
-        args.extend([Value::Integer(c.sort_at), Value::Integer(c.id)]);
+    match up_to {
+        Some(MarkBefore::Arrived { first_seen_at, id }) => {
+            sql.push("e.id <= ? AND (e.id < ? OR e.first_seen_at <= ?)".into());
+            args.extend([Value::Integer(id), Value::Integer(id), Value::Integer(first_seen_at)]);
+        }
+        Some(MarkBefore::Position(c)) => {
+            sql.push("(e.sort_at, e.id) <= (?, ?)".into());
+            args.extend([Value::Integer(c.sort_at), Value::Integer(c.id)]);
+        }
+        None => {}
     }
     let query = format!("UPDATE entries AS e SET read_at = ? WHERE {}", sql.join(" AND "));
     Ok(conn.execute(&query, params_from_iter(args))?)
@@ -312,6 +367,7 @@ pub fn counters(conn: &Connection) -> anyhow::Result<Counters> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     /// 50 feeds in 5 folders, 5,000 entries of which 70% are read, with statistics: the shape the planner sees on
     /// a real database.
@@ -371,6 +427,83 @@ mod tests {
         }
     }
 
+    fn db() -> Connection {
+        let mut c = Connection::open_in_memory().unwrap();
+        super::super::migrate::run(&mut c).unwrap();
+        c.execute_batch(
+            "INSERT INTO feeds (id, kind, url, title, next_fetch_at, created_at, updated_at)
+             VALUES (1, 'feed', 'https://a.example/f', 'A', 0, 0, 0)",
+        )
+        .unwrap();
+        c
+    }
+
+    fn add(c: &Connection, sort_at: i64, first_seen_at: i64) -> i64 {
+        c.execute(
+            "INSERT INTO entries (feed_id, dedupe_key, title, content_hash, first_seen_at, sort_at)
+             VALUES (1, 'k' || (SELECT count(*) FROM entries), 't', x'00', ?2, ?1)",
+            params![sort_at, first_seen_at],
+        )
+        .unwrap();
+        c.last_insert_rowid()
+    }
+
+    fn unread(c: &Connection) -> Vec<i64> {
+        let mut st = c.prepare("SELECT id FROM entries WHERE read_at IS NULL ORDER BY id").unwrap();
+        st.query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
+    }
+
+    fn all() -> Scope {
+        Scope::default()
+    }
+
+    #[test]
+    fn entries_say_whether_their_full_text_was_tried() {
+        let c = db();
+        let id = add(&c, 1000, 1000);
+        assert!(!get(&c, id).unwrap().unwrap().fulltext_tried);
+        // Tried and failed: no full text, but the attempt is recorded.
+        c.execute("UPDATE entries SET full_at = 5 WHERE id = ?1", [id]).unwrap();
+        assert!(get(&c, id).unwrap().unwrap().fulltext_tried);
+    }
+
+    /// An entry stored after the list was loaded stays unread after "mark all read", even when it was published
+    /// before everything on screen; the position cursor used to cover it.
+    #[test]
+    fn later_arrivals_stay_unread_in_both_orders() {
+        for ascending in [false, true] {
+            let c = db();
+            let shown = [add(&c, 1000, 1000), add(&c, 2000, 2000)];
+            let (items, _, mark) = list(&c, &all(), None, 50, ascending).unwrap();
+            assert_eq!(items.len(), 2);
+            // Arrives later, dated long ago, with a first-seen time from before the load (its fetch started then).
+            let late = add(&c, 10, 1500);
+            let encoded = mark.unwrap().encode();
+            let before = MarkBefore::decode(&encoded).unwrap();
+            assert_eq!(mark_read_scope(&c, &all(), Some(before), 3000).unwrap(), 2);
+            assert_eq!(unread(&c), [late], "ascending={ascending}");
+            assert!(shown.iter().all(|id| !unread(&c).contains(id)));
+        }
+    }
+
+    /// A position cursor from an older client still means "this position and everything older".
+    #[test]
+    fn legacy_position_cursors_still_work() {
+        let c = db();
+        let old = add(&c, 1000, 1000);
+        let at = add(&c, 2000, 2000);
+        let newer = add(&c, 3000, 3000);
+        let cursor = Cursor { sort_at: 2000, id: at }.encode();
+        let before = MarkBefore::decode(&cursor).unwrap();
+        assert_eq!(before, MarkBefore::Position(Cursor { sort_at: 2000, id: at }));
+        assert_eq!(mark_read_scope(&c, &all(), Some(before), 4000).unwrap(), 2);
+        assert_eq!(unread(&c), [newer]);
+        assert!(!unread(&c).contains(&old));
+        for bad in ["", "!!", "YTo", "YTp4Onk"] {
+            assert_eq!(MarkBefore::decode(bad), None, "{bad}");
+        }
+    }
+
     #[test]
     fn scope_filter_from_ids() {
         assert_eq!(ScopeFilter::from_ids(None, None), ScopeFilter::All);
@@ -421,5 +554,43 @@ mod tests {
         let (sql, args) = build(ScopeFilter::FeedInFolder { feed_id: 5, folder_id: 6 });
         assert_eq!(sql[1..], ["e.feed_id = ?", "e.feed_id IN (SELECT id FROM feeds WHERE folder_id = ?)"]);
         assert_eq!(args, vec![Value::Integer(5), Value::Integer(6)]);
+    }
+
+    #[test]
+    fn an_empty_page_has_no_watermark() {
+        let c = db();
+        assert_eq!(list(&c, &all(), None, 50, false).unwrap().2, None);
+        add(&c, 1, 1);
+        let unread_scope = Scope { view: View::Starred, ..all() };
+        assert_eq!(list(&c, &unread_scope, None, 50, false).unwrap().2, None);
+    }
+
+    /// A scope with a misspelt field is refused instead of silently widening to everything.
+    #[test]
+    fn scopes_reject_unknown_fields() {
+        assert!(serde_json::from_str::<Scope>(r#"{"view":"unread","feed":3}"#).is_err());
+        let ok: Scope = serde_json::from_str(r#"{"view":"unread","feed_id":3,"folder_id":null}"#).unwrap();
+        assert_eq!(ok, Scope { view: View::Unread, filter: ScopeFilter::Feed(3) });
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        /// Whatever the dates of the entries shown and of those that arrive later, marking with the watermark of
+        /// the load marks exactly the entries that were there.
+        #[test]
+        fn the_watermark_covers_exactly_what_was_there(
+            before in proptest::collection::vec((0i64..10_000, 0i64..10_000), 1..12),
+            after in proptest::collection::vec((0i64..10_000, 0i64..10_000), 0..12),
+            ascending in any::<bool>(),
+        ) {
+            let c = db();
+            let shown: Vec<i64> = before.iter().map(|&(s, f)| add(&c, s, f)).collect();
+            let (_, _, mark) = list(&c, &all(), None, 1, ascending).unwrap();
+            let late: Vec<i64> = after.iter().map(|&(s, f)| add(&c, s, f)).collect();
+            mark_read_scope(&c, &all(), mark, 20_000).unwrap();
+            prop_assert_eq!(unread(&c), late);
+            prop_assert!(shown.iter().all(|id| !unread(&c).contains(id)));
+        }
     }
 }

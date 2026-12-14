@@ -68,7 +68,10 @@ pub async fn add_repo(
         })
         .await??;
     let req = AddRepo { repo, sources: body.sources, folder_id, proxy_mode: mode, proxy_id };
-    match state.inner.github.add_repo(req).await? {
+    // In a task of its own: the first fetches and their rollback finish even if the client goes away.
+    let github = state.inner.github.clone();
+    let added = tokio::spawn(async move { github.add_repo(req).await }).await.map_err(anyhow::Error::from)??;
+    match added {
         Ok(feeds) => {
             state.inner.fetcher.wake();
             Ok((StatusCode::CREATED, Json(feeds)))

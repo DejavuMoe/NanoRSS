@@ -21,7 +21,7 @@
   let error = $state<string | null>(null);
 
   /** A server error about one field is shown under that field, not at the foot of the form. */
-  const FIELD_OF: Record<string, string> = { invalid_setup_token: 's-token', weak_password: 's-pass' };
+  const FIELD_OF: Record<string, string> = { invalid_setup_token: 's-token', invalid_username: 's-user', weak_password: 's-pass' };
 
   function submit(e: SubmitEvent): void {
     e.preventDefault();

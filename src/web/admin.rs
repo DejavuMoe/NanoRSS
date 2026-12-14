@@ -93,13 +93,18 @@ enum PasswordChange {
     Set(Zeroizing<String>),
 }
 
-fn password_change(body: &mut ProxyBody) -> PasswordChange {
-    match body.password.take() {
+/// Take the password out of `body` (checked here: once taken, [`proxy_fields`] no longer sees it).
+fn password_change(body: &mut ProxyBody) -> Result<PasswordChange, ApiError> {
+    Ok(match body.password.take() {
         None => PasswordChange::Keep,
         Some(None) => PasswordChange::Clear,
         Some(Some(p)) if p.is_empty() => PasswordChange::Clear,
+        Some(Some(p)) if p.len() > MAX_CREDENTIAL => {
+            drop(Zeroizing::new(p));
+            return Err(invalid_proxy(format!("password must be at most {MAX_CREDENTIAL} bytes")));
+        }
         Some(Some(p)) => PasswordChange::Set(Zeroizing::new(p)),
-    }
+    })
 }
 
 fn apply_password(
@@ -132,7 +137,7 @@ pub async fn create_proxy(
     ApiJson(mut body): ApiJson<ProxyBody>,
 ) -> Result<(StatusCode, Json<ProxyInfo>), ApiError> {
     let fields = proxy_fields(&body, None)?;
-    let password = password_change(&mut body);
+    let password = password_change(&mut body)?;
     let keyring = Arc::clone(state.inner.fetcher.keyring());
     let info = state
         .inner
@@ -153,7 +158,7 @@ pub async fn update_proxy(
     Path(id): Path<i64>,
     ApiJson(mut body): ApiJson<ProxyBody>,
 ) -> Result<Json<ProxyInfo>, ApiError> {
-    let password = password_change(&mut body);
+    let password = password_change(&mut body)?;
     let keyring = Arc::clone(state.inner.fetcher.keyring());
     let info = state
         .inner
@@ -214,10 +219,19 @@ pub async fn test_proxy(State(state): State<AppState>, Path(id): Path<i64>) -> R
     let started = Instant::now();
     let result = s.fetcher.get_via(safehttp::Request::get(url), ProxyMode::Proxy, Some(id)).await?;
     let elapsed_ms = started.elapsed().as_millis() as u64;
-    Ok(Json(match result {
-        Ok(f) => ProxyTest { ok: f.status.is_success(), status: Some(f.status.as_u16()), elapsed_ms, error: None },
+    Ok(Json(proxy_test(result.map(|f| f.status.as_u16()), elapsed_ms)))
+}
+
+/// The report for a test request that got `result` (an HTTP status, or the network error).
+fn proxy_test(result: Result<u16, String>, elapsed_ms: u64) -> ProxyTest {
+    match result {
+        Ok(status) if (200..300).contains(&status) => {
+            ProxyTest { ok: true, status: Some(status), elapsed_ms, error: None }
+        }
+        // The proxy answered, but the request failed: say so, so a failure never comes without a reason.
+        Ok(status) => ProxyTest { ok: false, status: Some(status), elapsed_ms, error: Some(format!("HTTP {status}")) },
         Err(e) => ProxyTest { ok: false, status: None, elapsed_ms, error: Some(e) },
-    }))
+    }
 }
 
 // ---- settings ----
@@ -325,28 +339,84 @@ pub struct Backup {
 /// Consistent online copy of the database (`VACUUM INTO`). Secrets stay
 /// sealed; restoring needs the same KEK.
 pub async fn backup(State(state): State<AppState>) -> Result<(StatusCode, Json<Backup>), ApiError> {
+    let now = store::now();
+    {
+        // One backup per second: the file is named after it, and a second `VACUUM INTO` the same file fails.
+        let mut last = state.inner.last_backup.lock().unwrap_or_else(|e| e.into_inner());
+        if *last == now {
+            return Err(ApiError::rate_limited("too_soon", "a backup was taken moments ago", 1));
+        }
+        *last = now;
+    }
     let dir = state.inner.config.data_dir.join("backups");
     std::fs::create_dir_all(&dir).map_err(anyhow::Error::from)?;
-    let file = format!("nanorss-{}.db", store::now());
+    let file = format!("nanorss-{now}.db");
     let path = dir.join(&file);
-    if path.exists() {
-        return Err(ApiError::rate_limited("too_soon", "a backup was taken moments ago", 1));
+    // Claimed empty and private before SQLite writes a byte: `VACUUM INTO` accepts an empty file, and the copy is
+    // never readable by others, not even for a moment.
+    match private_file(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(ApiError::rate_limited("too_soon", "a backup was taken moments ago", 1));
+        }
+        Err(e) => return Err(anyhow::Error::from(e).into()),
     }
-    let target = path.to_string_lossy().into_owned();
-    state
+    let target = path.clone();
+    let written = state
         .inner
         .store
         .write_untransacted(move |c| {
-            c.execute("VACUUM INTO ?1", [target])?;
+            c.execute("VACUUM INTO ?1", [target.to_string_lossy().into_owned()])?;
+            // Here, on the writer, rather than after the await: a client that goes away cannot skip it.
+            restrict(&target)?;
             Ok(())
         })
-        .await?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(anyhow::Error::from)?;
+        .await;
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&path);
+        return Err(e.into());
     }
     let size_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
     tracing::info!(file = %file, size_bytes, "backup written");
     Ok((StatusCode::CREATED, Json(Backup { file, size_bytes })))
+}
+
+/// Create `path`, empty, readable by the owner only; an error if it exists.
+fn private_file(path: &std::path::Path) -> std::io::Result<()> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(0o600);
+    }
+    opts.open(path).map(drop)
+}
+
+/// Owner-only permissions (whatever the umask made of the file).
+fn restrict(path: &std::path::Path) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regression: a test request the proxy answered with an error status said `ok: false` and `error: null`.
+    #[test]
+    fn a_failed_proxy_test_always_says_why() {
+        let t = proxy_test(Ok(502), 7);
+        assert_eq!((t.ok, t.status, t.error.as_deref()), (false, Some(502), Some("HTTP 502")));
+        let t = proxy_test(Ok(204), 7);
+        assert_eq!((t.ok, t.status, t.error), (true, Some(204), None));
+        let t = proxy_test(Err("connection refused".into()), 7);
+        assert_eq!((t.ok, t.status, t.error.as_deref()), (false, None, Some("connection refused")));
+    }
 }

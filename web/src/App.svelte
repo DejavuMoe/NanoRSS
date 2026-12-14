@@ -30,9 +30,25 @@
 
   onMount(() => {
     session.load().catch((e: unknown) => (error = e));
+  });
+  // Every wait counts from its own start: signing in again later waits 300 ms before its outline shows too.
+  $effect(() => {
+    slow = false;
+    if (at !== 'starting' && at !== 'loading') return;
     const t = setTimeout(() => (slow = true), 300);
     return () => clearTimeout(t);
   });
+
+  const READER = ['feeds', 'folders', 'counters', 'settings'] as const;
+  /** A part the reader needs could not be read: said once, with Retry; a retry that fails again says so again. */
+  function readerFailed(epoch: number): void {
+    const failed = data.failure(READER);
+    if (failed == null || epoch !== sessionEpoch || inSettings) return;
+    toast(tr('无法读取订阅列表：{error}', { error: errorText(failed) }), {
+      label: tr('重试'),
+      run: () => void data.loadAll(READER).then(() => readerFailed(epoch)),
+    });
+  }
 
   // (Re)load the shared data whenever a session starts. When one ends, nothing of it stays open for the next.
   $effect(() => {
@@ -40,7 +56,7 @@
     untrack(() => {
       if (!signedIn) {
         shell.close();
-        arm.clear();
+        arm.reset();
         drafts.clear();
         toasts.length = 0;
         clearFlashes();
@@ -53,10 +69,7 @@
         shared = 'ready';
         // A part that could not be read is said by each settings section that needs it, in its place. The
         // reader has no such place for its lists, so a failure there is said once, with Retry.
-        const READER = ['feeds', 'folders', 'counters', 'settings'] as const;
-        const failed = data.failure(READER);
-        if (failed != null && !inSettings)
-          toast(tr('无法读取订阅列表：{error}', { error: errorText(failed) }), { label: tr('重试'), run: () => void data.loadAll(READER) });
+        readerFailed(epoch);
       });
     });
   });

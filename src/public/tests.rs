@@ -67,7 +67,11 @@ fn time_formats() {
     assert_eq!(rfc3339(0), "1970-01-01T00:00:00Z");
     assert_eq!(rfc3339(951_782_400), "2000-02-29T00:00:00Z");
     assert_eq!(rfc3339(1_700_000_000), "2023-11-14T22:13:20Z");
-    assert_eq!(rfc3339(-1), "1969-12-31T23:59:59Z");
+    // Clamped to what the format can say: four-digit years from 1970.
+    assert_eq!(rfc3339(-1), "1970-01-01T00:00:00Z");
+    assert_eq!(rfc3339(i64::MIN), "1970-01-01T00:00:00Z");
+    assert_eq!(rfc3339(253_402_300_799), "9999-12-31T23:59:59Z");
+    assert_eq!(rfc3339(i64::MAX), "9999-12-31T23:59:59Z");
     assert_eq!(rfc822(1_700_000_000), "Tue, 14 Nov 2023 22:13:20 GMT");
 }
 
@@ -209,7 +213,15 @@ fn chrome_language_negotiation() {
         (Some("fr-FR,fr;q=0.9,zh;q=0.5"), Lang::ZhCn),
         (Some("zh;q=0, en;q=0.1"), Lang::En),
         (Some("*"), Lang::En),
-        (Some("de, zh;q=garbage"), Lang::ZhCn),
+        // An invalid weight makes its tag invalid, not preferred.
+        (Some("de, zh;q=garbage"), Lang::En),
+        (Some("zh;q=NaN, en;q=0.1"), Lang::En),
+        (Some("zh;q=inf, en;q=0.1"), Lang::En),
+        (Some("zh;q=2, en;q=0.1"), Lang::En),
+        (Some("zh;q=-1, en;q=0.1"), Lang::En),
+        // `q` is case-insensitive and may have whitespace around `=`.
+        (Some("en;q=0.2, zh;Q=0.9"), Lang::ZhCn),
+        (Some("en;q=0.2, zh; q = 0.9"), Lang::ZhCn),
     ] {
         assert_eq!(Lang::negotiate(header), want, "{header:?}");
     }
@@ -538,4 +550,51 @@ proptest! {
         };
         prop_assert_eq!(json(&view(&c, &e)), json_as_value_tree(&view(&c, &e)));
     }
+}
+
+#[test]
+fn xml_formats_drop_characters_xml_cannot_carry() {
+    let c = collection(ShowContent::Full, false);
+    let mut e = entries();
+    e[0].title = "Bell\u{7}ed \u{FFFF}title\ttab".into();
+    e[0].content_html = Some("<p>nul\0 here</p>".into());
+    e[0].author = Some("A\u{1B}nn".into());
+    let mut feeds = vec![e[0].source.clone()];
+    feeds[0].title = "Feed\u{8}".into();
+    for doc in [rss(&view(&c, &e)), atom(&view(&c, &e)), opml(&view(&c, &e), &feeds)] {
+        assert!(!doc.chars().any(xml_illegal), "{doc}");
+        assert!(quick_xml::Reader::from_str(&doc).read_event().is_ok());
+    }
+    let feed = feed_rs::parser::parse(rss(&view(&c, &e)).as_bytes()).unwrap();
+    assert_eq!(feed.entries[0].title.as_ref().unwrap().content, "Belled title\ttab");
+    let feed = feed_rs::parser::parse(atom(&view(&c, &e)).as_bytes()).unwrap();
+    assert_eq!(feed.entries[0].authors[0].name.as_deref(), Some("Ann"));
+    assert_eq!(crate::opml::parse(opml(&view(&c, &e), &feeds).as_bytes()).unwrap()[0].title.as_deref(), Some("Feed"));
+}
+
+#[test]
+fn future_dates_do_not_date_the_collection() {
+    let c = collection(ShowContent::Summary, true);
+    let mut e = entries();
+    e[0].updated_at = Some(i64::MAX / 2);
+    let before = crate::store::now();
+    let feed = feed_rs::parser::parse(atom(&view(&c, &e)).as_bytes()).unwrap();
+    let updated = feed.updated.unwrap().timestamp().as_second();
+    assert!(updated >= before && updated <= crate::store::now(), "{updated}");
+}
+
+#[test]
+fn opml_is_dated_by_the_collection() {
+    let mut c = collection(ShowContent::Summary, true);
+    c.updated_at = 1_800_000_000;
+    let e = entries();
+    let xml = opml(&view(&c, &e), &[]);
+    assert!(xml.contains(&format!("<dateCreated>{}</dateCreated>", rfc822(c.created_at))), "{xml}");
+}
+
+#[test]
+fn the_stylesheet_follows_the_base_url() {
+    let (c, e) = (collection(ShowContent::Summary, true), entries());
+    let page = html(&View { base: "https://example.org/reader", ..view(&c, &e) });
+    assert!(page.contains("<link rel=\"stylesheet\" href=\"https://example.org/reader/p/style.css\">"), "{page}");
 }

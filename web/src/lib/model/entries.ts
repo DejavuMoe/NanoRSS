@@ -37,6 +37,24 @@ export interface EntriesIO {
   starred: (delta: number) => void;
   recount: () => Promise<void>;
   markReadOnOpen: () => boolean;
+  /** The folder a feed is in, to tell whether an open entry belongs to a folder's scope. */
+  folderOf?: (feedId: number) => number | null | undefined;
+}
+
+/**
+ * A field of one entry (`read` or `starred`) while changes to it are on their way. What is on screen moves at
+ * once; the changes are sent one at a time, in order, and a change the server already has is not sent again.
+ */
+interface Pending {
+  feedId: number;
+  /** what the server last confirmed */
+  confirmed: boolean;
+  /** what is on screen (the counters were moved by every change to it) */
+  shown: boolean;
+  /** number of the latest change */
+  n: number;
+  /** the changes not yet answered, one after another */
+  chain: Promise<void>;
 }
 
 function query(s: Scope): URLSearchParams {
@@ -52,9 +70,8 @@ export function createEntries(io: EntriesIO) {
   const fulltext = latest();
   let listRevision = 0;
   let epoch = 0;
-  /** Per entry and field, the number of its latest change: an older failure must not undo a newer change. */
-  const changes = new Map<string, number>();
-  let changeSeq = 0;
+  /** Per entry and field (`read12`), the changes that are on their way. */
+  const pending = new Map<string, Pending>();
   /**
    * Where each loaded entry sits in `items`, so `more` drops repeats and `find` answers without a scan. Items are only
    * ever appended or replaced as a whole (here), so a position never moves. It lives in this closure, not on the
@@ -167,7 +184,7 @@ export function createEntries(io: EntriesIO) {
     reset(): void {
       epoch++;
       lists.cancel();
-      changes.clear();
+      pending.clear();
       this.close();
       this.items = [];
       index.clear();
@@ -199,36 +216,54 @@ export function createEntries(io: EntriesIO) {
     },
 
     /**
-     * Change `read` or `starred` at once and tell the server. If the server refuses, the change is taken back,
-     * unless a newer change to the same field is already on its way, and the counters are read again.
+     * Change `read` or `starred` at once and tell the server. Changes to one field of one entry are sent one at a
+     * time, in order, so the server ends with the last one. When the server refuses the latest change, what it
+     * last confirmed is put back (and the counters are read again); a refusal of a change that a newer one has
+     * replaced is left to that newer one. A double toggle while offline therefore never inverts what is shown.
      */
-    async set(id: number, field: 'read' | 'starred', value: boolean): Promise<void> {
+    set(id: number, field: 'read' | 'starred', value: boolean): Promise<void> {
       const entry = this.find(id) ?? this.detailOf(id);
-      if (!entry || entry[field] === value) return;
-      const feedId = entry.feed_id;
-      const apply = (v: boolean): void => {
+      const key = `${field}${id}`;
+      let p = pending.get(key);
+      const now = p ? p.shown : entry?.[field];
+      if (now == null || now === value) return Promise.resolve();
+      const show = (v: boolean): void => {
         const item = this.find(id);
         if (item) item[field] = v;
         const open = this.detailOf(id);
         if (open) open[field] = v;
-        if (field === 'read') io.unread(feedId, v ? -1 : 1);
+        if (!p || p.shown === v) return;
+        p.shown = v;
+        if (field === 'read') io.unread(p.feedId, v ? -1 : 1);
         else io.starred(v ? 1 : -1);
       };
-      const key = `${field}${id}`;
-      const n = ++changeSeq;
+      const idle = !p;
+      if (!p) pending.set(key, (p = { feedId: entry?.feed_id ?? 0, confirmed: now, shown: now, n: 0, chain: Promise.resolve() }));
+      const mine = ++p.n;
       const owner = epoch;
-      changes.set(key, n);
-      apply(value);
-      try {
-        await io.api<void>('PATCH', `/entries/${id}`, { [field]: value });
-      } catch (e) {
-        if (owner !== epoch) return;
-        if (changes.get(key) === n) apply(!value);
-        void io.recount().catch(() => {});
-        throw e;
-      } finally {
-        if (changes.get(key) === n) changes.delete(key);
-      }
+      const it = p;
+      show(value);
+      const send = async (): Promise<void> => {
+        // a newer change replaced this one before it was sent, or the server already has this value
+        if (owner !== epoch || mine !== it.n || it.confirmed === value) return;
+        try {
+          await io.api<void>('PATCH', `/entries/${id}`, { [field]: value });
+          it.confirmed = value;
+        } catch (e) {
+          if (owner !== epoch || mine !== it.n) return;
+          show(it.confirmed);
+          void io.recount().catch(() => {});
+          throw e;
+        }
+      };
+      // nothing is on its way: send at once, else after what is
+      const run = idle ? send() : it.chain.then(send);
+      it.chain = run
+        .catch(() => {})
+        .then(() => {
+          if (owner === epoch && mine === it.n && pending.get(key) === it) pending.delete(key);
+        });
+      return run;
     },
     setRead(id: number, read: boolean): Promise<void> {
       return this.set(id, 'read', read);
@@ -237,18 +272,35 @@ export function createEntries(io: EntriesIO) {
       return this.set(id, 'starred', starred);
     },
 
-    /** Everything in scope up to the newest entry seen; later arrivals stay unread. */
+    /** "Mark all read" has something to send: the first page of the scope is on screen, with its newest position. */
+    canMarkAll(): boolean {
+      return this.newest != null && (this.list.is === 'ready' || this.list.is === 'more' || this.list.is === 'more-failed');
+    },
+
+    /** The entry is one that "mark all read" in this scope reaches. */
+    inScope(e: Pick<EntrySummary, 'id' | 'feed_id' | 'starred'>, scope?: Scope): boolean {
+      const s = scope ?? this.scope;
+      if (s === this.scope && this.find(e.id)) return true;
+      if (s.view === 'starred' && !e.starred) return false;
+      if (s.feedId != null) return e.feed_id === s.feedId;
+      if (s.folderId != null) return io.folderOf?.(e.feed_id) === s.folderId;
+      return true;
+    },
+
+    /** Everything in scope up to the newest entry seen; later arrivals stay unread. Nothing is sent before that is known. */
     async markAllRead(): Promise<number> {
+      if (!this.canMarkAll()) return 0;
       const s = this.scope;
       const owner = epoch;
       const revision = listRevision;
       const detail = this.detail;
+      const opened = detail.is === 'ready' && this.inScope(detail.entry, s);
       const body = { scope: { view: s.view, feed_id: s.feedId ?? null, folder_id: s.folderId ?? null }, before: this.newest };
       const { marked } = await io.api<{ marked: number }>('POST', '/entries/mark-read', body);
       if (owner !== epoch) return marked;
       if (revision === listRevision) {
         for (const e of this.items) e.read = true;
-        if (detail === this.detail && detail.is === 'ready') detail.entry.read = true;
+        if (opened && detail === this.detail && detail.is === 'ready') detail.entry.read = true;
       }
       await io.recount();
       return marked;

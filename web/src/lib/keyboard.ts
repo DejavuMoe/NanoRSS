@@ -1,26 +1,10 @@
 // Reader shortcuts (docs/design.md §10.4). Disabled while typing, while a dialog is open and when
 // the user turned shortcuts off (WCAG 2.1.4). Enter on a focused link or button keeps its meaning.
 
+import { createKeyReader, type Action } from './model/keys.ts';
 import { MOD } from './ui.svelte';
 
-export type Action =
-  | 'next'
-  | 'prev'
-  | 'select-next'
-  | 'select-prev'
-  | 'open'
-  | 'open-original'
-  | 'toggle-read'
-  | 'toggle-star'
-  | 'zen'
-  | 'fulltext'
-  | 'mark-all-read'
-  | 'reload'
-  | 'go-unread'
-  | 'go-all'
-  | 'go-starred'
-  | 'help'
-  | 'close';
+export type { Action } from './model/keys.ts';
 
 /**
  * Help dialog groups: [group, [keys, description][]]. `keys` lists alternatives (j / k); within one, `+` joins keys
@@ -60,25 +44,6 @@ export const HELP: [string, [string[], string][]][] = [
   ],
 ];
 
-const SINGLE: Record<string, Action> = {
-  j: 'next',
-  k: 'prev',
-  n: 'select-next',
-  p: 'select-prev',
-  o: 'open',
-  Enter: 'open',
-  f: 'zen',
-  d: 'fulltext',
-  v: 'open-original',
-  m: 'toggle-read',
-  s: 'toggle-star',
-  A: 'mark-all-read',
-  r: 'reload',
-  '?': 'help',
-};
-
-const AFTER_G: Record<string, Action> = { u: 'go-unread', a: 'go-all', s: 'go-starred' };
-
 function typing(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
   return !!el && (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName));
@@ -86,32 +51,22 @@ function typing(target: EventTarget | null): boolean {
 
 /** Install the key handler; returns an uninstall function. */
 export function shortcuts(enabled: () => boolean, run: (a: Action) => void): () => void {
-  let pendingG = 0;
+  const keys = createKeyReader(() => Date.now());
   const onKey = (e: KeyboardEvent): void => {
     // While an IME is composing, Enter and the arrows belong to the IME.
     if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
     if (e.ctrlKey || e.metaKey || e.altKey || typing(e.target)) return;
+    // A modal dialog owns the keyboard. The navigation drawer is modal too (aria-modal): Esc closes it, nothing
+    // else reaches the panes behind it.
     if (document.querySelector('dialog[open]')) return;
+    const modal = !!document.querySelector('[aria-modal="true"]');
     if (e.key === 'Escape') {
       run('close');
       return;
     }
-    if (!enabled()) return;
-    if (pendingG && Date.now() - pendingG < 1500) {
-      pendingG = 0;
-      const a = AFTER_G[e.key];
-      if (a) {
-        e.preventDefault();
-        run(a);
-      }
-      return;
-    }
-    if (e.key === 'g') {
-      pendingG = Date.now();
-      return;
-    }
+    if (modal || !enabled()) return;
     if (e.key === 'Enter' && (e.target as Element | null)?.closest?.('a, button')) return;
-    const action = SINGLE[e.key];
+    const action = keys.read(e);
     if (action) {
       e.preventDefault();
       run(action);

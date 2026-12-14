@@ -25,3 +25,6 @@ export function settingsPatch(f: SettingsForm): Omit<Settings, 'default_user_age
     user_agent: f.user_agent.trim() || null,
   };
 }
+
+/** The form without a default proxy that was deleted: the choice goes back to what is saved (`saved`). */
+export const withoutProxy = (f: SettingsForm, id: number, saved: string): SettingsForm => (f.proxy === String(id) ? { ...f, proxy: saved } : f);

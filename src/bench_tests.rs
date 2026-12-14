@@ -218,7 +218,7 @@ async fn bench_store_reading_list_and_counters() {
             .read(move |c| {
                 let mut first_page = Vec::new();
                 let mut deep_page = Vec::new();
-                let (items, next) = reading::list(c, &scope, None, 50, false)?;
+                let (items, next, _) = reading::list(c, &scope, None, 50, false)?;
                 assert!(!items.is_empty());
                 let deep: Option<Cursor> = next;
                 for _ in 0..WARMUP + 200 {

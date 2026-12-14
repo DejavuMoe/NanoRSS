@@ -15,10 +15,6 @@ pub struct Plan {
     pub observed_gap: Option<i64>,
     /// Do not fetch earlier than this many seconds (RSS ttl, Cache-Control, Expires).
     pub floor: i64,
-    /// Bit `h` set = skip UTC hour `h`.
-    pub skip_hours: u32,
-    /// Bit `d` set = skip weekday `d` (Sunday = 0).
-    pub skip_days: u32,
 }
 
 /// Next fetch after a successful (200/304) response. `jitter` in [-1, 1]
@@ -32,10 +28,10 @@ pub fn after_success(now: i64, plan: &Plan, jitter: f64) -> i64 {
     let spread = (wait as f64 * 0.1 * jitter.clamp(-1.0, 1.0)) as i64;
     // An explicit override may exceed a day; adaptive scheduling may not.
     let cap = MAX_WAIT.max(plan.interval_override.unwrap_or(0));
-    // Jitter must not push adaptive polling below its 5-minute floor.
+    // Jitter must not push adaptive polling below its 5-minute floor, nor any fetch below the server's floor.
     let lo = if plan.interval_override.is_none() && plan.observed_gap.is_some() { MIN_ADAPTIVE } else { 60 };
-    let next = now + (wait + spread).clamp(lo, cap);
-    skip_forward(next, plan.skip_hours, plan.skip_days).min(now + cap)
+    let lo = lo.max(plan.floor.min(cap));
+    now.saturating_add(wait.saturating_add(spread).clamp(lo, cap))
 }
 
 /// Next attempt after a failure. `error_count` already includes this failure.
@@ -47,38 +43,36 @@ pub fn after_failure(now: i64, error_count: i64, retry_after: Option<i64>) -> i6
     now + BACKOFF_START.saturating_mul(1 << exp).min(BACKOFF_MAX)
 }
 
-fn skip_forward(mut t: i64, skip_hours: u32, skip_days: u32) -> i64 {
-    if skip_hours & 0x00ff_ffff == 0x00ff_ffff || skip_days & 0x7f == 0x7f {
-        return t; // everything skipped: ignore the hint
-    }
-    for _ in 0..24 * 8 {
-        let hour = t.div_euclid(3600).rem_euclid(24);
-        let weekday = (t.div_euclid(86_400) + 4).rem_euclid(7); // 1970-01-01 was a Thursday
-        if skip_hours & (1 << hour) == 0 && skip_days & (1 << weekday) == 0 {
-            break;
-        }
-        t = (t.div_euclid(3600) + 1) * 3600;
-    }
-    t
-}
-
 /// `Retry-After` as an absolute Unix time (delta-seconds or HTTP-date).
 pub fn retry_after(headers: &HeaderMap, now: i64) -> Option<i64> {
     let v = headers.get(RETRY_AFTER)?.to_str().ok()?.trim();
     match v.parse::<i64>() {
-        Ok(secs) => Some(now + secs.max(0)),
+        Ok(secs) => Some(now.saturating_add(secs.max(0))),
         Err(_) => http_date(v),
     }
 }
 
-/// Seconds the server asks us to wait via `Cache-Control: max-age` or `Expires`.
+/// Seconds the server asks us to wait via `Cache-Control: max-age` or `Expires`. Directive names are
+/// case-insensitive; `no-cache` or `no-store` mean there is nothing to wait for, whatever `Expires` says.
 pub fn cache_floor(headers: &HeaderMap, now: i64) -> Option<i64> {
-    let max_age = headers.get_all(CACHE_CONTROL).iter().filter_map(|v| v.to_str().ok()).find_map(|v| {
-        v.split(',')
-            .find_map(|d| d.trim().strip_prefix("max-age=").and_then(|n| n.trim_matches('"').parse::<i64>().ok()))
-    });
-    let expires = headers.get(EXPIRES).and_then(|v| v.to_str().ok()).and_then(http_date).map(|t| t - now);
-    max_age.or(expires).map(|s| s.clamp(0, MAX_WAIT))
+    let mut max_age = None;
+    for value in headers.get_all(CACHE_CONTROL).iter().filter_map(|v| v.to_str().ok()) {
+        for directive in value.split(',') {
+            let (name, arg) = match directive.split_once('=') {
+                Some((n, a)) => (n.trim(), Some(a.trim().trim_matches('"'))),
+                None => (directive.trim(), None),
+            };
+            if name.eq_ignore_ascii_case("no-cache") || name.eq_ignore_ascii_case("no-store") {
+                return Some(0);
+            }
+            if name.eq_ignore_ascii_case("max-age") && max_age.is_none() {
+                max_age = arg.and_then(|a| a.parse::<i64>().ok());
+            }
+        }
+    }
+    let expires =
+        || headers.get(EXPIRES).and_then(|v| v.to_str().ok()).and_then(http_date).map(|t| t.saturating_sub(now));
+    max_age.or_else(expires).map(|s| s.clamp(0, MAX_WAIT))
 }
 
 fn http_date(v: &str) -> Option<i64> {
@@ -116,17 +110,25 @@ mod tests {
         assert_eq!(after_success(NOW, &Plan { interval_override: Some(3 * 86_400), ..plan() }, 0.0), NOW + 3 * 86_400);
     }
 
+    /// An absurd observed gap (or one that would overflow when spread) still gives an adaptive wait in
+    /// [5 min, 24 h].
     #[test]
-    fn adaptive_wait_stays_within_bounds() {
-        // Exhaustive over a grid of gaps and jitters instead of a property
-        // test framework: adaptive waits stay in [5 min, 24 h].
-        for gap in (0..200_000).step_by(997).chain([0, 1, 599, 600, 601, 172_800, i64::MAX / 4]) {
-            for j in -10..=10 {
-                let p = Plan { observed_gap: Some(gap), ..plan() };
-                let wait = after_success(NOW, &p, f64::from(j) / 10.0) - NOW;
+    fn huge_gaps_do_not_overflow() {
+        for gap in [i64::MAX / 4, i64::MAX / 2, i64::MAX] {
+            for j in [-1.0, 0.0, 1.0] {
+                let wait = after_success(NOW, &Plan { observed_gap: Some(gap), ..plan() }, j) - NOW;
                 assert!((MIN_ADAPTIVE..=MAX_WAIT).contains(&wait), "gap={gap} jitter={j}: {wait}");
             }
         }
+        assert_eq!(after_success(i64::MAX - 10, &plan(), 0.0), i64::MAX);
+    }
+
+    /// Negative jitter used to take the wait below the floor the server asked for (Cache-Control, ttl).
+    #[test]
+    fn jitter_never_goes_below_the_floor() {
+        let p = Plan { floor: 7200, ..plan() };
+        assert_eq!(after_success(NOW, &p, -1.0), NOW + 7200);
+        assert_eq!(after_success(NOW, &p, 1.0), NOW + 7920);
     }
 
     proptest::proptest! {
@@ -139,17 +141,26 @@ mod tests {
             interval_override in proptest::option::of(0i64..1_000_000),
             default_interval in 60i64..200_000,
             floor in 0i64..200_000,
-            skip_hours in 0u32..(1 << 24),
-            skip_days in 0u32..(1 << 7),
             jitter in -2.0f64..2.0,
         ) {
-            let plan = Plan { interval_override, default_interval, observed_gap: gap, floor, skip_hours, skip_days };
+            let plan = Plan { interval_override, default_interval, observed_gap: gap, floor };
             let wait = after_success(NOW, &plan, jitter) - NOW;
             let cap = MAX_WAIT.max(interval_override.unwrap_or(0));
             proptest::prop_assert!((60..=cap).contains(&wait), "{}", wait);
             if interval_override.is_none() && gap.is_some() {
                 proptest::prop_assert!(wait >= MIN_ADAPTIVE, "{}", wait);
             }
+            // The server's floor holds whatever the jitter, up to the cap.
+            proptest::prop_assert!(wait >= floor.min(cap), "{} < {}", wait, floor);
+        }
+
+        /// Any Retry-After delay, however large or negative, gives a time at or after now without overflowing.
+        #[test]
+        fn retry_after_never_overflows(secs in proptest::num::i64::ANY, now in 0i64..i64::MAX) {
+            let mut h = HeaderMap::new();
+            h.insert(RETRY_AFTER, secs.to_string().parse().unwrap());
+            let at = retry_after(&h, now).unwrap();
+            proptest::prop_assert!(at >= now);
         }
 
         #[test]
@@ -157,21 +168,6 @@ mod tests {
             let wait = after_failure(NOW, errors, retry.map(|r| NOW + r)) - NOW;
             proptest::prop_assert!((60..=MAX_WAIT).contains(&wait), "{}", wait);
         }
-    }
-
-    #[test]
-    fn skip_hours_and_days() {
-        // 09:00 UTC is skipped -> pushed to 10:00.
-        let p = Plan { skip_hours: 1 << 9, ..plan() };
-        assert_eq!(after_success(NOW, &p, 0.0), NOW + 2 * 3600);
-        // Monday (1) skipped -> Tuesday 00:00, but never more than a day ahead.
-        let p = Plan { skip_days: 1 << 1, ..plan() };
-        assert_eq!(after_success(NOW, &p, 0.0), NOW + 16 * 3600);
-        let p = Plan { skip_days: (1 << 1) | (1 << 2), ..plan() };
-        assert_eq!(after_success(NOW, &p, 0.0), NOW + 86_400);
-        // Nonsense hint (all hours skipped) is ignored.
-        let p = Plan { skip_hours: 0x00ff_ffff, ..plan() };
-        assert_eq!(after_success(NOW, &p, 0.0), NOW + 3600);
     }
 
     #[test]
@@ -202,5 +198,15 @@ mod tests {
         h.remove(CACHE_CONTROL);
         assert_eq!(cache_floor(&h, NOW), Some(4 * 3600));
         assert_eq!(cache_floor(&HeaderMap::new(), NOW), None);
+
+        // Directive names are case-insensitive, and no-cache / no-store beat Expires.
+        let mut h = HeaderMap::new();
+        h.insert(EXPIRES, "Mon, 30 Nov 2026 12:00:00 GMT".parse().unwrap());
+        h.insert(CACHE_CONTROL, "public, Max-Age = 900".parse().unwrap());
+        assert_eq!(cache_floor(&h, NOW), Some(900));
+        for cc in ["no-cache", "private, No-Store", "no-cache, max-age=600"] {
+            h.insert(CACHE_CONTROL, cc.parse().unwrap());
+            assert_eq!(cache_floor(&h, NOW), Some(0), "{cc}");
+        }
     }
 }

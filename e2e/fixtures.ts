@@ -15,7 +15,7 @@ export interface App extends Instance {
   api: Api;
   origin: Origin;
   /** Subscribe to one of the fixed feeds through the API (it is fetched before this returns). */
-  subscribe(key: 'a' | 'b'): Promise<{ id: number }>;
+  subscribe(key: 'a'): Promise<{ id: number }>;
 }
 
 interface Options {
@@ -37,7 +37,7 @@ export const test = base.extend<Options & { app: App }, { origin: Origin }>({
     const instance = await startInstance({ bin: BIN, allowPorts: [origin.port] });
     const api = new Api(instance.base);
     if (account) await api.setup(instance.setupToken, USER, PASSWORD);
-    const subscribe = (key: 'a' | 'b'): Promise<{ id: number }> => api.post('/feeds', { url: origin.fixed(key) });
+    const subscribe = (key: 'a'): Promise<{ id: number }> => api.post('/feeds', { url: origin.fixed(key) });
     await use({ ...instance, api, origin, subscribe });
     const code = await instance.stop();
     if (info.status !== info.expectedStatus) await info.attach('server output', { body: instance.output() });

@@ -6,8 +6,10 @@
   import { monogram } from '../lib/model/text.ts';
 
   let { feed }: { feed: Feed | undefined } = $props();
-  let broken = $state<number | null>(null);
-  const show = $derived(!!feed?.icon && feed.icon !== broken && (data.settings?.fetch_favicons ?? true));
+  // which icon failed: of which feed, in which version (another feed may have an icon of the same version)
+  let broken = $state<string | null>(null);
+  const iconKey = $derived(feed?.icon ? `${feed.id}:${feed.icon}` : null);
+  const show = $derived(!!iconKey && iconKey !== broken && (data.settings?.fetch_favicons ?? true));
 </script>
 
 {#if show && feed}
@@ -18,7 +20,7 @@
     width="20"
     height="20"
     decoding="async"
-    onerror={() => (broken = feed.icon)}
+    onerror={() => (broken = iconKey)}
   />
 {:else}
   <span class="mono-mark" aria-hidden="true">{monogram(feed?.title)}</span>

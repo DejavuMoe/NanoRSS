@@ -13,7 +13,8 @@
 
 <div class="savebar" class:is-dirty={dirty}>
   <span class="savebar__text" tabindex="-1" role="status" bind:this={text}>{dirty ? tr('有未保存的修改') : tr('所有修改已保存')}</span>
-  <button type="button" class="btn" disabled={!dirty} onclick={ondiscard}>{tr('放弃修改')}</button>
+  <!-- while a save is on its way there is nothing to discard yet: its answer decides what is saved -->
+  <button type="button" class="btn" disabled={!dirty || busy} onclick={ondiscard}>{tr('放弃修改')}</button>
   <button
     type="button"
     class="btn btn--primary"

@@ -100,7 +100,9 @@ export async function refreshFeed(f: Feed, resume = false): Promise<number> {
     const r = await api<RefreshResult>('POST', `/feeds/${f.id}/refresh`);
     if (epoch !== sessionEpoch) return 0;
     data.putFeed(r.feed);
-    if (r.outcome !== 'failed') {
+    // a failed fetch needs no words (the status turns to the error); a skipped one was not fetched at all
+    if (r.outcome === 'skipped') flash(key, tr('没有抓取：这个订阅已停用或已删除'));
+    else if (r.outcome !== 'failed') {
       flash(key, r.inserted ? tr('已更新，新增 {n} 篇', { n: r.inserted }) : tr('没有新文章'));
       if (r.inserted) void data.loadCounters();
     }

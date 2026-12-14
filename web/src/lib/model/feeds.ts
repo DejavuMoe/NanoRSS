@@ -2,15 +2,13 @@
 
 import type { Feed, ProxyMode } from '../api/types';
 
-type Row = Pick<Feed, 'id' | 'title' | 'url' | 'folder_id' | 'enabled' | 'error_count'>;
-
-/** Paused, or its last fetch failed. */
-export const hasProblem = (f: Pick<Feed, 'enabled' | 'error_count'>): boolean => !f.enabled || f.error_count > 0;
+type Row = Pick<Feed, 'id' | 'title' | 'url' | 'folder_id' | 'enabled' | 'error_count' | 'status'>;
 
 /**
  * A feed's health in one word, for the feeds table's state column; `reason` is what the line under the name adds
  * (the server's error in its own words, or why fetching stopped). The server's pause reason is a fixed English
- * string: the known form becomes a count, anything else is kept verbatim.
+ * string: the known form becomes a count, anything else is kept verbatim. A server that says the health itself
+ * (`status`) is followed; for one that does not, it is worked out from the fields.
  */
 export type Health =
   | { is: 'ok' }
@@ -19,15 +17,37 @@ export type Health =
   | { is: 'paused'; after: number | null; reason: string }
   | { is: 'disabled' };
 
-export function health(f: Pick<Feed, 'enabled' | 'paused_reason' | 'error_count' | 'last_error' | 'last_success_at'>): Health {
-  if (!f.enabled) {
-    if (!f.paused_reason) return { is: 'disabled' };
-    const m = /^paused after (\d+) consecutive failures$/.exec(f.paused_reason);
-    return m ? { is: 'paused', after: Number(m[1]), reason: '' } : { is: 'paused', after: null, reason: f.paused_reason };
+type HealthOf = Pick<Feed, 'enabled' | 'paused_reason' | 'error_count' | 'last_error' | 'last_success_at' | 'status'>;
+
+const AUTO_PAUSED = /^paused after (\d+) consecutive failures$/;
+function paused(reason: string, errors: number | null): Health {
+  const m = AUTO_PAUSED.exec(reason);
+  if (m) return { is: 'paused', after: Number(m[1]), reason: '' };
+  return reason ? { is: 'paused', after: null, reason } : { is: 'paused', after: errors, reason: '' };
+}
+
+export function health(f: HealthOf): Health {
+  const s = f.status;
+  if (s) {
+    switch (s.is) {
+      case 'ok':
+      case 'pending':
+      case 'disabled':
+        return { is: s.is };
+      case 'failing':
+        return { is: 'failed', times: s.errors, reason: f.last_error ?? '' };
+      case 'auto_paused':
+        return paused(s.reason, s.errors);
+    }
   }
+  if (!f.enabled) return f.paused_reason ? paused(f.paused_reason, null) : { is: 'disabled' };
   if (f.error_count > 0) return { is: 'failed', times: f.error_count, reason: f.last_error ?? '' };
   return f.last_success_at == null ? { is: 'pending' } : { is: 'ok' };
 }
+
+/** Paused, or its last fetch failed. */
+export const hasProblem = (f: Pick<Feed, 'enabled' | 'error_count' | 'status'>): boolean =>
+  f.status ? f.status.is === 'failing' || f.status.is === 'auto_paused' || f.status.is === 'disabled' : !f.enabled || f.error_count > 0;
 
 /** The group a feed is listed under: its folder's id, or 'none'. */
 export const groupKey = (f: Pick<Feed, 'folder_id'>): string => (f.folder_id == null ? 'none' : String(f.folder_id));
@@ -149,12 +169,13 @@ export const moved = (sent: FeedForm, was: Feed): boolean => !was.github && sent
  * The body of `PATCH /feeds/{id}` for a trimmed form: only what differs from `was`. A field the user did not touch is
  * not named, so a save never overwrites what changed on the server meanwhile (a feed paused after repeated failures
  * stays paused when only its title is edited), and an untouched route or User-Agent does not make the server refetch.
- * A route is named whole: the server takes `proxy_id` only together with `proxy_mode`.
+ * A route is named whole: the server takes `proxy_id` only together with `proxy_mode`. The address is only named when
+ * it moved.
  */
 export function feedPatch(sent: FeedForm, was: Feed): Record<string, unknown> {
   const patch: Record<string, unknown> = {};
   const title = sent.title.trim() || null;
-  if (title !== (was.user_title ?? null)) patch.title = title;
+  if (title !== (was.user_title || null)) patch.title = title;
   const folder = folderId(sent.folder);
   if (folder !== was.folder_id) patch.folder_id = folder;
   if (sent.net !== networkValue(was.proxy_mode, was.proxy_id)) Object.assign(patch, network(sent.net));
@@ -163,8 +184,7 @@ export function feedPatch(sent: FeedForm, was: Feed): Record<string, unknown> {
   const interval = minutes ? minutes * 60 : null;
   if (interval !== (was.interval_override || null)) patch.interval = interval;
   if (sent.fulltext !== was.fulltext) patch.fulltext = sent.fulltext;
-  const ua = sent.ua || null;
-  if (ua !== (was.user_agent ?? null)) patch.user_agent = ua;
+  if (sent.ua !== (was.user_agent ?? '')) patch.user_agent = sent.ua || null;
   if (moved(sent, was)) patch.url = sent.url;
   return patch;
 }
@@ -172,6 +192,9 @@ export function feedPatch(sent: FeedForm, was: Feed): Record<string, unknown> {
 /** A save the server answers by fetching the feed at once: a new address, route or User-Agent, or a resumed feed. */
 export const refetches = (sent: FeedForm, was: Feed): boolean =>
   moved(sent, was) || (sent.enabled && !was.enabled) || sent.net !== networkValue(was.proxy_mode, was.proxy_id) || sent.ua !== (was.user_agent ?? '');
+
+/** Whether to follow the fetch a save started: the server says so when it can, else it is worked out from the form. */
+export const followsSave = (saved: Pick<Feed, 'refetch_scheduled'>, sent: FeedForm, was: Feed): boolean => saved.refetch_scheduled ?? refetches(sent, was);
 
 /** What a test fetch tries: the form's address (a GitHub feed keeps its own), network and User-Agent. Nothing is saved. */
 export const testBody = (form: FeedForm, f: Feed): Record<string, unknown> => ({
@@ -181,15 +204,19 @@ export const testBody = (form: FeedForm, f: Feed): Record<string, unknown> => ({
 });
 
 /**
- * "Subscribe again" after unsubscribing: the subscription with its address, folder (if it still exists), route and
- * title, then the settings `POST /feeds` does not take (`then` is null when the feed had none of them).
+ * "Subscribe again" after unsubscribing: one `POST /feeds` with the address, folder (if it still exists), route,
+ * title and every setting the feed had. A paused feed comes back paused (the server then does not fetch it).
  */
-export function resubscription(f: Feed, folderExists: boolean): { create: Record<string, unknown>; then: Record<string, unknown> | null } {
+export function resubscription(f: Feed, folderExists: boolean): Record<string, unknown> {
   return {
-    create: { url: f.url, folder_id: folderExists ? f.folder_id : null, proxy_mode: f.proxy_mode, proxy_id: f.proxy_id, title: f.user_title },
-    then:
-      f.interval_override || f.fulltext || f.user_agent || !f.enabled
-        ? { interval: f.interval_override, fulltext: f.fulltext, user_agent: f.user_agent, enabled: f.enabled }
-        : null,
+    url: f.url,
+    folder_id: folderExists ? f.folder_id : null,
+    proxy_mode: f.proxy_mode,
+    proxy_id: f.proxy_id,
+    title: f.user_title,
+    user_agent: f.user_agent,
+    fulltext: f.fulltext,
+    interval: f.interval_override,
+    enabled: f.enabled,
   };
 }

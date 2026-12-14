@@ -86,11 +86,12 @@ fn document(body: &[u8], feed_url: &Url) -> Result<model::Feed, ParseError> {
     // element is scrubbed and parsed again, so well-formed feeds never pay
     // for (or are altered by) the scrub.
     match parser.parse(body) {
-        Err(feed_rs::parser::ParseFeedError::ParseError(feed_rs::parser::ParseErrorKind::MissingContent {
-            ..
-        })) => match drop_empty_text_constructs(body) {
+        Err(
+            e @ feed_rs::parser::ParseFeedError::ParseError(feed_rs::parser::ParseErrorKind::MissingContent { .. }),
+        ) => match drop_empty_text_constructs(body) {
             std::borrow::Cow::Owned(scrubbed) => parser.parse(&scrubbed[..]),
-            std::borrow::Cow::Borrowed(_) => parser.parse(body),
+            // Nothing to scrub: parsing the same bytes again would only fail the same way.
+            std::borrow::Cow::Borrowed(_) => Err(e),
         },
         other => other,
     }
@@ -293,14 +294,22 @@ impl Source {
     }
 }
 
-/// Hash over the fields whose change makes an entry "updated".
+/// Hash over the fields whose change makes an entry "updated": every field an update writes, so a change to any of
+/// them (an author fixed, a new `updated` date) is stored.
 pub fn content_hash(e: &NewEntry) -> [u8; 32] {
+    let opt = |v: Option<&str>| match v {
+        None => Vec::from([0u8]),
+        Some(s) => [&[1u8][..], s.as_bytes()].concat(),
+    };
+    let updated = e.updated_at.map(|t| t.to_le_bytes());
     sha256(&[
         e.title.as_bytes(),
         e.url.as_deref().unwrap_or_default().as_bytes(),
         e.content_html.as_deref().unwrap_or_default().as_bytes(),
         e.summary_text.as_deref().unwrap_or_default().as_bytes(),
         e.enclosures.as_deref().unwrap_or_default().as_bytes(),
+        &opt(e.author.as_deref()),
+        updated.as_ref().map_or(&[][..], |b| &b[..]),
     ])
 }
 
@@ -343,19 +352,25 @@ fn text_of(t: &model::Text, max: usize) -> String {
     }
 }
 
-/// Collapse whitespace and cut to `max` chars with an ellipsis. Stops reading `text` once it has more than `max`.
+/// Collapse whitespace and cut to `max` chars with an ellipsis. Stops reading `text`, and copying it, once it has
+/// more than `max`: one 15 MiB word is not copied whole to keep 300 characters of it.
 pub fn truncate(text: &str, max: usize) -> String {
     let mut collapsed = String::new();
     let mut chars = 0;
-    for word in text.split_whitespace() {
+    'words: for word in text.split_whitespace() {
         if !collapsed.is_empty() {
             collapsed.push(' ');
             chars += 1;
+            if chars > max {
+                break;
+            }
         }
-        collapsed.push_str(word);
-        chars += word.chars().count();
-        if chars > max {
-            break;
+        for c in word.chars() {
+            collapsed.push(c);
+            chars += 1;
+            if chars > max {
+                break 'words;
+            }
         }
     }
     if chars > max {
@@ -474,10 +489,18 @@ fn drop_empty_text_constructs(body: &[u8]) -> std::borrow::Cow<'_, [u8]> {
         };
         i = start + gt + 1;
         let attrs = &rest[1 + name_len..gt];
-        if attrs.split(|b| b.is_ascii_whitespace()).any(|a| a.starts_with(b"src=") || a == b"src") {
+        let self_closing = attrs.ends_with(b"/");
+        let attrs = attributes(attrs);
+        if attrs.iter().any(|(k, _)| *k == b"src") {
             continue;
         }
-        if attrs.ends_with(b"/") {
+        if !self_closing && attrs.iter().any(|(k, v)| *k == b"type" && v.trim_ascii() == b"xhtml") {
+            // XHTML content is markup of its own: a `<summary>` or `<title>` in it is not an Atom construct. Step
+            // over the whole element.
+            i = start + gt + 1 + element_end(&rest[gt + 1..], name);
+            continue;
+        }
+        if self_closing {
             drops.push((start, i));
             continue;
         }
@@ -503,6 +526,87 @@ fn drop_empty_text_constructs(body: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     }
     out.extend_from_slice(&body[last..]);
     Cow::Owned(out)
+}
+
+/// `(name, value)` of the attributes in the inside of a start tag (after its name), quoted values honoured: an
+/// `src=` inside another attribute's value is not an attribute.
+fn attributes(s: &[u8]) -> Vec<(&[u8], &[u8])> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    let skip_ws = |i: &mut usize| {
+        while s.get(*i).is_some_and(|b| b.is_ascii_whitespace() || *b == b'/') {
+            *i += 1;
+        }
+    };
+    loop {
+        skip_ws(&mut i);
+        let start = i;
+        while s.get(i).is_some_and(|b| !b.is_ascii_whitespace() && !matches!(b, b'=' | b'/')) {
+            i += 1;
+        }
+        if i == start {
+            return out;
+        }
+        let name = &s[start..i];
+        while s.get(i).is_some_and(u8::is_ascii_whitespace) {
+            i += 1;
+        }
+        let mut value: &[u8] = &[];
+        if s.get(i) == Some(&b'=') {
+            i += 1;
+            while s.get(i).is_some_and(u8::is_ascii_whitespace) {
+                i += 1;
+            }
+            match s.get(i) {
+                Some(&q @ (b'"' | b'\'')) => {
+                    let end = s[i + 1..].iter().position(|&b| b == q).map_or(s.len(), |p| i + 1 + p);
+                    value = &s[i + 1..end];
+                    i = (end + 1).min(s.len());
+                }
+                _ => {
+                    let end = s[i..].iter().position(u8::is_ascii_whitespace).map_or(s.len(), |p| i + p);
+                    value = &s[i..end];
+                    i = end;
+                }
+            }
+        }
+        out.push((name, value));
+    }
+}
+
+/// Length up to and including the end tag `</name>` that closes an element whose content is `s`, counting nested
+/// elements of the same name; comments and CDATA are skipped. The rest of the input if it is never closed.
+fn element_end(s: &[u8], name: &[u8]) -> usize {
+    let mut depth = 1usize;
+    let mut i = 0;
+    while let Some(off) = s[i..].iter().position(|&b| b == b'<') {
+        let at = i + off;
+        let rest = &s[at..];
+        if let Some(len) = skip_non_element(rest) {
+            i = at + len;
+            continue;
+        }
+        let (close, name_at) = if rest.get(1) == Some(&b'/') { (true, 2) } else { (false, 1) };
+        let after = &rest[name_at..];
+        let matches = after.starts_with(name)
+            && after.get(name.len()).is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'>' | b'/'));
+        if !matches {
+            i = at + 1;
+            continue;
+        }
+        // Only a tag of this name is read to its end, so the scan stays linear.
+        let gt = rest.iter().position(|&b| b == b'>').map_or(rest.len(), |p| p + 1);
+        if close {
+            depth -= 1;
+            if depth == 0 {
+                return at + gt;
+            }
+        } else if !rest[..gt].ends_with(b"/>") {
+            depth += 1;
+        }
+        i = at + gt;
+    }
+    s.len()
 }
 
 /// Length of the comment, CDATA section, processing instruction or

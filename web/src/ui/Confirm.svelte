@@ -45,22 +45,24 @@
 
   let el: HTMLButtonElement;
   let root = $state<HTMLElement>();
-  let busy = $state(false);
   const on = $derived(arm.is(key));
+  // armed → running (lib/model/arm.ts): from the confirming press until the action is over
+  const busy = $derived(arm.running(key));
   const aria = (k: string): string => k.replace('Ctrl+', 'Control+').replace('⌘+', 'Meta+');
 
+  /** Cancel: back to the trigger, but not while the action runs (its busy state has to stay visible). */
   function back(): void {
+    if (busy || running) return;
     arm.clear();
     void tick().then(() => el?.focus());
   }
   async function go(): Promise<void> {
-    if (busy || !arm.ready()) return;
-    busy = true;
+    // already running from somewhere else (a shortcut), or the press that armed it could still be this one
+    if (running || !arm.start(key)) return;
     try {
       await run();
     } finally {
-      busy = false;
-      if (arm.is(key)) arm.clear();
+      arm.finish(key);
     }
   }
 </script>
@@ -83,7 +85,7 @@
   {#if on}
     <span class="arm__live" role="group" aria-label={confirm} use:armed={{ root: () => root, refocus: back, running: () => busy || running }}>
       {#if note}<span class="arm__note">{note}</span>{/if}
-      <button type="button" class="btn arm__cancel" class:btn--sm={!big} onclick={back}>{tr('取消')}</button>
+      <button type="button" class="btn arm__cancel" class:btn--sm={!big} aria-disabled={busy || running || undefined} onclick={back}>{tr('取消')}</button>
       <button
         type="button"
         class="btn arm__go {safe ? 'btn--primary' : 'btn--danger-solid'}"

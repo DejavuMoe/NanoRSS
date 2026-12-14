@@ -15,10 +15,10 @@ use crate::store::{self, Store, entries, maintenance};
 use crate::{auth, feed, github};
 use reqwest::StatusCode;
 use reqwest::header::{ACCEPT, ETAG, HeaderName, HeaderValue, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use url::Url;
 
@@ -31,6 +31,8 @@ const PAUSE_AFTER_ERRORS: i64 = 10;
 /// ... if the last success (or creation) is older than this.
 const PAUSE_AFTER_SECS: i64 = 7 * DAY;
 const MAX_ERROR_LEN: usize = 300;
+/// Feeds waiting for an icon lookup or a full-text pass, at most (each feed at most once).
+const QUEUE_CAP: usize = 1024;
 
 pub(crate) const ACCEPT_FEEDS: &str = "application/atom+xml, application/rss+xml, application/feed+json, \
                             application/xml;q=0.9, text/xml;q=0.9, application/json;q=0.8, */*;q=0.5";
@@ -45,10 +47,87 @@ pub struct Fetcher {
     global: Arc<Semaphore>,
     per_host: usize,
     hosts: Mutex<HashMap<String, Arc<Semaphore>>>,
-    /// Feeds that just answered: their site icon may be due (see `icon`) and new entries may want their
-    /// full text (see `fulltext`). Drained by one background task.
-    icon_tx: UnboundedSender<i64>,
-    icon_rx: Mutex<Option<UnboundedReceiver<i64>>>,
+    /// Feeds that just answered: their site icon may be due (see `icon`). Drained by one background task.
+    icons: WorkQueue,
+    /// Feeds whose new entries may want their full text (see `fulltext`). Drained by another task, so one slow
+    /// article site never holds up the icons of every other feed.
+    fulltext_feeds: WorkQueue,
+    /// Entries whose full text is being fetched right now.
+    fulltext_busy: Mutex<HashSet<i64>>,
+    workers: AtomicBool,
+}
+
+/// Feed ids waiting for one background worker: each id at most once, at most [`QUEUE_CAP`] of them.
+struct WorkQueue {
+    state: Mutex<(VecDeque<i64>, HashSet<i64>)>,
+    ready: Notify,
+}
+
+impl WorkQueue {
+    fn new() -> Self {
+        Self { state: Mutex::default(), ready: Notify::new() }
+    }
+
+    /// `false` when `id` is already waiting or the queue is full (the next fetch of the feed queues it again).
+    fn push(&self, id: i64) -> bool {
+        let mut state = lock(&self.state);
+        if state.0.len() >= QUEUE_CAP || !state.1.insert(id) {
+            return false;
+        }
+        state.0.push_back(id);
+        drop(state);
+        self.ready.notify_one();
+        true
+    }
+
+    fn try_pop(&self) -> Option<i64> {
+        let mut state = lock(&self.state);
+        let id = state.0.pop_front()?;
+        state.1.remove(&id);
+        Some(id)
+    }
+
+    async fn pop(&self) -> i64 {
+        loop {
+            if let Some(id) = self.try_pop() {
+                return id;
+            }
+            // A push in between leaves a permit behind: this does not miss it.
+            self.ready.notified().await;
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        lock(&self.state).0.len()
+    }
+}
+
+/// Store a parsed document: the converted entries, the ones left unconverted (`unchanged`), and the fetch result.
+/// `None`, storing nothing, when the feed was reconfigured (a new address, route or name) or deleted while the
+/// fetch ran: its entries belong to the old settings.
+fn store_parsed(
+    tx: &rusqlite::Connection,
+    state: &feeds::FetchState,
+    mut ok: feeds::Success,
+    new_entries: &[entries::NewEntry],
+    unchanged: &[entries::Unchanged],
+    now: i64,
+    oldest_allowed: i64,
+) -> anyhow::Result<Option<entries::UpsertStats>> {
+    let id = state.id;
+    // Before any entry: a feed that went, whose id now names another, or that was reconfigured gets none.
+    if !feeds::is_current(tx, state)? {
+        return Ok(None);
+    }
+    let mut stats = entries::upsert(tx, id, new_entries, now, oldest_allowed)?;
+    if !entries::confirm_unchanged(tx, id, unchanged, oldest_allowed, &mut stats)? {
+        // A row left out changed under the parse: forget this response, so the next fetch gets the whole feed
+        // again and converts every entry.
+        ok.result = ok.result.uncache();
+    }
+    feeds::record_success(tx, state, &ok, now)?;
+    Ok(Some(stats))
 }
 
 /// What happened to one feed (for logs, tests and the refresh API).
@@ -108,10 +187,11 @@ impl Fetcher {
         concurrency: usize,
         per_host: usize,
     ) -> Arc<Self> {
-        let (icon_tx, icon_rx) = unbounded_channel();
         Arc::new(Self {
-            icon_tx,
-            icon_rx: Mutex::new(Some(icon_rx)),
+            icons: WorkQueue::new(),
+            fulltext_feeds: WorkQueue::new(),
+            fulltext_busy: Mutex::default(),
+            workers: AtomicBool::new(false),
             store,
             http,
             keyring,
@@ -123,22 +203,9 @@ impl Fetcher {
         })
     }
 
-    /// Start the scheduler, the daily maintenance task and the icon worker.
+    /// Start the scheduler, the daily maintenance task, the icon worker and the full-text worker.
     pub fn spawn(self: &Arc<Self>) {
-        if let Some(mut due) = lock(&self.icon_rx).take() {
-            let this = self.clone();
-            // One at a time: icons are never worth competing with feeds for.
-            tokio::spawn(async move {
-                while let Some(id) = due.recv().await {
-                    if let Err(e) = this.refresh_icon(id).await {
-                        tracing::debug!(feed = id, error = %format!("{e:#}"), "icon lookup failed");
-                    }
-                    if let Err(e) = this.fulltext_backlog(id).await {
-                        tracing::debug!(feed = id, error = %format!("{e:#}"), "full text pass failed");
-                    }
-                }
-            });
-        }
+        self.spawn_workers();
         let this = self.clone();
         tokio::spawn(async move {
             loop {
@@ -163,9 +230,42 @@ impl Fetcher {
         });
     }
 
+    /// The icon and full-text workers (once). One job at a time each: they are never worth competing with feeds for.
+    fn spawn_workers(self: &Arc<Self>) {
+        if self.workers.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let this = self.clone();
+        tokio::spawn(async move {
+            loop {
+                let id = this.icons.pop().await;
+                if let Err(e) = this.refresh_icon(id).await {
+                    tracing::debug!(feed = id, error = %format!("{e:#}"), "icon lookup failed");
+                }
+            }
+        });
+        let this = self.clone();
+        tokio::spawn(async move {
+            loop {
+                let id = this.fulltext_feeds.pop().await;
+                if let Err(e) = this.fulltext_backlog(id).await {
+                    tracing::debug!(feed = id, error = %format!("{e:#}"), "full text pass failed");
+                }
+            }
+        });
+    }
+
+    /// Fetch the full text of a feed's untried entries in the background (automatic full text was switched on).
+    pub fn queue_fulltext(&self, feed_id: i64) {
+        self.fulltext_feeds.push(feed_id);
+    }
+
     async fn dispatch_due(self: &Arc<Self>) -> anyhow::Result<()> {
         let now = store::now();
-        let due = self.store.read(move |c| feeds::due(c, now, DUE_BATCH)).await?;
+        // Feeds still being fetched are left out of the query, not skipped after it: a full batch of them (one slow
+        // host) would otherwise hide every due feed behind them until they finish.
+        let busy: Vec<i64> = lock(&self.inflight).iter().copied().collect();
+        let due = self.store.read(move |c| feeds::due_excluding(c, now, &busy, DUE_BATCH)).await?;
         for (id, url) in due {
             if !lock(&self.inflight).insert(id) {
                 continue;
@@ -295,7 +395,8 @@ impl Fetcher {
         if matches!(outcome, Outcome::Updated(_) | Outcome::NotModified) {
             // The site answers: see whether its icon is due and whether new entries want their full text.
             // Off this path, and never an error of the feed.
-            let _ = self.icon_tx.send(id);
+            self.icons.push(id);
+            self.fulltext_feeds.push(id);
         }
         Ok(outcome)
     }
@@ -326,8 +427,6 @@ impl Fetcher {
             observed_gap: ctx.observed_gap,
             // A 304 keeps the floor learnt from the last full response.
             floor: cache_floor.max(state.ttl_floor.unwrap_or(0)),
-            skip_hours: state.skip_hours,
-            skip_days: state.skip_days,
         };
         let permanent_redirect = fetched.permanent_redirect.then(|| fetched.url.to_string());
 
@@ -380,12 +479,14 @@ impl Fetcher {
             None => None,
         };
         let Some(parsed) = parsed else {
+            // A full response: its own caching headers are the floor now, not what an older one said.
+            let floor = cache_floor.min(schedule::MAX_WAIT);
             let ok = feeds::Success {
                 result: feeds::FetchSuccess::Unchanged {
-                    validators: feeds::Validators { etag, last_modified, ttl_floor: state.ttl_floor },
+                    validators: feeds::Validators { etag, last_modified, ttl_floor: (floor > 0).then_some(floor) },
                 },
                 permanent_redirect,
-                next_fetch_at: schedule::after_success(now, &plan, jitter()),
+                next_fetch_at: schedule::after_success(now, &schedule::Plan { floor, ..plan }, jitter()),
             };
             if !self.store.write(move |tx| feeds::record_success(tx, &state, &ok, now)).await? {
                 return Ok(stale(id));
@@ -418,21 +519,7 @@ impl Fetcher {
         let (new_entries, unchanged) = (parsed.entries, parsed.unchanged);
         let stats = self
             .store
-            .write(move |tx| {
-                // Before any entry: a feed that went (or whose id now names another) must not get them.
-                if !feeds::is_current(tx, &state)? {
-                    return Ok(None);
-                }
-                let mut ok = ok;
-                let mut stats = entries::upsert(tx, id, &new_entries, now, oldest_allowed)?;
-                if !entries::confirm_unchanged(tx, id, &unchanged, oldest_allowed, &mut stats)? {
-                    // A row left out changed under the parse: forget this response, so the next fetch gets the
-                    // whole feed again and converts every entry.
-                    ok.result = ok.result.uncache();
-                }
-                feeds::record_success(tx, &state, &ok, now)?;
-                Ok(Some(stats))
-            })
+            .write(move |tx| store_parsed(tx, &state, ok, &new_entries, &unchanged, now, oldest_allowed))
             .await?;
         let Some(stats) = stats else { return Ok(stale(id)) };
         tracing::info!(
@@ -509,9 +596,9 @@ impl Fetcher {
     }
 }
 
-/// The outcome of a fetch whose feed went, or changed identity, while it was in flight.
+/// The outcome of a fetch whose feed went, changed identity or was reconfigured while it was in flight.
 fn stale(id: i64) -> Outcome {
-    tracing::debug!(feed = id, "feed deleted or replaced during fetch; result dropped");
+    tracing::debug!(feed = id, "feed deleted, replaced or reconfigured during fetch; result dropped");
     Outcome::Skipped
 }
 

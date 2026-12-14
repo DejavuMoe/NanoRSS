@@ -13,21 +13,46 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0006_user_agent", include_str!("../../migrations/0006_user_agent.sql")),
     ("0007_source_hash", include_str!("../../migrations/0007_source_hash.sql")),
     ("0008_unread_timeline", include_str!("../../migrations/0008_unread_timeline.sql")),
+    ("0009_state_and_identity", include_str!("../../migrations/0009_state_and_identity.sql")),
 ];
 
 pub fn latest_version() -> i64 {
     MIGRATIONS.len() as i64
 }
 
-pub fn run(conn: &mut Connection) -> anyhow::Result<()> {
-    let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    let latest = latest_version();
-    anyhow::ensure!(
-        current <= latest,
-        "database schema version {current} is newer than this binary supports ({latest}); refusing to start"
-    );
+/// What `PRAGMA user_version` says about a database, before anything is applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SchemaState {
+    /// At this version (0: empty); the migrations after it are pending.
+    Known(usize),
+    /// Written by a newer binary.
+    Newer(i64),
+    /// Not a value any NanoRSS binary writes.
+    Invalid(i64),
+}
 
-    for (idx, (name, sql)) in MIGRATIONS.iter().enumerate().skip(current as usize) {
+impl SchemaState {
+    fn of(version: i64) -> Self {
+        match usize::try_from(version) {
+            Err(_) => Self::Invalid(version),
+            Ok(v) if v > MIGRATIONS.len() => Self::Newer(version),
+            Ok(v) => Self::Known(v),
+        }
+    }
+}
+
+pub fn run(conn: &mut Connection) -> anyhow::Result<()> {
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let latest = latest_version();
+    let current = match SchemaState::of(version) {
+        SchemaState::Known(v) => v,
+        SchemaState::Newer(v) => anyhow::bail!(
+            "database schema version {v} is newer than this binary supports ({latest}); refusing to start"
+        ),
+        SchemaState::Invalid(v) => anyhow::bail!("database schema version {v} is invalid; refusing to start"),
+    };
+
+    for (idx, (name, sql)) in MIGRATIONS.iter().enumerate().skip(current) {
         let version = idx as i64 + 1;
         let tx = conn.transaction()?;
         tx.execute_batch(sql).with_context(|| format!("migration {name} failed"))?;
@@ -112,6 +137,15 @@ mod tests {
         let publish_feeds: i64 =
             conn.query_row("SELECT publish_feeds FROM collections WHERE id = 1", [], |r| r.get(0)).unwrap();
         assert_eq!(publish_feeds, 1);
+        // Every column and table added since the first release is there, with its default.
+        let source_hash: Option<Vec<u8>> =
+            conn.query_row("SELECT source_hash FROM entries WHERE dedupe_key = 'id:1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(source_hash, None);
+        assert_eq!(count("feed_icons"), 0);
+        let (rev, salt): (i64, Option<String>) = conn
+            .query_row("SELECT config_rev, public_salt FROM feeds WHERE id = 2", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!((rev, salt), (0, None));
         let fk: Vec<String> = conn
             .prepare("PRAGMA foreign_key_check")
             .unwrap()
@@ -120,6 +154,46 @@ mod tests {
             .collect::<Result<_, _>>()
             .unwrap();
         assert!(fk.is_empty(), "{fk:?}");
+    }
+
+    /// No binary writes a negative version: such a database is refused, not migrated from scratch over its rows.
+    #[test]
+    fn a_negative_schema_version_refuses_to_start() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "user_version", -1).unwrap();
+        let err = run(&mut conn).unwrap_err().to_string();
+        assert!(err.contains("invalid"), "{err}");
+        let tables: i64 = conn.query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0)).unwrap();
+        assert_eq!(tables, 0);
+        assert_eq!(SchemaState::of(i64::MIN), SchemaState::Invalid(i64::MIN));
+        assert_eq!(SchemaState::of(0), SchemaState::Known(0));
+        assert_eq!(SchemaState::of(latest_version() + 1), SchemaState::Newer(latest_version() + 1));
+    }
+
+    /// Two active data keys (possible before 0009) are reduced to the newest, and a second one cannot be added.
+    #[test]
+    fn only_one_data_key_can_be_active() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for (name, sql) in &MIGRATIONS[..7] {
+            conn.execute_batch(sql).unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+        conn.pragma_update(None, "user_version", 7).unwrap();
+        conn.execute_batch(
+            "INSERT INTO keyring (id, wrapped_dek, nonce, active, created_at) VALUES
+               (1, x'00', x'00', 1, 1), (2, x'00', x'00', 1, 2), (3, x'00', x'00', 0, 3);",
+        )
+        .unwrap();
+        run(&mut conn).unwrap();
+        let active: Vec<i64> = conn
+            .prepare("SELECT id FROM keyring WHERE active = 1")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(active, [2]);
+        let err = conn.execute("UPDATE keyring SET active = 1 WHERE id = 3", []);
+        assert!(err.is_err(), "a second active key must be refused");
     }
 
     /// A database from a newer binary is never touched: downgrading must not run with a schema it does not know.

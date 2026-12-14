@@ -17,6 +17,7 @@ import {
   networkValue,
   bucketFeeds,
   problemIds,
+  followsSave,
   refetches,
   resubscription,
   shown,
@@ -165,6 +166,27 @@ test('saving sends seconds and null for what is empty, names the address only wh
   });
 });
 
+test('saving a title, folder, interval or full text never names the network, the address or the User-Agent', () => {
+  const was = stored({ proxy_mode: 'proxy', proxy_id: 4, user_agent: 'Reader/1.0', user_title: 'Old', folder_id: 2, interval_override: 600 });
+  const body = feedPatch(trimmed({ ...feedForm(was), title: 'New', folder: '', interval: 30, fulltext: true }), was);
+  assert.deepEqual(body, { title: 'New', folder_id: null, interval: 1800, fulltext: true });
+  // clearing what was set sends null, never the old value
+  assert.deepEqual(feedPatch(trimmed({ ...feedForm(was), title: '  ', ua: '', interval: null }), was), { title: null, user_agent: null, interval: null });
+  // pausing alone
+  assert.deepEqual(feedPatch(trimmed({ ...feedForm(was), enabled: false }), was), { enabled: false });
+  // a route back to "inherit" names both fields
+  assert.deepEqual(feedPatch(trimmed({ ...feedForm(was), net: 'inherit' }), was), { proxy_mode: 'inherit', proxy_id: null });
+});
+
+test('the fetch a save started is followed as the server says, else as the form says', () => {
+  const was = stored();
+  const form = trimmed({ ...feedForm(was), title: 'Renamed' });
+  assert.equal(followsSave({}, form, was), false);
+  assert.equal(followsSave({ refetch_scheduled: true }, form, was), true);
+  assert.equal(followsSave({ refetch_scheduled: false }, trimmed({ ...feedForm(was), net: 'direct' }), was), false);
+  assert.equal(followsSave({}, trimmed({ ...feedForm(was), net: 'direct' }), was), true);
+});
+
 test('a GitHub feed never sends an address, in a save or in a test fetch', () => {
   const was = stored({ kind: 'github', github: repo });
   const sent = trimmed({ ...feedForm(was), url: 'https://elsewhere.test/feed' });
@@ -196,18 +218,33 @@ test('a test fetch tries the form as it is, not the stored feed', () => {
   });
 });
 
-test('subscribe again: the same address, folder, route and title, then full text, User-Agent, interval and the paused state', () => {
+test('subscribe again: one request with the address, folder, route, title and every setting, the paused state too', () => {
   const f = stored({ user_title: 'Mine', folder_id: 7, proxy_mode: 'proxy', proxy_id: 4, interval_override: 5400, fulltext: true, user_agent: 'Reader/1.0', enabled: false });
   assert.deepEqual(resubscription(f, true), {
-    create: { url: f.url, folder_id: 7, proxy_mode: 'proxy', proxy_id: 4, title: 'Mine' },
-    then: { interval: 5400, fulltext: true, user_agent: 'Reader/1.0', enabled: false },
+    url: f.url,
+    folder_id: 7,
+    proxy_mode: 'proxy',
+    proxy_id: 4,
+    title: 'Mine',
+    user_agent: 'Reader/1.0',
+    fulltext: true,
+    interval: 5400,
+    enabled: false,
   });
   // the folder was deleted meanwhile: the feed comes back without one
-  assert.equal(resubscription(f, false).create.folder_id, null);
-  // a feed with nothing but defaults needs no second request
-  assert.equal(resubscription(stored(), true).then, null);
-  // each of the four settings alone is enough to need it
-  for (const over of [{ interval_override: 600 }, { fulltext: true }, { user_agent: 'x' }, { enabled: false }]) assert.notEqual(resubscription(stored(over), true).then, null);
+  assert.equal(resubscription(f, false).folder_id, null);
+  // a feed with nothing but defaults sends the defaults
+  assert.deepEqual(resubscription(stored(), true), {
+    url: stored().url,
+    folder_id: null,
+    proxy_mode: 'inherit',
+    proxy_id: null,
+    title: null,
+    user_agent: null,
+    fulltext: false,
+    interval: null,
+    enabled: true,
+  });
 });
 
 test('interval: adaptive is an empty box, never "every 0 minutes"; a fixed one starts from the default', () => {
@@ -267,4 +304,26 @@ test('health: one word for the state column, the reason for the line under the n
   assert.deepEqual(health(stored({ enabled: false, paused_reason: 'gone' })), { is: 'paused', after: null, reason: 'gone' });
   // a paused feed says paused, whatever its last fetch did
   assert.equal(health(stored({ enabled: false, paused_reason: 'gone', error_count: 4 })).is, 'paused');
+});
+
+test('health: the status the server says wins over the fields; without one, the fields decide', () => {
+  // the fields say failing, the server says it is fine now
+  assert.deepEqual(health(stored({ error_count: 3, status: { is: 'ok' } })), { is: 'ok' });
+  assert.deepEqual(health(stored({ status: { is: 'pending' } })), { is: 'pending' });
+  assert.deepEqual(health(stored({ status: { is: 'disabled' }, enabled: false })), { is: 'disabled' });
+  assert.deepEqual(health(stored({ last_error: 'HTTP 503', status: { is: 'failing', errors: 2, retry_at: 9 } })), { is: 'failed', times: 2, reason: 'HTTP 503' });
+  assert.deepEqual(health(stored({ enabled: false, status: { is: 'auto_paused', errors: 10, reason: 'paused after 10 consecutive failures' } })), {
+    is: 'paused',
+    after: 10,
+    reason: '',
+  });
+  assert.deepEqual(health(stored({ enabled: false, status: { is: 'auto_paused', errors: 4, reason: 'gone' } })), { is: 'paused', after: null, reason: 'gone' });
+  assert.deepEqual(health(stored({ enabled: false, status: { is: 'auto_paused', errors: 4, reason: '' } })), { is: 'paused', after: 4, reason: '' });
+});
+
+test('a problem follows the status the server says when there is one', () => {
+  assert.equal(hasProblem({ enabled: true, error_count: 3, status: { is: 'ok' } }), false);
+  assert.equal(hasProblem({ enabled: true, error_count: 0, status: { is: 'failing', errors: 1, retry_at: 0 } }), true);
+  assert.equal(hasProblem({ enabled: false, error_count: 0, status: { is: 'disabled' } }), true);
+  assert.equal(hasProblem({ enabled: true, error_count: 0, status: { is: 'pending' } }), false);
 });

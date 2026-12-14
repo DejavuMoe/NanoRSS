@@ -34,12 +34,17 @@ test('folders are reordered with one request, and an empty name does not cancel 
   await expect(page.locator('ul.table .table__name')).toHaveText(['Beta', 'Alpha']);
 
   const row = page.locator('ul.table > li').nth(1);
-  const height = (await row.boundingBox())?.height;
+  const rowBox = await row.boundingBox();
+  expect(rowBox).not.toBeNull();
+  const height = rowBox?.height ?? 0;
+  expect(height).toBeGreaterThan(0);
   await page.getByRole('button', { name: '重命名 Alpha' }).click();
   const field = page.locator('ul.table input.input');
   await expect(field).toBeFocused();
   // the editor is as tall as the row's own actions: opening it does not change the row
-  expect((await row.boundingBox())?.height).toBe(height);
+  const openBox = await row.boundingBox();
+  expect(openBox).not.toBeNull();
+  expect(openBox?.height ?? 0).toBeCloseTo(height, 1);
   await field.fill('');
   await page.locator('ul.table form .btn--primary').click();
   await expect(field).toHaveAttribute('aria-invalid', 'true');
@@ -115,12 +120,17 @@ test('the password of a proxy is removed only when that is asked for; an empty b
 
   await edit.click();
   const clear = page.getByRole('button', { name: '清除密码' });
-  const width = (await clear.boundingBox())?.width;
+  const clearBox = await clear.boundingBox();
+  expect(clearBox).not.toBeNull();
+  const width = clearBox?.width ?? 0;
+  expect(width).toBeGreaterThan(0);
   await clear.click();
   // the same button, as wide as before, now takes the request back; nothing was sent yet
   const undo = page.getByRole('button', { name: '撤销' });
   await expect(undo).toBeFocused();
-  expect((await undo.boundingBox())?.width).toBe(width);
+  const undoBox = await undo.boundingBox();
+  expect(undoBox).not.toBeNull();
+  expect(undoBox?.width ?? 0).toBeCloseTo(width, 1);
   await expect(page.locator('#px-pass')).toBeDisabled();
   await expect(page.locator('#px-pass-hint')).toHaveText('保存后清除原密码');
   await save.click();

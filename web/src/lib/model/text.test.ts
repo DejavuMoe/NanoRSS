@@ -50,6 +50,11 @@ test('a Chinese character counts as two Latin letters, and only very long titles
   assert.equal(isLongTitle('短标题'), false);
   assert.equal(isLongTitle('长'.repeat(61)), true);
   assert.equal(isLongTitle(null), false);
+  // the same boundary as the public page: 120 Latin letters are long, 119 are not
+  assert.equal(isLongTitle('a'.repeat(120)), true);
+  assert.equal(isLongTitle('a'.repeat(119)), false);
+  assert.equal(isLongTitle('长'.repeat(60)), true);
+  assert.equal(isLongTitle('长'.repeat(59) + 'a'), false);
 });
 
 test('a summary that only repeats the title is not shown', () => {

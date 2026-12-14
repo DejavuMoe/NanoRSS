@@ -1,10 +1,10 @@
 <script lang="ts">
-  import { ApiError } from '../../lib/api/client';
+  import { ApiError, sessionEpoch } from '../../lib/api/client';
   import { errorText } from '../../lib/errors';
   import { tr } from '../../lib/i18n.svelte';
   import { session } from '../../lib/stores/session.svelte';
   import { Task } from '../../lib/task.svelte';
-  import { toast } from '../../lib/ui.svelte';
+  import { announce, toast } from '../../lib/ui.svelte';
   import { Validator } from '../../lib/validate.svelte';
   import Field from '../../ui/Field.svelte';
   import Group from '../../ui/Group.svelte';
@@ -20,20 +20,41 @@
   let next = $state('');
   const saving = new Task();
   let changed = $state(false);
+  /** limited: the server refuses further attempts until `until` (ms); the form waits, then is ready again (as Login does). */
+  let at = $state<{ is: 'ready' } | { is: 'limited'; until: number }>({ is: 'ready' });
+  let now = $state(Date.now());
+  $effect(() => {
+    if (at.is !== 'limited') return;
+    const until = at.until;
+    const tick = setInterval(() => {
+      now = Date.now();
+      if (now >= until) at = { is: 'ready' };
+    }, 250);
+    return () => clearInterval(tick);
+  });
+  const limitText = $derived(at.is === 'limited' ? tr('尝试次数过多，请 {n} 秒后再试', { n: Math.max(1, Math.ceil((at.until - now) / 1000)) }) : null);
 
   function submit(ev: SubmitEvent): void {
     ev.preventDefault();
+    if (at.is === 'limited') return announce(limitText ?? '');
     if (!v.check(form)) return;
+    const epoch = sessionEpoch;
     void saving.run(async () => {
       changed = false;
       try {
         await session.changePassword(current, next);
+        if (epoch !== sessionEpoch) return;
         current = next = '';
         v.reset();
         changed = true;
       } catch (e) {
+        if (epoch !== sessionEpoch) return;
         const t = errorText(e);
-        if (e instanceof ApiError && e.code === 'wrong_password') v.fail('a-cur', t);
+        if (e instanceof ApiError && e.code === 'too_many_attempts') {
+          now = Date.now();
+          at = { is: 'limited', until: now + (e.retryAfter ?? 60) * 1000 };
+          announce(limitText ?? t);
+        } else if (e instanceof ApiError && e.code === 'wrong_password') v.fail('a-cur', t);
         else if (e instanceof ApiError && e.code === 'weak_password') v.fail('a-new', t);
         else toast(t);
       }
@@ -56,11 +77,18 @@
           <PassInput id="a-new" name="new_password" autocomplete="new-password" minlength={12} required data-differs="a-user" bind:value={next} />
         </Field>
       </div>
+      <!-- the seconds count down in place; announced once when it appears -->
+      {#if limitText}<div id="account-limit"><Notice kind="danger" body={limitText} /></div>{/if}
     </div>
     <div class="group__foot">
       <p class="group__footnote">{tr('修改后，其他设备上的登录会退出')}</p>
       <div class="group__actions">
-        <button class="btn btn--primary" aria-busy={saving.busy || undefined}>{tr('修改密码')}</button>
+        <button
+          class="btn btn--primary"
+          aria-busy={saving.busy || undefined}
+          aria-disabled={at.is === 'limited' || undefined}
+          aria-describedby={at.is === 'limited' ? 'account-limit' : undefined}>{tr('修改密码')}</button
+        >
       </div>
     </div>
   </div>

@@ -383,7 +383,7 @@ async fn scheduler_fetches_due_feeds() {
     }
     // Every feed was fetched exactly once and rescheduled into the future.
     assert_eq!(env.server.hits(), 5);
-    let due: Vec<(i64, String)> = env.store.read(|c| feeds::due(c, store::now(), 100)).await.unwrap();
+    let due: Vec<(i64, String)> = env.store.read(|c| feeds::due_excluding(c, store::now(), &[], 100)).await.unwrap();
     assert!(due.is_empty(), "{due:?}");
 }
 
@@ -497,4 +497,84 @@ async fn a_fetch_in_flight_never_writes_into_a_feed_that_took_its_id() {
     env.server.set("/d", ok_feed("", &rss(&[("d1", "from D")])));
     updated(env.fetcher.fetch_one(c).await.unwrap());
     assert_eq!(env.entries(c).await.len(), 1);
+}
+
+#[tokio::test]
+async fn an_unconfirmed_unchanged_entry_forgets_the_response() {
+    let env = Env::new().await;
+    env.server.set("/feed", ok_feed("ETag: \"v1\"\r\n", &rss(&[("a", "one")])));
+    let id = env.add_feed("/feed").await;
+    assert_eq!(updated(env.fetcher.fetch_one(id).await.unwrap()).inserted, 1);
+    assert!(env.feed_row::<Option<Vec<u8>>>("body_hash", id).await.is_some());
+
+    // The parse left `id:a` unconverted, but its stored row was purged meanwhile.
+    let stats = env
+        .store
+        .write(move |tx| {
+            let state = feeds::fetch_state(tx, id)?.unwrap();
+            tx.execute("DELETE FROM entries WHERE feed_id = ?1", [id])?;
+            let ok = feeds::Success {
+                result: feeds::FetchSuccess::Updated {
+                    meta: feeds::FeedMeta::default(),
+                    validators: feeds::Validators { etag: Some("\"v2\"".into()), ..Default::default() },
+                    body_hash: vec![7; 32],
+                },
+                next_fetch_at: store::now() + 60,
+                ..Default::default()
+            };
+            let gone = entries::Unchanged { dedupe_key: "id:a".into(), published_at: None, source_hash: [1; 32] };
+            store_parsed(tx, &state, ok, &[], &[gone], store::now(), 0)
+        })
+        .await
+        .unwrap();
+    assert!(stats.is_some());
+    assert_eq!(env.feed_row::<Option<Vec<u8>>>("body_hash", id).await, None, "the hash is cleared, not kept");
+    assert_eq!(env.feed_row::<Option<String>>("etag", id).await, None);
+    // So the same bytes are converted in full again.
+    env.server.set("/feed", ok_feed("", &rss(&[("a", "one")])));
+    assert_eq!(updated(env.fetcher.fetch_one(id).await.unwrap()).inserted, 1);
+}
+
+#[tokio::test]
+async fn a_result_for_an_older_configuration_is_dropped() {
+    let env = Env::new().await;
+    env.server.set("/feed", ok_feed("", &rss(&[("a", "one")])));
+    let id = env.add_feed("/feed").await;
+    let stored = env
+        .store
+        .write(move |tx| {
+            let state = feeds::fetch_state(tx, id)?.unwrap();
+            tx.execute("UPDATE feeds SET config_rev = config_rev + 1 WHERE id = ?1", [id])?;
+            let failure = feeds::Failure { error: "boom", next_fetch_at: 1, pause: None };
+            let failed = feeds::record_failure(tx, &state, &failure, store::now())?;
+            let ok = feeds::Success {
+                result: feeds::FetchSuccess::Unchanged { validators: feeds::Validators::default() },
+                next_fetch_at: 1,
+                ..Default::default()
+            };
+            let succeeded = feeds::record_success(tx, &state, &ok, store::now())?;
+            let parsed = store_parsed(tx, &state, ok, &[], &[], store::now(), 0)?;
+            Ok((failed, succeeded, parsed.is_some()))
+        })
+        .await
+        .unwrap();
+    assert_eq!(stored, (false, false, false));
+    assert_eq!(env.feed_row::<i64>("error_count", id).await, 0);
+    assert_eq!(env.feed_row::<Option<i64>>("last_success_at", id).await, None);
+}
+
+#[test]
+fn work_queues_hold_each_feed_once_and_are_bounded() {
+    let q = WorkQueue::new();
+    assert!(q.push(1));
+    assert!(!q.push(1), "already waiting");
+    assert!(q.push(2));
+    assert_eq!(q.len(), 2);
+    assert_eq!(q.try_pop(), Some(1));
+    assert!(q.push(1), "queued again once taken");
+    for id in 3..(QUEUE_CAP as i64 + 10) {
+        q.push(id);
+    }
+    assert_eq!(q.len(), QUEUE_CAP);
+    assert!(!q.push(-1), "full");
 }

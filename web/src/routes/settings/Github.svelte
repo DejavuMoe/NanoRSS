@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api } from '../../lib/api/client';
+  import { api, sessionEpoch } from '../../lib/api/client';
   import type { Feed, GithubToken } from '../../lib/api/types';
   import { errorText } from '../../lib/errors';
   import { relative } from '../../lib/format';
@@ -26,7 +26,6 @@
   const read = $state(createLoad(() => api<GithubToken>('GET', '/github/token')));
   const token = $derived(read.state.is === 'ready' ? read.state.value : null);
   let value = $state('');
-  const saving = new Task();
 
   onMount(() => read.load());
 
@@ -43,33 +42,43 @@
     return [...m.values()];
   });
 
+  // Saving and deleting are one task: a delete pressed while a save is on its way (or the other way round) could
+  // otherwise land second and leave the page saying the opposite of what the server has.
+  const working = new Task();
+  const NO_TOKEN: GithubToken = { configured: false, last4: null, login: null, state: null, validated_at: null, rate: null, cooldown_until: null };
+
   function save(ev: SubmitEvent): void {
     ev.preventDefault();
     if (!v.check(form)) return;
-    void saving.run(async () => {
+    const epoch = sessionEpoch;
+    void working.run(async () => {
       try {
-        read.state = { is: 'ready', value: await api<GithubToken>('PUT', '/github/token', { token: value.trim() }) };
+        const saved = await api<GithubToken>('PUT', '/github/token', { token: value.trim() });
+        if (epoch !== sessionEpoch) return;
+        // the answer is what the server has now: a read still on its way must not replace it
+        read.set(saved);
         value = '';
         v.reset();
         announce(tr('Token 有效，已保存'));
       } catch (e) {
-        v.fail('gh-token', errorText(e));
+        if (epoch === sessionEpoch) v.fail('gh-token', errorText(e));
       }
     });
   }
-  async function remove(): Promise<void> {
-    try {
-      await api('DELETE', '/github/token');
-      // what "no token" looks like is known: no second request that could fail after the deletion succeeded
-      read.state = {
-        is: 'ready',
-        value: { configured: false, last4: null, login: null, state: null, validated_at: null, rate: null, cooldown_until: null },
-      };
-      document.getElementById('gh-token')?.focus();
-      announce(tr('已删除 Token'));
-    } catch (e) {
-      toast(errorText(e));
-    }
+  function remove(): Promise<unknown> {
+    const epoch = sessionEpoch;
+    return working.run(async () => {
+      try {
+        await api('DELETE', '/github/token');
+        if (epoch !== sessionEpoch) return;
+        // what "no token" looks like is known: no second request that could fail after the deletion succeeded
+        read.set(NO_TOKEN);
+        document.getElementById('gh-token')?.focus();
+        announce(tr('已删除 Token'));
+      } catch (e) {
+        if (epoch === sessionEpoch) toast(errorText(e));
+      }
+    });
   }
 </script>
 
@@ -91,7 +100,11 @@
         >{tr('无效')}</span
       >{/if}
   {/snippet}
-  {#if read.state.is === 'failed'}
+  {#if read.state.is === 'loading'}
+    <!-- whether a token is set is not known yet: no form that would have to guess "add" or "replace" -->
+    <p class="sr" role="status">{tr('加载中…')}</p>
+    <div class="srow" aria-hidden="true"><span class="skeleton skeleton--label"></span><span class="skeleton skeleton--control"></span></div>
+  {:else if read.state.is === 'failed'}
     <!-- whether a token is set is not known: say so, and do not offer "add" or "replace" on a guess -->
     <div class="srow"><Failure title={tr('无法读取 Token 状态')} body={errorText(read.state.error)} retry={() => read.load()} /></div>
   {:else}
@@ -118,7 +131,7 @@
           required
           bind:value
         />
-        <button class="btn btn--primary" aria-busy={saving.busy || undefined}>{tr('校验并保存')}</button>
+        <button class="btn btn--primary" aria-busy={working.busy || undefined}>{tr('校验并保存')}</button>
         {#if token?.configured}
           <Confirm key="token" confirm={tr('确认删除')} note={tr('之后每个仓库只能取到最近约 10 条')} big run={remove}>{tr('删除')}</Confirm>
         {/if}

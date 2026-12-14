@@ -7,7 +7,8 @@
   import { errorText } from '../../lib/errors';
   import { relative } from '../../lib/format';
   import { tr, trc } from '../../lib/i18n.svelte';
-  import { feedForm, feedPatch, intervalFixed, intervalFor, moved, refetches, testBody, trimmed } from '../../lib/model/feeds.ts';
+  import { latest } from '../../lib/model/async.ts';
+  import { feedForm, feedPatch, followsSave, hasProblem, intervalFixed, intervalFor, moved, testBody, trimmed } from '../../lib/model/feeds.ts';
   import { busy, IDLE, type EditorOp } from '../../lib/model/ops.ts';
   import { folderOptions, networkOptions } from '../../lib/options';
   import { data } from '../../lib/stores/data.svelte';
@@ -52,27 +53,34 @@
   let unsubFailed = $state(false);
   // the result of trying the form once without saving (see `testFetch`)
   let tested = $state<FeedTest | 'running' | null>(null);
-  /** Counts changes to what a test tries: a result is only about the form it was started with. */
-  let tried = 0;
+  /** Only the latest test of the form as it is now may say its result. */
+  const tests = latest();
   // The server may answer after this editor was closed, or after another feed's was opened.
   let open = true;
-  onDestroy(() => (open = false));
+  onDestroy(() => {
+    open = false;
+    tests.cancel();
+  });
 
-  // A result describes what was tried: once the address, network or User-Agent changes it is no longer about the form.
+  // A result describes what was tried: once the address, network or User-Agent changes it is no longer about the
+  // form, and a test still on its way will not say anything.
   function untested(): void {
-    tried++;
-    if (tested !== 'running') tested = null;
+    tests.cancel();
+    tested = null;
   }
   /** Fetch once with the address, network and User-Agent as the form has them now; nothing is saved. */
   async function testFetch(): Promise<void> {
     if (tested === 'running') return;
-    if (!v.check(form)) return untested();
+    // only what a test tries has to be valid (an interval being typed is not its business)
+    if (!v.check(form, ['ef-url', 'ef-ua'])) return untested();
+    const current = tests.begin();
+    const epoch = sessionEpoch;
     tested = 'running';
-    const mine = tried;
     try {
       const result = await api<FeedTest>('POST', `/feeds/${f.id}/test`, testBody(ed, f));
-      tested = mine === tried ? result : null;
+      if (open && current() && epoch === sessionEpoch) tested = result;
     } catch (e) {
+      if (!open || !current() || epoch !== sessionEpoch) return;
       tested = null;
       toast(errorText(e));
     }
@@ -92,15 +100,18 @@
     const sent = trimmed(ed);
     const was = opened;
     const epoch = sessionEpoch;
+    // only what changed is sent; nothing changed is nothing to save
+    const body = feedPatch(sent, was);
+    if (!Object.keys(body).length) return onclose(true);
     op = { is: 'saving' };
     void (async () => {
       try {
-        const saved = await api<Feed>('PATCH', `/feeds/${was.id}`, feedPatch(sent, was));
+        const saved = await api<Feed>('PATCH', `/feeds/${was.id}`, body);
         if (epoch !== sessionEpoch) return;
         data.putFeed(saved);
         if (open) onclose(true);
         // a new address, route or User-Agent, or a resumed feed, is fetched right away: follow it to its result
-        if (refetches(sent, was)) data.watchFetches();
+        if (followsSave(saved, sent, was)) data.watchFetches();
         flash(`f${was.id}`, moved(sent, was) ? tr('已保存，正在从新地址抓取') : tr('已保存'));
       } catch (e) {
         if (epoch !== sessionEpoch) return;
@@ -116,7 +127,8 @@
 
   // Unsubscribing is confirmed in place; the page leaves a receipt where the row was.
   function unsubscribe(): void {
-    if (!arm.ready() || busy(op)) return;
+    // the confirming press, past the guard, once: from here until the answer the question stays as it is
+    if (busy(op) || !arm.start(key)) return;
     const gone = f;
     const epoch = sessionEpoch;
     op = { is: 'deleting' };
@@ -135,7 +147,7 @@
         announce(tr('退订失败：{error}', { error: errorText(e) }));
       } finally {
         op = IDLE;
-        if (epoch === sessionEpoch) arm.clear();
+        arm.finish(`unsub${gone.id}`);
       }
     })();
   }
@@ -145,7 +157,7 @@
   {#if unsubFailed}
     <Notice kind="danger" role="alert" title={tr('退订失败')} body={tr('订阅没有变化，可以再试一次')} />
   {/if}
-  {#if !f.enabled || f.error_count > 0}
+  {#if hasProblem(f)}
     <!-- a paused feed says what stopped it too, and what to try: the same advice as a failing one -->
     <Notice kind={f.enabled ? 'danger' : 'warn'} title={feedStatus(f).text} body={errorHint(f.last_error) || null}
       >{#if !f.enabled && f.last_error}<span>{tr('最后一次错误：{error}', { error: f.last_error })}</span>{/if}<span
@@ -276,11 +288,14 @@
       class="formactions formactions--armed"
       role="group"
       aria-label={tr('确认退订')}
-      use:armed={{ refocus: () => void tick().then(() => document.querySelector<HTMLElement>('.table__edit [data-unsub]')?.focus()) }}
+      use:armed={{
+        refocus: () => void tick().then(() => document.querySelector<HTMLElement>('.table__edit [data-unsub]')?.focus()),
+        running: () => op.is === 'deleting',
+      }}
     >
       <span class="arm__note">{tr('退订后，它的文章和阅读记录会一并删除')}</span>
       <span class="spacer"></span>
-      <button type="button" class="btn arm__cancel" onclick={() => arm.clear()}>{tr('取消')}</button>
+      <button type="button" class="btn arm__cancel" aria-disabled={op.is === 'deleting' || undefined} onclick={() => op.is !== 'deleting' && arm.clear()}>{tr('取消')}</button>
       <button
         type="button"
         class="btn btn--danger-solid arm__go"

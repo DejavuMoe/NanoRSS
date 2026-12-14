@@ -4,8 +4,9 @@
   import type { Folder } from '../../lib/api/types';
   import { errorText } from '../../lib/errors';
   import { tr } from '../../lib/i18n.svelte';
-  import { optimistic } from '../../lib/model/async.ts';
+  import { latest, optimistic } from '../../lib/model/async.ts';
   import { data } from '../../lib/stores/data.svelte';
+  import { pruneFolder } from '../../lib/stores/drafts.svelte';
   import { Task } from '../../lib/task.svelte';
   import { announce, toast } from '../../lib/ui.svelte';
   import { Validator } from '../../lib/validate.svelte';
@@ -24,8 +25,13 @@
   let nameMissing = $state(false);
 
   const epoch = sessionEpoch;
+  const renameTask = new Task();
+  /** Only the rename that is still wanted closes the field with its answer (Esc meanwhile wins). */
+  const renames = latest();
 
   async function run(fn: () => Promise<unknown>): Promise<boolean> {
+    // the list is about to change on the server: an order still being saved must not be put back over it
+    rebase();
     try {
       await fn();
       return epoch === sessionEpoch;
@@ -33,53 +39,89 @@
       if (epoch === sessionEpoch) toast(errorText(e));
       return false;
     } finally {
-      if (epoch === sessionEpoch) await data.loadFolders();
+      if (epoch === sessionEpoch) await data.loadFolders().catch(() => {});
     }
   }
   function create(ev: SubmitEvent): void {
     ev.preventDefault();
     if (!v.check(form)) return;
     void creating.run(async () => {
+      rebase();
       try {
         await api<Folder>('POST', '/folders', { name: name.trim() });
+        if (epoch !== sessionEpoch) return;
         name = '';
         v.reset();
-        if (epoch === sessionEpoch) await data.loadFolders();
+        await data.loadFolders().catch(() => {});
       } catch (e) {
-        v.fail('new-folder', errorText(e));
+        if (epoch === sessionEpoch) v.fail('new-folder', errorText(e));
       }
     });
   }
   function startRename(f: Folder): void {
+    renames.cancel();
     renaming = f.id;
     newName = f.name;
     nameMissing = false;
     void tick().then(() => document.getElementById(`rn-${f.id}`)?.focus());
   }
   async function stopRename(f: Folder, save: boolean): Promise<void> {
+    if (!save) {
+      // Esc or Cancel: a save still on its way may land, but it no longer closes anything
+      renames.cancel();
+      return closeRename(f);
+    }
     const to = newName.trim();
     // saving an empty name is not a way to cancel: the field says so and keeps the focus
-    if (save && !to) {
+    if (!to) {
       nameMissing = true;
       document.getElementById(`rn-${f.id}`)?.focus();
       announce(tr('请填写{label}', { label: tr('名称') }), 400);
       return;
     }
-    if (save && to !== f.name) {
-      if (!(await run(() => api<Folder>('PATCH', `/folders/${f.id}`, { name: to })))) return;
-    }
+    if (to === f.name) return closeRename(f);
+    await renameTask.run(async () => {
+      const current = renames.begin();
+      const ok = await run(() => api<Folder>('PATCH', `/folders/${f.id}`, { name: to }));
+      if (ok && current()) await closeRename(f);
+    });
+  }
+  async function closeRename(f: Folder): Promise<void> {
+    if (renaming !== f.id) return;
     renaming = null;
+    nameMissing = false;
     await tick();
     document.querySelector<HTMLElement>(`[data-rename="${f.id}"]`)?.focus();
   }
   // The list moves at once. The whole order is saved in one request (all of it or none), the newest order only;
-  // if it cannot be saved the list goes back to the order the server last confirmed.
-  const reorder = optimistic<Folder[]>({
-    read: () => data.folders,
-    write: (list) => { if (epoch === sessionEpoch) data.folders = list; },
-    save: (list) => epoch === sessionEpoch ? api('PUT', '/folders/order', { ids: list.map((f) => f.id) }) : Promise.resolve(list),
-    failed: (e) => { if (epoch === sessionEpoch) toast(errorText(e)); },
-  });
+  // if it cannot be saved the list goes back to the order the server last confirmed. Creating, renaming or
+  // deleting a folder starts over from what the server says (`rebase`): an order saved before that is not put
+  // back over the new list, whatever its answer.
+  let orders = 0;
+  function reorderer() {
+    const mine = ++orders;
+    const live = (): boolean => epoch === sessionEpoch && mine === orders;
+    return optimistic<Folder[]>({
+      read: () => data.folders,
+      write: (list) => {
+        if (live()) data.folders = list;
+      },
+      save: async (list) => {
+        if (epoch !== sessionEpoch) return list;
+        const got = await api<Folder[]>('PUT', '/folders/order', { ids: list.map((f) => f.id) });
+        // an order that was overtaken by a change of the list: read the list as it is now
+        if (!live() && epoch === sessionEpoch) void data.loadFolders().catch(() => {});
+        return got;
+      },
+      failed: (e) => {
+        if (epoch === sessionEpoch) toast(errorText(e));
+      },
+    });
+  }
+  let reorder = reorderer();
+  function rebase(): void {
+    reorder = reorderer();
+  }
   function move(i: number, d: -1 | 1, el: HTMLButtonElement): void {
     const list = [...data.folders];
     list.splice(i + d, 0, ...list.splice(i, 1));
@@ -90,7 +132,10 @@
   // The row going away is the result; nothing else is said on screen.
   async function remove(f: Folder, i: number): Promise<void> {
     if (!(await run(() => api('DELETE', `/folders/${f.id}`))) || epoch !== sessionEpoch) return;
-    await data.loadFeeds();
+    // an unsaved public page form no longer ticks it: its id may be handed out again
+    pruneFolder(f.id);
+    if (renaming === f.id) renaming = null;
+    await data.loadFeeds().catch(() => {});
     announce(tr('已删除文件夹 {name}', { name: f.name }));
     const n = data.folders[Math.min(i, data.folders.length - 1)];
     await tick();
@@ -128,6 +173,7 @@
               maxlength="100"
               aria-label={tr('重命名 {name}', { name: f.name })}
               aria-invalid={nameMissing || undefined}
+              aria-describedby={nameMissing ? `rn-${f.id}-error` : undefined}
               bind:value={newName}
               oninput={() => (nameMissing = false)}
               onkeydown={(ev) => {
@@ -137,9 +183,12 @@
                 }
               }}
             />
-            <button class="btn btn--sm btn--primary">{tr('保存')}</button>
+            <button class="btn btn--sm btn--primary" aria-busy={renameTask.busy || undefined}>{tr('保存')}</button>
             <button type="button" class="btn btn--sm" onclick={() => stopRename(f, false)}>{tr('取消')}</button>
           </form>
+          {#if nameMissing}
+            <p class="field__error" id="rn-{f.id}-error"><Icon id="alert" /><span>{tr('请填写{label}', { label: tr('名称') })}</span></p>
+          {/if}
         {:else}
           <!-- one line: a long name is cut short (its tooltip has all of it), the count keeps its place -->
           <div class="table__title table__title--one">

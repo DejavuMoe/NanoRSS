@@ -3,7 +3,7 @@
   // settings that differ from the defaults; the address and the schedule are in the editor (FeedEditor). A group
   // folds and its checkbox picks everything in it. Picking any row brings up the bulk bar (BulkBar). Unsubscribing
   // leaves a receipt where the row was. What is listed, grouped and picked is decided in lib/model/feeds.ts.
-  import { tick, untrack } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import { api, sessionEpoch } from '../../lib/api/client';
   import type { Feed } from '../../lib/api/types';
   import { errorText } from '../../lib/errors';
@@ -76,9 +76,13 @@
     const q = new URLSearchParams(router.search);
     untrack(() => {
       kept = q.get('status') === 'problems' ? problemIds(data.feeds) : null;
-      folder = q.get('folder') ?? 'all';
+      // a folder that does not exist (deleted, or a made-up address) filters nothing out: every feed is listed
+      const asked = q.get('folder') ?? 'all';
+      folder = asked === 'all' || asked === 'none' || data.folderById.has(Number(asked)) ? asked : 'all';
       const f = data.feedById.get(Number(q.get('edit')));
       if (!f || editing === f.id) return;
+      // the row asked for is shown, even in a group that was folded
+      folded[groupKey(f)] = false;
       edit(f);
       void tick().then(() => document.querySelector('.table__row.is-open')?.scrollIntoView({ block: 'center' }));
     });
@@ -113,6 +117,12 @@
   }
   let receipts = $state<Receipt[]>([]);
   let seq = 0;
+  // the timers that take receipts away end with the page
+  const timers = new Set<number>();
+  onDestroy(() => {
+    for (const t of timers) clearTimeout(t);
+    timers.clear();
+  });
   // no subscription at all (and no receipt of one just removed): the page is a starting point, not a filter
   const none = $derived(!data.feeds.length && !receipts.length);
 
@@ -121,40 +131,44 @@
     receipts.push(r);
     // it leaves by itself, but not from under the pointer or the focus
     const wait = (ms: number): void => {
-      setTimeout(() => {
+      const t = window.setTimeout(() => {
+        timers.delete(t);
         const el = document.querySelector(`[data-receipt="${r.id}"]`);
         if (el && (el.matches(':hover') || el.contains(document.activeElement))) return wait(2000);
         receipts = receipts.filter((x) => x.id !== r.id);
       }, ms);
+      timers.add(t);
     };
     wait(8000);
     void tick().then(() => document.querySelector<HTMLElement>(`[data-receipt="${r.id}"] button`)?.focus());
   }
-  // Subscribes again with the same address and every setting the feed had. The deleted articles do not come back,
-  // hence not "undo".
+  // Subscribes again with the same address and every setting the feed had, in one request each. The deleted
+  // articles do not come back, hence not "undo". A GitHub repository is added again from the add dialog (its
+  // sub-feeds are chosen there), so the receipt says which ones were left out.
   async function resubscribe(r: Receipt): Promise<void> {
     receipts = receipts.filter((x) => x.id !== r.id);
     let first: number | null = null;
+    let done = 0;
     const epoch = sessionEpoch;
-    for (const f of r.feeds.filter((x) => !x.github)) {
+    const plain = r.feeds.filter((x) => !x.github);
+    const skipped = r.feeds.length - plain.length;
+    for (const f of plain) {
       try {
-        const again = resubscription(f, data.folderById.has(f.folder_id ?? -1));
-        let n = await api<Feed>('POST', '/feeds', again.create);
+        const n = await api<Feed>('POST', '/feeds', resubscription(f, data.folderById.has(f.folder_id ?? -1)));
         if (epoch !== sessionEpoch) return;
         // a new subscription may carry the id of the one just unsubscribed: it is not a late answer about that one
-        data.addFeeds([n]);
-        if (again.then) n = await api<Feed>('PATCH', `/feeds/${n.id}`, again.then);
-        if (epoch !== sessionEpoch) return;
-        data.putFeed(n);
+        data.addFeed(n);
         first ??= n.id;
+        done++;
       } catch (e) {
         if (epoch !== sessionEpoch) return;
         toast(tr('无法重新订阅 {name}：{error}', { name: f.title, error: errorText(e) }));
       }
     }
     void data.loadCounters();
+    if (skipped) toast(tr('已重新订阅 {n} 个订阅；{skipped} 个 GitHub 仓库订阅需要在「添加订阅」中重新添加', { n: done, skipped }));
     if (first != null) {
-      announce(tr('已重新订阅'));
+      if (!skipped) announce(tr('已重新订阅'));
       void focusEdit(first);
     }
   }
