@@ -229,6 +229,10 @@ impl SafeHttp {
     fn with_lookup(policy: Policy, opts: Options, lookup: Lookup) -> Result<Self, Error> {
         // reqwest is built with `rustls-no-provider`; ring keeps the binary small.
         // Err only means a provider is already installed.
+        // rustls 0.23.48 deprecates the ring provider because it has no post-quantum key
+        // exchange; aws-lc-rs would add one at a large cost in binary size and memory
+        // (docs/design.md §13). The provider itself is unchanged.
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let policy = Arc::new(policy);
         let direct = build_client(&policy, &opts, &lookup, None)?;

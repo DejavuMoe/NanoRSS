@@ -805,6 +805,7 @@ v0.1 的实施顺序，全部达成；保留作为各模块验收标准的出处
 | reqwest `socks5` 是否走自定义 resolver | ✅ M1 已验证：会走（见 §5.4），升级 reqwest 时由测试兜底 |
 | feed-rs 对 DOCTYPE/实体的处理 | **已处理（M2）**：解析前预扫描前 64 KiB，拒绝内部子集与 `<!ENTITY`（防实体膨胀/XXE）；纯 `PUBLIC` DOCTYPE 放行以兼容 RSS 0.91 |
 | musl 下默认分配器性能 | 采用 `mimalloc`（仅 musl 目标），M8 对比内存预算。mimalloc 只在线程再次分配时回收别的线程释放给它的块，而一次抓取跨 worker / blocking / db-writer 三类线程，所以长驻线程在转入等待前调用 `collect_thread_heap()`（tokio `on_thread_park`、写线程队列排空时、每个 blocking 任务结束时），否则常驻内存停在各线程的峰值上。2026-12 用负载测试复测 musl 自带的 mallocng：峰值和空闲后都比 mimalloc 高（同配置 73.9 / 67.2 MiB），保留 mimalloc |
+| rustls 的 TLS 提供者 | 用 ring（reqwest 以 `rustls-no-provider` 构建，`SafeHttp` 安装 ring 提供者）。rustls 0.23.48 起把 `ring::default_provider` 标为废弃，理由是 ring 不支持后量子密钥交换；提供者本身未变，代码以 `#[allow(deprecated)]` 显式保留。改用 aws-lc-rs 才有后量子密钥交换，但二进制和内存都会明显变大，与 §1.3 预算冲突，暂不切换；rustls 若移除 ring 提供者再重新评估 |
 | zig 0.17 与 cargo-zigbuild 0.24 兼容性 | M0 验证，不兼容则回退 zig 版本 |
 | 镜像 12 MB 预算 | M0 起每个里程碑测量 |
 | 前后端类型漂移 | **已决定（M5）**：不用 ts-rs，手写 `types.ts`；`src/web/api_tests.rs` 固定 JSON 形状 |
