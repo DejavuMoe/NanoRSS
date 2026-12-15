@@ -434,6 +434,34 @@ fn feed_formats_have_one_label() {
     assert!(en.contains("</svg>Subscribe</span>"));
 }
 
+/// The declarations of the stylesheet rule whose selector starts a line, e.g. `.pub__back`.
+fn style_rule(selector: &str) -> &'static str {
+    let start = STYLE.find(&format!("\n{selector} {{")).unwrap_or_else(|| panic!("no rule for {selector}"));
+    let body = &STYLE[start + selector.len() + 3..];
+    &body[..body.find('}').expect("rule closes")]
+}
+
+// The label in front of the formats is an inline flex box whose first item is the feed icon. A flex box with no
+// baseline-aligned item takes its baseline from its first item, and an svg has none: its bottom edge stood in and
+// lifted 「订阅」 about 3px above RSS / Atom / JSON Feed. The text must give the baseline, the icon only centre.
+#[test]
+fn feed_formats_label_sits_on_the_links_baseline() {
+    assert!(style_rule(".pub__formats").contains("align-items: baseline"), "the formats share one baseline");
+    assert!(style_rule(".pub__formats-label").contains("align-items: baseline"), "the label's text gives its baseline");
+    assert!(style_rule(".pub__formats .icon").contains("align-self: center"), "the icon centres on the text");
+}
+
+// The page grid's implicit auto column grew to the min-content width of the entry page's back link (one nowrap
+// line), so a long collection name widened the page past the screen instead of taking its ellipsis.
+#[test]
+fn back_link_never_widens_the_page() {
+    assert!(style_rule(".pub").contains("grid-template-columns: minmax(0, 1fr)"), "the column stays the page's width");
+    let back = style_rule(".pub__back");
+    assert!(back.contains("max-width:") && back.contains("min-width: 0"), "capped in the phone column too");
+    let name = style_rule(".pub__back span");
+    assert!(name.contains("text-overflow: ellipsis") && name.contains("white-space: nowrap"));
+}
+
 /// JSON Feed as it was built before it was serialised from borrowed structs: a `serde_json::Value` tree.
 fn json_as_value_tree(v: &View<'_>) -> String {
     let c = &v.collection.settings;
