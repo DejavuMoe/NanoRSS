@@ -1,5 +1,6 @@
-// The load run (memory.ts) LOAD_RUNS times (default 3), with the budgets judged on the median. The allocator makes
-// the peak of one run vary by a MiB or two from the next, so a single run is one noisy sample of the same load.
+// The load run (memory.ts) LOAD_RUNS times (default 5), with the budgets judged on the median. The allocator makes
+// the peak of one run vary by a MiB or two from the next, so a single run is one noisy sample of the same load, and
+// the median of five strays less often than that of three.
 //
 //   NANORSS_BIN=dist/amd64/nanorss BUDGET_PEAK_MIB=30 node e2e/load/runs.ts
 //
@@ -24,7 +25,7 @@ interface Run {
 }
 
 const { BUDGET_PEAK_MIB, BUDGET_STEADY_MIB, BUDGET_START_MS, LOAD_OUT, LOAD_RUNS, LOAD_CPUS, ...env } = process.env;
-const count = Number(LOAD_RUNS ?? 3);
+const count = Number(LOAD_RUNS ?? 5);
 // Four CPUs as on a CI runner, so allocator/threading behaviour matches it.
 const hasTaskset = spawnSync('taskset', ['--version'], { stdio: 'ignore' }).status === 0;
 const cpus = LOAD_CPUS ?? (hasTaskset ? '0-3' : undefined);

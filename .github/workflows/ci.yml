@@ -289,7 +289,7 @@ jobs:
         run: docker logs nanorss || true
 
   # A day of use in about a minute, on the binary the build job made: 120 feeds through a SOCKS5h proxy, reading,
-  # full text by hand and in the background, the public page, a second round, signing in again (e2e/load/). Three
+  # full text by hand and in the background, the public page, a second round, signing in again (e2e/load/). Five
   # runs, judged on the median: one run's peak varies by a MiB or two with the allocator.
   load:
     needs: build
@@ -307,7 +307,7 @@ jobs:
         with:
           name: nanorss-amd64
           path: ${{ runner.temp }}/bin
-      - name: Budgets (median of 3 runs) - peak RSS <= 30 MiB, cold start <= 300 ms
+      - name: Budgets (median of 5 runs) - peak RSS <= 30 MiB, cold start <= 300 ms
         env:
           NANORSS_BIN: ${{ runner.temp }}/bin/nanorss
           BUDGET_PEAK_MIB: "30"

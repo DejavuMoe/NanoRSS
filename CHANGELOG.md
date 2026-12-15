@@ -6,6 +6,22 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 ## [Unreleased]
 
+### English
+
+**Performance**
+- SQLite now allocates through mimalloc like the rest of the server. On musl's own allocator its page-sized blocks fragmented the heap and kept two or three MiB of freed memory resident after a refresh of every feed; peak memory under the CI load drops from about 30 MiB to about 24 MiB, and memory after the load settles drops by about 6 MiB.
+
+**Development**
+- The memory load gate is judged on the median of five runs instead of three.
+
+### 中文
+
+**性能**
+- SQLite 改为与服务其余部分一样经 mimalloc 分配内存。此前它用 musl 自带的分配器，约一页大小的块把堆打碎，全部订阅更新一轮后有两三 MiB 已释放的内存一直常驻；CI 负载下的峰值内存由约 30 MiB 降到约 24 MiB，负载结束后的常驻内存降约 6 MiB。
+
+**开发**
+- 内存负载门槛改为按五次运行的中位数判定（原为三次）。
+
 ## [0.2.7] - 2026-12-15
 
 ### English
