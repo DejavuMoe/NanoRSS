@@ -6,6 +6,18 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 ## [Unreleased]
 
+### English
+
+**Fixed**
+- Public page: the 「Subscribe」 label in front of the feed formats now sits on the links' baseline (its feed icon had supplied the label's baseline and lifted it about 3px), and on an article's own page a long collection name in the back link ends in an ellipsis instead of pushing the page past the screen.
+- Settings on touch screens: a number's unit (articles, minutes, days) sits on the number's baseline instead of 1–2px above it, and the `/p/` prefix of the public address grows with its 16px slug.
+
+### 中文
+
+**修复**
+- 公开页面：格式链接前的「订阅」标签与 RSS / Atom 等链接回到同一基线（此前由订阅图标的底边充当标签基线，使其上浮约 3px）；文章页返回链接中过长的合集名改为省略号截断，不再把页面撑出屏幕。
+- 触屏设置页：数字输入框内的单位（篇、分钟、天）与数字对齐到同一基线，不再高出 1–2px；公开地址的 `/p/` 前缀随 16px 的 slug 一起放大。
+
 ## [0.2.6] - 2026-12-14
 
 ### English

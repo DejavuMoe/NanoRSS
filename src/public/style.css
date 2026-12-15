@@ -84,7 +84,9 @@ a { color: inherit; text-decoration: none; }
 
 .pub {
   max-width: 46rem; margin: 0 auto; padding: var(--s10) var(--s8) var(--s16);
-  display: grid; gap: var(--s6);
+  /* one column no wider than the page: an auto track would grow to a child's min-content width, and the entry
+     page's back link (one nowrap line) would push a long collection title past the column and the screen */
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s6);
 }
 
 /* header: title left, feed formats right on the last line's baseline, one rule underneath */
@@ -100,8 +102,10 @@ a { color: inherit; text-decoration: none; }
 .pub__brand p { color: var(--ink-2); overflow-wrap: anywhere; }
 /* 「订阅」 and the feed icon name the whole group; each format is an underlined link, set apart by a dot */
 .pub__formats { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--s1); color: var(--ink-3); font-size: var(--fs-sm); }
-.pub__formats-label { display: inline-flex; align-items: center; gap: var(--s1); margin-right: var(--s1); }
-.pub__formats .icon { width: 0.9375rem; height: 0.9375rem; }
+/* the label's text, not its icon, gives the label its baseline: a flex box with no baseline-aligned item takes the
+   first item's, and an svg has none, so its bottom edge would stand in and lift 「订阅」 above the links */
+.pub__formats-label { display: inline-flex; align-items: baseline; gap: var(--s1); margin-right: var(--s1); }
+.pub__formats .icon { width: 0.9375rem; height: 0.9375rem; align-self: center; }
 .pub__sep { color: var(--line-strong); }
 .pub__formats a {
   position: relative; display: inline-flex; align-items: center; height: 1.75rem;
@@ -175,6 +179,7 @@ a.row__feed:hover { color: var(--ink); text-decoration: underline; text-underlin
 .pub__head--entry { align-items: center; }
 .pub__back {
   display: inline-flex; align-items: center; gap: var(--s1); min-height: 1.75rem; margin-left: calc(-1 * var(--s2)); padding: 0 var(--s2) 0 var(--s1);
+  max-width: calc(100% + var(--s2)); /* the phone header is a column: without a cap the name would not take its ellipsis */
   border-radius: var(--r); color: var(--ink); font-size: var(--fs-md); font-weight: 650; letter-spacing: -0.01em; min-width: 0;
   transition: background-color var(--t-fast) var(--ease);
 }

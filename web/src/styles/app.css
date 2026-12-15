@@ -315,11 +315,14 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 }
 
 /* number + unit in one box */
-.num { display: inline-flex; align-items: center; width: var(--control-w); cursor: text; }
+/* the unit sits on the number's baseline, not on its own centre: on touch the field text is 16px and the unit 13px,
+   and two centred line boxes of different sizes put the smaller text higher. The input still fills the box (min-height)
+   and keeps its text centred in it. */
+.num { display: inline-flex; align-items: baseline; width: var(--control-w); cursor: text; }
 /* value on the left, unit at the right edge: the same reading order as a select (value, then chevron) */
 .num__input {
-  flex: 1; min-width: 0; align-self: stretch; padding: 0 var(--s2) 0 var(--s3); border: 0; border-radius: inherit; background: none;
- 
+  flex: 1; min-width: 0; min-height: calc(var(--control-h) - 2px);
+  padding: 0 var(--s2) 0 var(--s3); border: 0; border-radius: inherit; background: none;
 }
 .num__input:focus-visible { outline: 2px solid transparent; }
 .num__unit { flex: none; padding-right: var(--s3); color: var(--ink-3); font-size: var(--fs-sm); }
@@ -1177,7 +1180,8 @@ a.table__name:hover { text-decoration: underline; text-underline-offset: 0.2em; 
 /* The heights are tokens, and touch raises the tokens (tokens.css): no list of controls to keep here. */
 @media (pointer: coarse) {
   .searchbtn__keys { display: none; }
-  .input, .textarea, .affix__input, .num__input, .palette__input { font-size: max(1rem, 1em); }
+  /* the /p/ prefix grows with its slug: one mono run, as on desktop */
+  .input, .textarea, .affix__input, .affix__text, .num__input, .palette__input { font-size: max(1rem, 1em); }
 }
 
 /* ---------- motion ----------
