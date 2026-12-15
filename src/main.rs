@@ -45,6 +45,64 @@ fn tune_allocator() {
             unsafe { mi_option_set(option, 0) };
         }
     }
+    sqlite_on_mimalloc();
+}
+
+/// SQLite allocates through mimalloc too. Left on musl's malloc, its page caches, records and statements (blocks of
+/// about one 4 KiB page, freed and allocated again with every read transaction) fragment musl's heap, which only
+/// returns a group of blocks to the OS once every block in it is free: after a refresh of every feed, two or three MiB
+/// of freed pages could stay resident for good. In mimalloc they share the arena that is purged right away and
+/// collected when a thread goes idle (`collect_thread_heap`).
+#[cfg(target_env = "musl")]
+fn sqlite_on_mimalloc() {
+    use rusqlite::ffi;
+    use std::ffi::{c_int, c_void};
+    unsafe extern "C" {
+        fn mi_malloc(size: usize) -> *mut c_void;
+        fn mi_realloc(p: *mut c_void, size: usize) -> *mut c_void;
+        fn mi_free(p: *mut c_void);
+        fn mi_usable_size(p: *const c_void) -> usize;
+        fn mi_good_size(size: usize) -> usize;
+    }
+    // SQLite asks for sizes above zero and below i32::MAX.
+    unsafe extern "C" fn x_malloc(n: c_int) -> *mut c_void {
+        // SAFETY: mimalloc's malloc; SQLite frees the block with `x_free`.
+        unsafe { mi_malloc(usize::try_from(n).unwrap_or(0)) }
+    }
+    unsafe extern "C" fn x_free(p: *mut c_void) {
+        // SAFETY: `p` came from `x_malloc` or `x_realloc`.
+        unsafe { mi_free(p) }
+    }
+    unsafe extern "C" fn x_realloc(p: *mut c_void, n: c_int) -> *mut c_void {
+        // SAFETY: `p` came from `x_malloc` or `x_realloc`.
+        unsafe { mi_realloc(p, usize::try_from(n).unwrap_or(0)) }
+    }
+    unsafe extern "C" fn x_size(p: *mut c_void) -> c_int {
+        // SAFETY: `p` came from `x_malloc` or `x_realloc`.
+        c_int::try_from(unsafe { mi_usable_size(p) }).unwrap_or(c_int::MAX)
+    }
+    unsafe extern "C" fn x_roundup(n: c_int) -> c_int {
+        // SAFETY: a pure size computation.
+        c_int::try_from(unsafe { mi_good_size(usize::try_from(n).unwrap_or(0)) }).unwrap_or(n)
+    }
+    unsafe extern "C" fn x_init(_: *mut c_void) -> c_int {
+        ffi::SQLITE_OK
+    }
+    unsafe extern "C" fn x_shutdown(_: *mut c_void) {}
+    let methods = ffi::sqlite3_mem_methods {
+        xMalloc: Some(x_malloc),
+        xFree: Some(x_free),
+        xRealloc: Some(x_realloc),
+        xSize: Some(x_size),
+        xRoundup: Some(x_roundup),
+        xInit: Some(x_init),
+        xShutdown: Some(x_shutdown),
+        pAppData: std::ptr::null_mut(),
+    };
+    // SAFETY: called once, before any connection is opened (SQLite is not initialised yet), with the argument
+    // SQLITE_CONFIG_MALLOC expects; SQLite copies the methods.
+    let rc = unsafe { ffi::sqlite3_config(ffi::SQLITE_CONFIG_MALLOC, &raw const methods) };
+    debug_assert_eq!(rc, ffi::SQLITE_OK, "sqlite3_config(SQLITE_CONFIG_MALLOC) must come before SQLite starts");
 }
 
 #[cfg(not(target_env = "musl"))]
