@@ -262,9 +262,27 @@ fn serve() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// html5ever logs `foster parenting not implemented` at WARN for every misnested table it parses (feed bodies and
+/// fulltext pages are full of them), though it does foster-parent right after saying so. Its other warnings are just
+/// as stale, so it is held to errors unless the configured filter names it.
+const QUIET_TARGETS: &str = "html5ever=error";
+
+/// The filter spec actually installed: the configured one (or `info` when it does not parse) plus [`QUIET_TARGETS`].
+fn log_filter_spec(configured: &str) -> String {
+    let configured = configured.trim();
+    let base = if tracing_subscriber::EnvFilter::try_new(configured).is_ok() { configured } else { "info" };
+    if base.contains("html5ever") {
+        base.to_owned()
+    } else if base.is_empty() {
+        QUIET_TARGETS.to_owned()
+    } else {
+        format!("{base},{QUIET_TARGETS}")
+    }
+}
+
 fn init_tracing(config: &config::Config) {
     use tracing_subscriber::EnvFilter;
-    let filter = EnvFilter::try_new(&config.log).unwrap_or_else(|_| EnvFilter::new("info"));
+    let filter = EnvFilter::new(log_filter_spec(&config.log));
     let ansi = std::io::IsTerminal::is_terminal(&std::io::stdout());
     let builder = tracing_subscriber::fmt().with_env_filter(filter).with_ansi(ansi);
     match config.log_format {
@@ -317,6 +335,46 @@ mod tests {
             done.unwrap().unwrap();
         }
         assert_eq!(most.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn html5ever_is_held_to_errors_unless_configured() {
+        use super::log_filter_spec as spec;
+        assert_eq!(spec("info"), "info,html5ever=error");
+        assert_eq!(spec(" debug,nanorss=trace "), "debug,nanorss=trace,html5ever=error");
+        assert_eq!(spec(""), "html5ever=error");
+        // A filter that does not parse falls back to `info`, still quiet.
+        assert_eq!(spec("nanorss=[bogus"), "info,html5ever=error");
+        // An explicit directive for html5ever wins.
+        assert_eq!(spec("info,html5ever=warn"), "info,html5ever=warn");
+    }
+
+    #[test]
+    fn html5ever_foster_parenting_warning_is_filtered() {
+        use tracing_subscriber::layer::SubscriberExt;
+        #[derive(Clone, Default)]
+        struct Sink(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Sink {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let sink = Sink::default();
+        let writer = sink.clone();
+        let subscriber = tracing_subscriber::registry()
+            .with(tracing_subscriber::EnvFilter::new(super::log_filter_spec("info")))
+            .with(tracing_subscriber::fmt::layer().with_ansi(false).with_writer(move || writer.clone()));
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::warn!(target: "html5ever::tree_builder", "foster parenting not implemented");
+            tracing::warn!(target: "nanorss::fetch", "kept");
+        });
+        let out = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
+        assert!(!out.contains("foster parenting"), "{out}");
+        assert!(out.contains("kept"), "{out}");
     }
 
     proptest::proptest! {

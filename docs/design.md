@@ -119,7 +119,7 @@
 | `FETCH_MAX_BODY` | `15MiB` | 解压后最大响应体 |
 | `FETCH_ALLOW_CIDRS` | 空 | 允许访问的私网 CIDR，逗号分隔（默认一律拒绝私网目标） |
 | `FETCH_ALLOW_PORTS` | 空 | 在 80/443 之外额外允许的目标端口，逗号分隔 |
-| `LOG` | `info` | tracing 过滤表达式 |
+| `LOG` | `info` | tracing 过滤表达式；未写到 `html5ever` 时自动追加 `html5ever=error`（它的 WARN 都是过时的解析提示，如每个错位表格一条 `foster parenting not implemented`） |
 | `LOG_FORMAT` | `text` | `text` / `json` |
 | `ALLOW_NETWORK_FS` | `0` | 见 3.1（**尚未实现**，见 §13） |
 
