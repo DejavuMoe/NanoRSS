@@ -64,11 +64,14 @@
   });
 
   // A new section starts at the top. Before rendering, so a page that scrolls to something of its own on arrival
-  // (?edit= on the feeds page) is not undone.
+  // (?edit= on the feeds page) is not undone. Only the path is a dependency: `arm.clear()` reads the arm's state, and
+  // tracking it would undo every arming on this page as soon as it happened.
   $effect.pre(() => {
     void router.path;
-    window.scrollTo(0, 0);
-    arm.clear();
+    untrack(() => {
+      window.scrollTo(0, 0);
+      arm.clear();
+    });
   });
   // Where focus lands after a move between levels: the new view's heading going in, the row we came from going back.
   $effect(() => {

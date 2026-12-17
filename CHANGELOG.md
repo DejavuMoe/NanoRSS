@@ -8,6 +8,9 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 ### English
 
+**Fixed**
+- Subscriptions: Unsubscribe did nothing, from a subscription's editor and from the bulk toolbar alike. The settings page undid every in-place confirmation as soon as it was armed, so Confirm never appeared and no request was sent (#93).
+
 **Performance**
 - SQLite now allocates through mimalloc like the rest of the server. On musl's own allocator its page-sized blocks fragmented the heap and kept two or three MiB of freed memory resident after a refresh of every feed; peak memory under the CI load drops from about 30 MiB to about 24 MiB, and memory after the load settles drops by about 6 MiB.
 
@@ -15,6 +18,9 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 - The memory load gate is judged on the median of five runs instead of three.
 
 ### 中文
+
+**修复**
+- 订阅：无论在单个订阅的编辑器里还是在批量操作栏里，点「退订」都没有反应。设置页会在原位确认刚出现时立即把它撤销，因此「确认退订」从未出现，也不会发出请求（#93）。
 
 **性能**
 - SQLite 改为与服务其余部分一样经 mimalloc 分配内存。此前它用 musl 自带的分配器，约一页大小的块把堆打碎，全部订阅更新一轮后有两三 MiB 已释放的内存一直常驻；CI 负载下的峰值内存由约 30 MiB 降到约 24 MiB，负载结束后的常驻内存降约 6 MiB。
