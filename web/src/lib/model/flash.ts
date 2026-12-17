@@ -6,7 +6,12 @@ export interface Timers<T = unknown> {
   cancel: (timer: T) => void;
 }
 
-const REAL: Timers = { after: setTimeout, cancel: (t) => clearTimeout(t as ReturnType<typeof setTimeout>) };
+// Called as plain functions: a browser's own setTimeout throws "Illegal invocation" when called as a method of
+// another object (`timers.after(...)` with `after: setTimeout`).
+const REAL: Timers = {
+  after: (fn, ms) => setTimeout(fn, ms),
+  cancel: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
+};
 
 /**
  * Texts by key, written into `texts` (a `$state` record in the app). A newer message in the same place gets its
