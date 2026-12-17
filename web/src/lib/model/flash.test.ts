@@ -100,3 +100,23 @@ test('a message said again cancels its older timer, and clearing leaves no timer
   assert.equal(c.pending(), 0);
   assert.deepEqual(texts, {});
 });
+
+test("the page's own timers are called as plain functions, not as methods of another object", async (t) => {
+  // a browser's setTimeout throws "Illegal invocation" when `this` is not the window (or undefined)
+  const own = globalThis.setTimeout;
+  const strict = function (this: unknown, ...args: Parameters<typeof setTimeout>) {
+    if (this !== undefined && this !== globalThis) throw new TypeError('Illegal invocation');
+    return own(...args);
+  } as typeof setTimeout;
+  globalThis.setTimeout = strict;
+  t.after(() => {
+    globalThis.setTimeout = own;
+  });
+  // a fresh copy of the module, which takes up the global timers as they are now
+  const fresh = (await import(new URL('./flash.ts?strict-timers', import.meta.url).href)) as typeof import('./flash.ts');
+  const texts: Record<string, string> = {};
+  const f = fresh.flasher(texts);
+  f.say('bulk', 'Paused 2 subscriptions', 4000);
+  assert.equal(texts.bulk, 'Paused 2 subscriptions');
+  f.clear();
+});
