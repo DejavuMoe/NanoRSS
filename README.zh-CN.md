@@ -247,7 +247,7 @@ flowchart LR
 | `FETCH_MAX_BODY` | `15MiB` | 解压后响应体上限 |
 | `FETCH_ALLOW_CIDRS` | 空 | 允许抓取的私网网段（默认拒绝所有私网目标） |
 | `FETCH_ALLOW_PORTS` | 空 | 80/443 之外允许的目标端口 |
-| `LOG` / `LOG_FORMAT` | `info` / `text` | 日志过滤与格式（`text` / `json`） |
+| `LOG` / `LOG_FORMAT` | `info` / `text` | 日志过滤与格式（`text` / `json`）；过滤表达式未写到 `html5ever` 时自动追加 `html5ever=error` |
 
 其余设置（默认代理、轮询间隔、保留天数、快捷键、主题、语言）在网页的“设置 → 通用”中修改。
 

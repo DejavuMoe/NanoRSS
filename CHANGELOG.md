@@ -6,6 +6,16 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 ## [Unreleased]
 
+### English
+
+**Fixed**
+- Logs: the server no longer floods its log with `WARN html5ever::tree_builder: foster parenting not implemented`, one line for every misplaced table cell in a feed body or fulltext page. The HTML parser's warnings are stale (it does the foster parenting right after saying it cannot), so `html5ever` is now held to errors unless `NANORSS_LOG` names it.
+
+### 中文
+
+**修复**
+- 日志：不再被 `WARN html5ever::tree_builder: foster parenting not implemented` 刷屏（订阅正文或全文页面里每有一处错位的表格内容就打一条）。HTML 解析器的这类警告是过时的提示（打完日志后它照样完成了 foster parenting），现在 `html5ever` 默认只输出错误级别，除非 `NANORSS_LOG` 里显式写到它。
+
 ## [0.2.8] - 2026-12-17
 
 ### English
