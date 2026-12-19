@@ -1,6 +1,6 @@
 //! GitHub token and repository subscriptions (docs/design.md §6, §9).
 
-use super::feeds::{check_folder, check_proxy};
+use super::feeds::{check_folder, check_proxy, proxy_route};
 use super::{ApiError, ApiJson, AppState};
 use crate::github::{self, AddError, AddRepo, SourceSpec, TokenError, TokenStatus};
 use crate::store::feeds::{FeedInfo, ProxyMode};
@@ -58,16 +58,17 @@ pub async fn add_repo(
     let repo = github::parse_repo(&body.repo)
         .ok_or_else(|| ApiError::invalid("invalid_repo", "expected owner/repo or a github.com repository URL"))?;
     github::check_sources(&body.sources).map_err(|m| ApiError::invalid("invalid_sources", m))?;
-    let (mode, proxy_id, folder_id) = (body.proxy_mode, body.proxy_id, body.folder_id);
+    let proxy = proxy_route(body.proxy_mode, body.proxy_id)?;
+    let folder_id = body.folder_id;
     state
         .inner
         .store
-        .read(move |c| match check_proxy(c, mode, proxy_id)? {
+        .read(move |c| match check_proxy(c, proxy)? {
             Ok(()) => check_folder(c, folder_id),
             Err(e) => Ok(Err(e)),
         })
         .await??;
-    let req = AddRepo { repo, sources: body.sources, folder_id, proxy_mode: mode, proxy_id };
+    let req = AddRepo { repo, sources: body.sources, folder_id, proxy };
     // In a task of its own: the first fetches and their rollback finish even if the client goes away.
     let github = state.inner.github.clone();
     let added = tokio::spawn(async move { github.add_repo(req).await }).await.map_err(anyhow::Error::from)??;

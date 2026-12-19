@@ -12,12 +12,12 @@ const BANNED: [RegExp, string][] = [
   [/(?<![\w$.])(?:document|window|localStorage|sessionStorage)\b/, 'a browser global'],
 ];
 
-export function withoutComments(src: string): string {
+function withoutComments(src: string): string {
   return src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:\\])\/\/.*$/gm, '$1');
 }
 
 /** What in a model's source breaks the rule, one entry per kind. */
-export function impurities(src: string): string[] {
+function impurities(src: string): string[] {
   const code = withoutComments(src);
   return BANNED.filter(([re]) => re.test(code)).map(([, what]) => what);
 }

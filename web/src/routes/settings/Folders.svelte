@@ -5,6 +5,7 @@
   import { errorText } from '../../lib/errors';
   import { tr } from '../../lib/i18n.svelte';
   import { latest, optimistic } from '../../lib/model/async.ts';
+  import { withKey, withoutKey } from '../../lib/model/ops.ts';
   import { data } from '../../lib/stores/data.svelte';
   import { pruneFolder } from '../../lib/stores/drafts.svelte';
   import { Task } from '../../lib/task.svelte';
@@ -25,7 +26,8 @@
   let nameMissing = $state(false);
 
   const epoch = sessionEpoch;
-  const renameTask = new Task();
+  /** Per-folder in-flight rename guard so cancelling Folder A and renaming Folder B never drops Folder B. */
+  let savingRename = $state<ReadonlySet<number>>(new Set());
   /** Only the rename that is still wanted closes the field with its answer (Esc meanwhile wins). */
   const renames = latest();
 
@@ -80,11 +82,15 @@
       return;
     }
     if (to === f.name) return closeRename(f);
-    await renameTask.run(async () => {
-      const current = renames.begin();
+    if (savingRename.has(f.id)) return;
+    savingRename = withKey(savingRename, f.id);
+    const current = renames.begin();
+    try {
       const ok = await run(() => api<Folder>('PATCH', `/folders/${f.id}`, { name: to }));
       if (ok && current()) await closeRename(f);
-    });
+    } finally {
+      savingRename = withoutKey(savingRename, f.id);
+    }
   }
   async function closeRename(f: Folder): Promise<void> {
     if (renaming !== f.id) return;
@@ -183,7 +189,7 @@
                 }
               }}
             />
-            <button class="btn btn--sm btn--primary" aria-busy={renameTask.busy || undefined}>{tr('保存')}</button>
+            <button class="btn btn--sm btn--primary" aria-busy={savingRename.has(f.id) || undefined}>{tr('保存')}</button>
             <button type="button" class="btn btn--sm" onclick={() => stopRename(f, false)}>{tr('取消')}</button>
           </form>
           {#if nameMissing}

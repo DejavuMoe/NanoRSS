@@ -13,4 +13,4 @@ const target = document.getElementById('app');
 if (!target) throw new Error('#app not found');
 
 // The English catalog (if needed) arrives before the first paint, so the language never flips.
-void i18n.set(i18n.pref).then(() => mount(App, { target }));
+void i18n.boot().then(() => mount(App, { target }));

@@ -2,29 +2,29 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::feeds::ProxyMode;
+use super::feeds::ProxyRoute;
 
 /// What is needed to fetch the full text of one entry: its link and its feed's route.
 #[derive(Debug, Clone)]
 pub struct FulltextJob {
+    pub arrival_id: i64,
     pub url: Option<String>,
-    pub proxy_mode: ProxyMode,
-    pub proxy_id: Option<i64>,
+    pub proxy: ProxyRoute,
     /// The feed's own `User-Agent`, if it has one.
     pub user_agent: Option<String>,
 }
 
 pub fn fulltext_job(conn: &Connection, entry_id: i64) -> anyhow::Result<Option<FulltextJob>> {
     let mut st = conn.prepare_cached(
-        "SELECT e.url, f.proxy_mode, f.proxy_id, f.user_agent
+        "SELECT e.url, f.proxy_mode, f.proxy_id, f.user_agent, COALESCE(e.arrival_id, e.id)
          FROM entries e JOIN feeds f ON f.id = e.feed_id WHERE e.id = ?1",
     )?;
     Ok(st
         .query_row([entry_id], |r| {
             Ok(FulltextJob {
+                arrival_id: r.get(4)?,
                 url: r.get(0)?,
-                proxy_mode: ProxyMode::parse(&r.get::<_, String>(1)?),
-                proxy_id: r.get(2)?,
+                proxy: ProxyRoute::read(r)?,
                 user_agent: r.get(3)?,
             })
         })
@@ -32,10 +32,20 @@ pub fn fulltext_job(conn: &Connection, entry_id: i64) -> anyhow::Result<Option<F
 }
 
 /// Record an attempt. A failed attempt keeps full text found earlier.
-pub fn set_fulltext(conn: &Connection, entry_id: i64, html: Option<&str>, now: i64) -> anyhow::Result<()> {
-    conn.prepare_cached("UPDATE entries SET full_html = COALESCE(?2, full_html), full_at = ?3 WHERE id = ?1")?
-        .execute(params![entry_id, html, now])?;
-    Ok(())
+pub fn set_fulltext(
+    conn: &Connection,
+    entry_id: i64,
+    job: &FulltextJob,
+    html: Option<&str>,
+    now: i64,
+) -> anyhow::Result<bool> {
+    let written = conn
+        .prepare_cached(
+            "UPDATE entries SET full_html = COALESCE(?2, full_html), full_at = ?3
+             WHERE id = ?1 AND COALESCE(arrival_id, id) = ?4 AND url IS ?5",
+        )?
+        .execute(params![entry_id, html, now, job.arrival_id, job.url])?;
+    Ok(written > 0)
 }
 
 /// Newest entries of a feed with automatic full text that have a link and were never tried.
@@ -244,7 +254,7 @@ pub fn confirm_unchanged(
 mod tests {
     use super::*;
     use crate::store::Store;
-    use crate::store::feeds::{self, NewFeed, ProxyMode};
+    use crate::store::feeds::{self, NewFeed, ProxyRoute};
 
     const NOW: i64 = 1_800_000_000;
     const DAY: i64 = 86_400;
@@ -276,8 +286,7 @@ mod tests {
                     title: "t".into(),
                     url: "https://a.test/feed".into(),
                     folder_id: None,
-                    proxy_mode: ProxyMode::Inherit,
-                    proxy_id: None,
+                    proxy: ProxyRoute::Inherit,
                 };
                 let id = feeds::insert(tx, &feed, NOW)?;
                 f(tx, id)

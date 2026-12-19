@@ -1,11 +1,12 @@
 //! Entries and unread counters (docs/design.md §9).
 
+use super::ApiId;
 use super::{ApiError, ApiJson, ApiQuery, AppState};
 use crate::store;
 use crate::store::reading::{self, Counters, Cursor, EntryDetail, EntrySummary, MarkBefore, Scope, ScopeFilter, View};
 use crate::store::settings::Settings;
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 
@@ -67,7 +68,7 @@ pub async fn list_entries(
     Ok(Json(Page { items, next_cursor: next.map(Cursor::encode), newest_cursor: mark.map(MarkBefore::encode) }))
 }
 
-pub async fn get_entry(State(state): State<AppState>, Path(id): Path<i64>) -> Result<Json<EntryDetail>, ApiError> {
+pub async fn get_entry(State(state): State<AppState>, ApiId(id): ApiId) -> Result<Json<EntryDetail>, ApiError> {
     let entry = state.inner.store.read(move |c| reading::get(c, id)).await?;
     entry.map(Json).ok_or_else(ApiError::not_found)
 }
@@ -81,7 +82,7 @@ pub struct Flags {
 
 /// Fetch the article's own page over the feed's route, keep its readable part next to what the feed sent,
 /// and return the entry with it. Nothing readable there (or no page) is 422 `no_fulltext`, with the reason.
-pub async fn fetch_fulltext(State(state): State<AppState>, Path(id): Path<i64>) -> Result<Json<EntryDetail>, ApiError> {
+pub async fn fetch_fulltext(State(state): State<AppState>, ApiId(id): ApiId) -> Result<Json<EntryDetail>, ApiError> {
     let s = &state.inner;
     match s.fetcher.fulltext(id).await? {
         Ok(false) => return Err(ApiError::not_found()),
@@ -94,7 +95,7 @@ pub async fn fetch_fulltext(State(state): State<AppState>, Path(id): Path<i64>) 
 
 pub async fn update_entry(
     State(state): State<AppState>,
-    Path(id): Path<i64>,
+    ApiId(id): ApiId,
     ApiJson(flags): ApiJson<Flags>,
 ) -> Result<StatusCode, ApiError> {
     let found =
@@ -107,10 +108,40 @@ pub async fn update_entry(
 /// unread).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct MarkRead {
+pub struct MarkReadBody {
     ids: Option<Vec<i64>>,
     scope: Option<Scope>,
     before: Option<String>,
+}
+
+enum MarkRead {
+    Ids(Vec<i64>),
+    Scope(Scope, Option<MarkBefore>),
+}
+
+impl TryFrom<MarkReadBody> for MarkRead {
+    type Error = ApiError;
+    fn try_from(body: MarkReadBody) -> Result<Self, Self::Error> {
+        match (body.ids, body.scope) {
+            (Some(ids), None) if body.before.is_none() => {
+                if ids.len() > reading::MAX_IDS {
+                    return Err(ApiError::invalid("too_many_ids", format!("at most {} ids", reading::MAX_IDS)));
+                }
+                Ok(Self::Ids(ids))
+            }
+            (None, Some(scope)) => {
+                let up_to = body
+                    .before
+                    .as_deref()
+                    .map(|c| {
+                        MarkBefore::decode(c).ok_or_else(|| ApiError::invalid("invalid_cursor", "malformed cursor"))
+                    })
+                    .transpose()?;
+                Ok(Self::Scope(scope, up_to))
+            }
+            _ => Err(ApiError::invalid("bad_request", "send either `ids` or `scope` (with optional `before`)")),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -120,28 +151,17 @@ pub struct Marked {
 
 pub async fn mark_read(
     State(state): State<AppState>,
-    ApiJson(body): ApiJson<MarkRead>,
+    ApiJson(body): ApiJson<MarkReadBody>,
 ) -> Result<Json<Marked>, ApiError> {
     let store = &state.inner.store;
     let now = store::now();
-    let marked = match (body.ids, body.scope) {
-        (Some(ids), None) if body.before.is_none() => {
-            if ids.len() > reading::MAX_IDS {
-                return Err(ApiError::invalid("too_many_ids", format!("at most {} ids", reading::MAX_IDS)));
-            }
-            store.write(move |tx| reading::mark_read_ids(tx, &ids, now)).await?
-        }
-        (None, Some(scope)) => {
-            let up_to = body
-                .before
-                .as_deref()
-                .filter(|c| !c.is_empty())
-                .map(|c| MarkBefore::decode(c).ok_or_else(|| ApiError::invalid("invalid_cursor", "malformed cursor")))
-                .transpose()?;
-            store.write(move |tx| reading::mark_read_scope(tx, &scope, up_to, now)).await?
-        }
-        _ => return Err(ApiError::invalid("bad_request", "send either `ids` or `scope` (with optional `before`)")),
-    };
+    let request = MarkRead::try_from(body)?;
+    let marked = store
+        .write(move |tx| match request {
+            MarkRead::Ids(ids) => reading::mark_read_ids(tx, &ids, now),
+            MarkRead::Scope(scope, before) => reading::mark_read_scope(tx, &scope, before, now),
+        })
+        .await?;
     Ok(Json(Marked { marked }))
 }
 

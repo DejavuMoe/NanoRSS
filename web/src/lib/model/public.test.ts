@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Collection } from '../api/types';
-import { NEW_PAGE, publicForm, revivedPage, samePage } from './public.ts';
+import { mergePublic, NEW_PAGE, publicForm, revivedPage, samePage } from './public.ts';
 
 const stored: Collection = {
   id: 1,
@@ -65,4 +65,18 @@ test('a form that waited comes back without the feeds and folders deleted meanwh
   assert.equal(back.title, 'Edited');
   // nothing was deleted: the same choices
   assert.equal(samePage(revivedPage(kept, [{ id: 4 }, { id: 7 }, { id: 9 }], [{ id: 2 }, { id: 5 }]), kept), true);
+});
+
+test('F-10: mergePublic preserves edits made while a save was in flight', () => {
+  const sent = { ...publicForm(stored), title: 'Sent title', description: '  trimmed  ' };
+  const saved = publicForm({ ...stored, title: 'Sent title', description: 'trimmed' });
+  // No concurrent edit: takes server-normalized saved values
+  assert.deepEqual(mergePublic(sent, sent, saved), saved);
+  // User toggled noindex and ticked feed 9 while save was in flight: preserved
+  const current = { ...sent, noindex: false, feed_ids: [4, 7, 9] };
+  const merged = mergePublic(current, sent, saved);
+  assert.equal(merged.noindex, false);
+  assert.deepEqual(merged.feed_ids, [4, 7, 9]);
+  assert.equal(merged.description, 'trimmed');
+  assert.equal(merged.title, 'Sent title');
 });

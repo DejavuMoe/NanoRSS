@@ -35,16 +35,17 @@ fn client_ip(peer: Option<IpAddr>, headers: &HeaderMap, trusted: &[crate::safeht
     if !is_trusted(peer) {
         return Some(peer);
     }
-    let forwarded: Vec<IpAddr> = headers
-        .get_all("x-forwarded-for")
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(','))
-        .filter_map(|s| s.trim().parse::<IpAddr>().ok())
-        .map(|ip| ip.to_canonical())
-        .collect();
-    // The right-most address not added by one of our own proxies.
-    Some(forwarded.into_iter().rev().find(|ip| !is_trusted(*ip)).unwrap_or(peer))
+    for value in headers.get_all("x-forwarded-for").iter().rev() {
+        let Ok(value) = value.to_str() else { return Some(peer) };
+        for hop in value.rsplit(',') {
+            let Ok(ip) = hop.trim().parse::<IpAddr>() else { return Some(peer) };
+            let ip = ip.to_canonical();
+            if !is_trusted(ip) {
+                return Some(ip);
+            }
+        }
+    }
+    Some(peer)
 }
 
 fn is_safe(method: &Method) -> bool {
@@ -160,7 +161,7 @@ pub async fn auth_state(State(state): State<AppState>, headers: HeaderMap) -> Re
     Ok(Json(AuthState {
         needs_setup: user.is_none(),
         authenticated,
-        username: user.filter(|_| authenticated).map(|(name, _)| name),
+        username: user.filter(|_| authenticated).map(|(name, ..)| name),
         csrf_token: session.filter(|_| authenticated).map(|s| s.csrf),
         https: state.inner.config.is_https(),
     }))
@@ -272,10 +273,10 @@ pub async fn login(
     check_throttle(&state, &keys, now).await?;
 
     let user = state.inner.store.read(session::user).await?;
-    let phc = user.as_ref().filter(|(name, _)| *name == body.username).map(|(_, hash)| hash.clone());
+    let user = user.filter(|(name, ..)| *name == body.username);
     let plausible = body.password.chars().count() <= auth::MAX_PASSWORD_CHARS;
-    let ok = plausible && state.inner.hasher.verify(body.password.clone(), phc.clone()).await?;
-    let (Some(phc), true) = (phc, ok) else {
+    let ok = plausible && state.inner.hasher.verify(body.password.clone(), user.as_ref().map(|u| u.1.clone())).await?;
+    let (Some((_, phc, version)), true) = (user, ok) else {
         // Verifying takes a while: the failure is recorded at the time it was known, so a lock it sets lasts its
         // full length.
         record_failures(&state, keys, store::now()).await?;
@@ -287,6 +288,7 @@ pub async fn login(
         if state.inner.hasher.needs_rehash(&phc) { Some(state.inner.hasher.hash(body.password).await?) } else { None };
     let login = Login {
         username: body.username.clone(),
+        version,
         verified: phc,
         rehash,
         keys,
@@ -311,6 +313,7 @@ fn invalid_credentials() -> ApiError {
 /// A login whose password was verified against `verified` (the hash read before verifying).
 struct Login {
     username: String,
+    version: i64,
     verified: String,
     /// The same password under the current hash parameters, if the stored hash is outdated.
     rehash: Option<String>,
@@ -321,20 +324,17 @@ struct Login {
     ip: Option<String>,
 }
 
-/// Clear the throttle, upgrade the hash, rotate the session, in one transaction, only while the stored hash is
-/// still the one the password was verified against: a password change that landed during the (slow) verification
-/// wins, and the login gets no session (`None`) and leaves the new hash alone.
+/// Verify the password version in the transaction that grants the session.
 fn finish_login(tx: &rusqlite::Connection, l: &Login) -> anyhow::Result<Option<session::NewSession>> {
-    if !session::credentials_unchanged(tx, &l.username, &l.verified)? {
+    if !session::credentials_unchanged(tx, &l.username, l.version)? {
         return Ok(None);
     }
     for key in &l.keys {
         throttle::clear(tx, key)?;
     }
-    if let Some(hash) = &l.rehash
-        && !session::rehash(tx, &l.verified, hash)?
-    {
-        return Ok(None);
+    if let Some(hash) = &l.rehash {
+        // Another login may already have upgraded the same password.
+        session::rehash(tx, &l.verified, hash)?;
     }
     if let Some(old) = &l.old_session {
         session::delete(tx, old)?;
@@ -368,12 +368,12 @@ pub async fn change_password(
     let now = store::now();
     let keys = throttle_keys(ip);
     check_throttle(&state, &keys, now).await?;
-    let Some((username, phc)) = state.inner.store.read(session::user).await? else {
+    let Some((username, phc, version)) = state.inner.store.read(session::user).await? else {
         return Err(ApiError::new(StatusCode::UNAUTHORIZED, "unauthenticated", "login required"));
     };
     let plausible = body.current.chars().count() <= auth::MAX_PASSWORD_CHARS;
     let wrong = || ApiError::new(StatusCode::FORBIDDEN, "wrong_password", "the current password is wrong");
-    if !(plausible && state.inner.hasher.verify(body.current, Some(phc.clone())).await?) {
+    if !(plausible && state.inner.hasher.verify(body.current, Some(phc)).await?) {
         record_failures(&state, keys, store::now()).await?;
         return Err(wrong());
     }
@@ -386,9 +386,7 @@ pub async fn change_password(
         .inner
         .store
         .write(move |tx| {
-            // Only over the hash the current password was verified against: a change that finished meanwhile wins,
-            // and this one is refused like a wrong current password.
-            if !session::set_password(tx, &phc, &hash, now)? {
+            if !session::set_password(tx, &username, version, &hash, now)? {
                 return Ok(None);
             }
             for key in &keys {

@@ -37,3 +37,13 @@ export function linkAction(to: { pathname: string; search: string; hash: string 
   if (to.pathname + to.search !== at.pathname + at.search) return 'navigate';
   return to.hash && to.hash !== at.hash ? 'browser' : 'none';
 }
+
+export type SettingsRoute = { is: 'index' } | { is: 'section'; slug: string } | { is: 'invalid' };
+
+/** Strictly match `/settings` or `/settings/:slug` against known section slugs; reject extra path segments. */
+export function settingsRoute(path: string, slugs: readonly string[]): SettingsRoute {
+  if (match('/settings', path)) return { is: 'index' };
+  const m = match('/settings/:slug', path);
+  if (m && slugs.includes(m.slug!)) return { is: 'section', slug: m.slug! };
+  return { is: 'invalid' };
+}

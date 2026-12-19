@@ -126,6 +126,13 @@ pub enum Route<'a> {
     Proxy(&'a ProxySpec),
 }
 
+#[derive(Debug, Clone, Copy)]
+enum BodyCap {
+    Default,
+    RejectOver(usize),
+    Prefix(usize),
+}
+
 #[derive(Debug, Clone)]
 pub struct Request {
     pub url: Url,
@@ -136,16 +143,12 @@ pub struct Request {
     /// Sent instead of the default `User-Agent`. Unlike `headers` it is kept
     /// across origins: it says who is asking and is no secret.
     pub user_agent: Option<HeaderValue>,
-    /// A tighter body limit than [`Options::max_body`] for this request: what the caller will look at, so a large
-    /// answer is never held in memory in full.
-    pub max_body: Option<usize>,
-    /// Keep the first `max_body` bytes instead of failing when the body is longer.
-    pub truncate: bool,
+    cap: BodyCap,
 }
 
 impl Request {
     pub fn get(url: Url) -> Self {
-        Self { url, headers: HeaderMap::new(), user_agent: None, max_body: None, truncate: false }
+        Self { url, headers: HeaderMap::new(), user_agent: None, cap: BodyCap::Default }
     }
 
     /// Use this `User-Agent`. `None`, or a value no header can carry, keeps
@@ -159,14 +162,13 @@ impl Request {
 
     /// Fail once the body is longer than `limit` bytes.
     pub fn with_max_body(mut self, limit: usize) -> Self {
-        self.max_body = Some(limit);
+        self.cap = BodyCap::RejectOver(limit);
         self
     }
 
     /// Read at most `limit` bytes of the body and stop there.
     pub fn truncated_at(mut self, limit: usize) -> Self {
-        self.max_body = Some(limit);
-        self.truncate = true;
+        self.cap = BodyCap::Prefix(limit);
         self
     }
 }
@@ -282,7 +284,6 @@ impl SafeHttp {
         let mut extra = req.headers;
         // A `User-Agent` on the request replaces the client's default one.
         let user_agent = req.user_agent;
-        let limit = req.max_body.map_or(self.opts.max_body, |l| l.min(self.opts.max_body));
         if let Some(ua) = &user_agent {
             extra.insert(header::USER_AGENT, ua.clone());
         }
@@ -330,12 +331,7 @@ impl SafeHttp {
                 continue;
             }
             let headers = resp.headers().clone();
-            // An error page is read only as far as a message goes: a long 429 or 503 must still say so.
-            let body = if status.is_success() {
-                read_capped(resp, limit, req.truncate).await?
-            } else {
-                read_capped(resp, limit.min(ERROR_BODY), true).await?
-            };
+            let body = read_capped(resp, self.opts.max_body, req.cap).await?;
             return Ok(Fetched { status, headers, url, permanent_redirect: hops > 0 && permanent, body });
         }
     }
@@ -373,8 +369,18 @@ fn build_client(
     builder.build().map_err(|e| Error::Http(error_chain(&e)))
 }
 
-/// The body, at most `limit` bytes: longer is an error, or with `truncate` the first `limit` bytes.
-async fn read_capped(mut resp: reqwest::Response, limit: usize, truncate: bool) -> Result<Vec<u8>, Error> {
+/// A request can tighten the global byte budget or opt into a bounded prefix.
+async fn read_capped(mut resp: reqwest::Response, max: usize, cap: BodyCap) -> Result<Vec<u8>, Error> {
+    let limit = match cap {
+        BodyCap::Default => max,
+        BodyCap::RejectOver(n) | BodyCap::Prefix(n) => n.min(max),
+    };
+    // A long error page must still report its original HTTP status.
+    let (limit, truncate) = if resp.status().is_success() {
+        (limit, matches!(cap, BodyCap::Prefix(_)))
+    } else {
+        (limit.min(ERROR_BODY), true)
+    };
     let too_large = Error::BodyTooLarge { limit };
     let declared = resp.content_length().unwrap_or(0);
     if declared > limit as u64 && !truncate {

@@ -46,6 +46,8 @@ export interface EntriesIO {
  * once; the changes are sent one at a time, in order, and a change the server already has is not sent again.
  */
 interface Pending {
+  id: number;
+  field: 'read' | 'starred';
   feedId: number;
   /** what the server last confirmed */
   confirmed: boolean;
@@ -56,6 +58,12 @@ interface Pending {
   /** the changes not yet answered, one after another */
   chain: Promise<void>;
 }
+
+/** The single active list highlight: keyboard cursor (`n`/`p`) takes precedence over the open article. */
+export const activeEntryId = (selectedId: number | null, entryId: number | null): number | null => selectedId ?? entryId;
+
+/** The key a reader refresh runs under: a feed refresh follows the feed across Unread/All toggles. */
+export const refreshKey = (s: Scope): string => (s.feedId != null ? `feed:${s.feedId}` : JSON.stringify(s));
 
 function query(s: Scope): URLSearchParams {
   const q = new URLSearchParams({ view: s.view });
@@ -79,6 +87,21 @@ export function createEntries(io: EntriesIO) {
    */
   const index = new Map<number, number>();
   const place = (from: number, list: EntrySummary[]): void => list.forEach((e, i) => index.set(e.id, from + i));
+  // A GET can outlive the PATCH it overlaps. Keep its changes only until that GET settles.
+  const readers = new Set<Map<string, boolean>>();
+  const reading = () => {
+    const changes = new Map<string, boolean>();
+    for (const [key, p] of pending) changes.set(key, p.shown);
+    readers.add(changes);
+    return changes;
+  };
+  const remember = (key: string, value: boolean): void => {
+    for (const changes of readers) changes.set(key, value);
+  };
+  const apply = (e: EntrySummary, changes: Map<string, boolean>): void => {
+    e.read = changes.get(`read${e.id}`) ?? e.read;
+    e.starred = changes.get(`starred${e.id}`) ?? e.starred;
+  };
 
   return {
     scope: { view: 'unread' } as Scope,
@@ -104,9 +127,11 @@ export function createEntries(io: EntriesIO) {
         this.next = this.newest = this.selectedId = null;
       }
       this.list = { is: keep && this.items.length ? 'reloading' : 'loading' };
+      const changes = reading();
       try {
         const page = await io.api<EntryPage>('GET', `/entries?${query(scope)}`);
         if (!current()) return;
+        for (const e of page.items) apply(e, changes);
         this.items = page.items;
         index.clear();
         place(0, page.items);
@@ -115,6 +140,8 @@ export function createEntries(io: EntriesIO) {
         this.list = { is: 'ready' };
       } catch (error) {
         if (current()) this.list = { is: 'failed', error };
+      } finally {
+        readers.delete(changes);
       }
     },
 
@@ -124,16 +151,20 @@ export function createEntries(io: EntriesIO) {
       const q = query(this.scope);
       q.set('cursor', this.next);
       this.list = { is: 'more' };
+      const changes = reading();
       try {
         const page = await io.api<EntryPage>('GET', `/entries?${q}`);
         if (!current()) return;
         const fresh = page.items.filter((e) => !index.has(e.id));
+        for (const e of fresh) apply(e, changes);
         place(this.items.length, fresh);
         this.items.push(...fresh);
         this.next = page.next_cursor;
         this.list = { is: 'ready' };
       } catch {
         if (current()) this.list = { is: 'more-failed' };
+      } finally {
+        readers.delete(changes);
       }
     },
 
@@ -162,13 +193,17 @@ export function createEntries(io: EntriesIO) {
       fulltext.cancel();
       this.full = { is: 'idle' };
       this.showFull = true;
+      const changes = reading();
       try {
         const entry = await io.api<EntryDetail>('GET', `/entries/${id}`);
         if (!current()) return;
+        apply(entry, changes);
         this.detail = { is: 'ready', entry };
       } catch (error) {
         if (current()) this.detail = { is: 'failed', id, error };
         return;
+      } finally {
+        readers.delete(changes);
       }
       // a failure to mark it read is not a failure to open it: the entry simply stays unread
       if (io.markReadOnOpen()) await this.setRead(id, true).catch(() => {});
@@ -185,6 +220,7 @@ export function createEntries(io: EntriesIO) {
       epoch++;
       lists.cancel();
       pending.clear();
+      readers.clear();
       this.close();
       this.items = [];
       index.clear();
@@ -228,6 +264,7 @@ export function createEntries(io: EntriesIO) {
       const now = p ? p.shown : entry?.[field];
       if (now == null || now === value) return Promise.resolve();
       const show = (v: boolean): void => {
+        remember(key, v);
         const item = this.find(id);
         if (item) item[field] = v;
         const open = this.detailOf(id);
@@ -238,7 +275,7 @@ export function createEntries(io: EntriesIO) {
         else io.starred(v ? 1 : -1);
       };
       const idle = !p;
-      if (!p) pending.set(key, (p = { feedId: entry?.feed_id ?? 0, confirmed: now, shown: now, n: 0, chain: Promise.resolve() }));
+      if (!p) pending.set(key, (p = { id, field, feedId: entry?.feed_id ?? 0, confirmed: now, shown: now, n: 0, chain: Promise.resolve() }));
       const mine = ++p.n;
       const owner = epoch;
       const it = p;
@@ -298,8 +335,27 @@ export function createEntries(io: EntriesIO) {
       const body = { scope: { view: s.view, feed_id: s.feedId ?? null, folder_id: s.folderId ?? null }, before: this.newest };
       const { marked } = await io.api<{ marked: number }>('POST', '/entries/mark-read', body);
       if (owner !== epoch) return marked;
+      // Invalidate any in-scope in-flight `read` mutations so a later failure cannot revert an entry to unread.
+      for (const [key, p] of pending) {
+        if (p.field !== 'read') continue;
+        const known = this.find(p.id) ?? this.detailOf(p.id);
+        if (!this.inScope({ id: p.id, feed_id: p.feedId, starred: known?.starred ?? false }, s)) continue;
+        p.confirmed = true;
+        p.shown = true;
+        remember(key, true);
+        p.n++;
+        pending.delete(key);
+      }
       if (revision === listRevision) {
-        for (const e of this.items) e.read = true;
+        // Cancel any in-flight `more()` whose items were fetched before `mark-read` ran.
+        if (this.list.is === 'more') {
+          lists.cancel();
+          this.list = { is: 'ready' };
+        }
+        for (const e of this.items) {
+          e.read = true;
+          if (readers.size) remember(`read${e.id}`, true);
+        }
         if (opened && detail === this.detail && detail.is === 'ready') detail.entry.read = true;
       }
       await io.recount();

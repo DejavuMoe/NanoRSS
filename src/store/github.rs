@@ -284,7 +284,8 @@ pub fn upsert_repo(conn: &Connection, meta: &RepoMeta, checked: bool, now: i64) 
     }
 }
 
-pub fn update_repo(conn: &Connection, id: i64, meta: &RepoMeta, now: i64) -> anyhow::Result<()> {
+/// False on an identity collision: only visibility and the check time were recorded.
+pub fn update_repo(conn: &Connection, id: i64, meta: &RepoMeta, now: i64) -> anyhow::Result<bool> {
     let n = conn.execute(
         "UPDATE OR IGNORE github_repos
          SET gh_id = COALESCE(?2, gh_id), owner = ?3, name = ?4, default_branch = ?5, is_private = ?6,
@@ -300,7 +301,7 @@ pub fn update_repo(conn: &Connection, id: i64, meta: &RepoMeta, now: i64) -> any
             params![id, meta.is_private, now],
         )?;
     }
-    Ok(())
+    Ok(n == 1)
 }
 
 pub fn mark_checked(conn: &Connection, id: i64, now: i64) -> anyhow::Result<()> {
@@ -389,14 +390,9 @@ pub fn sources(conn: &Connection, repo_id: i64) -> anyhow::Result<Vec<Source>> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-pub fn set_backfilled(conn: &Connection, feed_id: i64, now: i64) -> anyhow::Result<()> {
-    conn.execute("UPDATE github_sources SET backfilled_at = ?2 WHERE feed_id = ?1", params![feed_id, now])?;
-    Ok(())
-}
-
 /// Point a source at a new branch (default-branch change).
 pub fn set_branch(conn: &Connection, feed_id: i64, branch: Option<&str>) -> anyhow::Result<()> {
-    conn.execute("UPDATE OR IGNORE github_sources SET branch = ?2 WHERE feed_id = ?1", params![feed_id, branch])?;
+    conn.execute("UPDATE github_sources SET branch = ?2 WHERE feed_id = ?1", params![feed_id, branch])?;
     Ok(())
 }
 
@@ -409,6 +405,7 @@ pub fn move_feed(conn: &Connection, feed_id: i64, url: &str, title: &str, now: i
         "UPDATE OR IGNORE feeds
          SET public_salt = CASE WHEN url <> ?2 THEN COALESCE(public_salt, url) ELSE public_salt END,
              url = ?2, title = ?3, etag = NULL, last_modified = NULL, body_hash = NULL, redirect_to = NULL,
+             error_count = 0, last_error = NULL, ttl_floor = NULL, rss_ttl = NULL,
              redirect_count = 0, config_rev = config_rev + 1, next_fetch_at = MIN(next_fetch_at, ?4), updated_at = ?4
          WHERE id = ?1",
         params![feed_id, url, title, now],
@@ -567,7 +564,7 @@ mod tests {
 
     #[tokio::test]
     async fn moving_a_feed_is_a_change_of_address() {
-        use crate::store::feeds::{self, NewFeed, ProxyMode};
+        use crate::store::feeds::{self, NewFeed, ProxyRoute};
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
@@ -576,14 +573,18 @@ mod tests {
                     title: "t".into(),
                     url: url.into(),
                     folder_id: None,
-                    proxy_mode: ProxyMode::Inherit,
-                    proxy_id: None,
+                    proxy: ProxyRoute::Inherit,
                 };
                 let id = feeds::insert_kind(tx, "github", &new("https://github.com/o/a/tags.atom"), 1)?;
                 feeds::insert_kind(tx, "github", &new("https://github.com/o/taken/tags.atom"), 1)?;
-                tx.execute("UPDATE feeds SET body_hash = x'01', etag = 'e' WHERE id = ?1", [id])?;
+                tx.execute(
+                    "UPDATE feeds SET error_count=2, last_error='bad', body_hash = x'01', etag = 'e' WHERE id = ?1",
+                    [id],
+                )?;
                 let rev = feeds::config_rev(tx, id)?;
                 assert!(move_feed(tx, id, "https://github.com/o/b/tags.atom", "b", 2)?);
+                let moved = feeds::get(tx, id)?.unwrap();
+                assert_eq!((moved.error_count, moved.last_error), (0, None));
                 let (salt, hash, etag): (Option<String>, Option<Vec<u8>>, Option<String>) =
                     tx.query_row("SELECT public_salt, body_hash, etag FROM feeds WHERE id = ?1", [id], |r| {
                         Ok((r.get(0)?, r.get(1)?, r.get(2)?))

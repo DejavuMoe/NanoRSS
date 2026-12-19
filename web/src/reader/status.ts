@@ -1,10 +1,10 @@
 // Feed health as shown in the sidebar, the list header and the feeds table.
 
 import { api, ApiError, sessionEpoch } from '../lib/api/client';
-import type { Feed, RefreshResult } from '../lib/api/types';
+import type { Feed, RefreshResult, SystemStatus } from '../lib/api/types';
 import { errorText } from '../lib/errors';
 import { relative } from '../lib/format';
-import { health } from '../lib/model/feeds.ts';
+import { fetchSettled, health } from '../lib/model/feeds.ts';
 import { tr } from '../lib/i18n.svelte';
 import { data } from '../lib/stores/data.svelte';
 import { flash, toast } from '../lib/ui.svelte';
@@ -63,14 +63,23 @@ export const STATUS_CLASS: Record<StatusKind, string> = {
   ok: 'status--ok',
 };
 
-/** Wait (at most half a minute) for a fetch the server runs on its own, then show its result; `null`: still running. */
+/** Wait (at most half a minute) for a fetch the server runs on its own, then show its result; `null`: still running or gone. */
 async function fetched(f: Feed, epoch: number): Promise<Feed | null> {
   for (let i = 0; i < 20; i++) {
     await new Promise((r) => setTimeout(r, 1500));
-    if (epoch !== sessionEpoch) return null;
-    const now = await api<Feed>('GET', `/feeds/${f.id}`);
-    if (epoch !== sessionEpoch) return null;
-    if (now.last_fetched_at !== f.last_fetched_at) {
+    if (epoch !== sessionEpoch || !data.feedById.has(f.id)) return null;
+    // An idle queue only proves completion for a feed read after that observation.
+    const st = await api<SystemStatus>('GET', '/system/status').catch(() => null);
+    if (epoch !== sessionEpoch || !data.feedById.has(f.id)) return null;
+    let now: Feed;
+    try {
+      now = await api<Feed>('GET', `/feeds/${f.id}`);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) return null;
+      throw e;
+    }
+    if (epoch !== sessionEpoch || !data.feedById.has(f.id)) return null;
+    if (fetchSettled(f, now, st)) {
       data.putFeed(now);
       return now;
     }
@@ -109,7 +118,8 @@ export async function refreshFeed(f: Feed, resume = false): Promise<number> {
     return r.inserted;
   } catch (e) {
     if (epoch !== sessionEpoch) return 0;
-    // The scheduler got there first: its fetch is the one asked for.
+    // The scheduler got there first: its fetch is the one asked for. A 404 means the feed was deleted meanwhile.
+    if (e instanceof ApiError && e.status === 404) return 0;
     if (e instanceof ApiError && e.code === 'busy') {
       await fetched(f, epoch).catch(() => {});
       if (epoch === sessionEpoch) void data.loadCounters();

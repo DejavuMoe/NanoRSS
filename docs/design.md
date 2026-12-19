@@ -138,6 +138,7 @@
 - SQLite，`PRAGMA journal_mode=WAL; synchronous=NORMAL; foreign_keys=ON; busy_timeout=5000;` 每个连接设置；`temp_store=MEMORY`。
 - 所有表 `STRICT`。时间统一 Unix 秒 `INTEGER`（UTC）。
 - 写入唯一路径：`store::Writer`（独立 OS 线程持有唯一写连接，经 `mpsc` 接收闭包，事务内执行）；读走 `r2d2` 风格的小型只读连接池（4 连接，`query_only=ON`）。
+- 从 0010 起，单行表 `sequences` 的 arrival 和 generation 由插入触发器递增，删除不回退。升级时从现存最大条目 ID 开始计数，无需重写旧条目。
 - 迁移：`PRAGMA user_version` + `migrations/NNNN_*.sql`（`include_str!` 嵌入），启动时单事务依次执行；失败即退出。
 - 内部 ID 为整数；对外暴露的公开标识只有 Collection slug。
 - 定期维护：每日 `PRAGMA optimize`；保留清理后 `PRAGMA incremental_vacuum`（`auto_vacuum=INCREMENTAL` 于首次建库设置）；`wal_checkpoint(TRUNCATE)` 在空闲时执行。
@@ -158,6 +159,7 @@ CREATE TABLE users (
   username            TEXT    NOT NULL,
   password_hash       TEXT    NOT NULL,   -- argon2id PHC 字符串
   password_changed_at INTEGER NOT NULL,
+  -- password_version INTEGER NOT NULL DEFAULT 0（0010 迁移）：仅改密时递增，登录和改密按用户名与版本核对，透明重算哈希不递增
   created_at          INTEGER NOT NULL
 ) STRICT;
 
@@ -236,6 +238,8 @@ CREATE TABLE feeds (
   last_error       TEXT,                      -- 已脱敏
   paused_reason    TEXT,                      -- 自动暂停原因
   -- user_agent    TEXT（0006 迁移）：该订阅自己的 User-Agent；NULL = 跟随全局，见 §5.4
+  -- rss_ttl       INTEGER（0010 迁移）：单存 RSS 声明的秒数，正文相同的 200 仍按新 HTTP 头重算 ttl_floor
+  -- generation    INTEGER NOT NULL DEFAULT 0（0010 迁移）：每次新增订阅时分配，防止同秒删建后误写、误删
   -- config_rev    INTEGER NOT NULL DEFAULT 0（0009 迁移）：修改 URL/路由/UA/启停时递增，防在途抓取覆盖并发编辑
   -- public_salt   TEXT（0009 迁移）：改址/重定向/仓库改名时锁定原 URL，保公开页永久链接与 RSS guid 稳定
   created_at       INTEGER NOT NULL,
@@ -258,6 +262,7 @@ CREATE TABLE entries (
   content_hash  BLOB    NOT NULL,         -- 用于检测更新
   published_at  INTEGER,
   updated_at    INTEGER,
+  -- arrival_id  INTEGER（0010 迁移）：为空时沿用 id，复用行号时保存独立的到达序号，供批量已读和全文回写核对
   first_seen_at INTEGER NOT NULL,
   sort_at       INTEGER NOT NULL,         -- min(published_at, first_seen_at)，防未来时间置顶
   read_at       INTEGER,
@@ -368,7 +373,7 @@ CREATE TABLE collection_folders (
 base     = interval_override ?? settings.default_interval (3600 s)
 observed = 近 14 天有发布时间的条目的到达间隔中位数（≥3 条才启用；无日期条目一律记为抓取时刻，不参与）
 target   = interval_override ?? clamp(observed / 2, 300 s, 86400 s) ?? base
-floor    = max(ttl_floor, Cache-Control max-age, Expires) // 不早于；no-cache/no-store 覆盖 Expires
+floor    = max(rss_ttl, Cache-Control max-age, Expires) // 不早于；no-cache/no-store 覆盖 Expires
 next     = now + clamp(max(target, floor) ± 10% 抖动, max(lo, floor), cap)（自适应时 lo = 300 s，负抖动不击穿 floor）
 ```
 失败：`Retry-After` 最优先；429/503 无该头 → 5 min 起指数退避（×2，上限 6 h）；其他错误同样退避；`error_count ≥ 10` 且最近一次成功 > 7 天 → 自动暂停，写 `paused_reason`，UI 显示。成功 → `error_count = 0`。网络设置变了（默认代理改变、某个代理被编辑）→ 所有启用且出错中的订阅立即重试，不等退避：失败的原因可能已经消失。

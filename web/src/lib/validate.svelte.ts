@@ -70,7 +70,7 @@ export class Validator {
       // field that is no longer touched is not checked (no "required" flashes on a field just emptied), nor is a
       // field of a form that the press has closed.
       const still = this.touched.still(el.id);
-      press.run(() => el.isConnected && still() && this.one(el, true));
+      press.run(() => el.isConnected && el.willValidate && still() && this.one(el, true));
     };
     root.addEventListener('input', input);
     root.addEventListener('focusout', out);
@@ -85,8 +85,10 @@ export class Validator {
   /** Validate every field (or only those with the ids in `only`); focus the first invalid one. */
   check(root: HTMLElement | null | undefined, only?: readonly string[]): boolean {
     if (!root) return true;
+    const active = new Set<string>();
     let first: Control | null = null;
     for (const el of controls(root)) {
+      active.add(el.id);
       if (only && !only.includes(el.id)) continue;
       const err = message(el);
       if (err) {
@@ -94,8 +96,22 @@ export class Validator {
         first ??= el;
       } else delete this.errors[el.id];
     }
+    // Sweep errors left on controls that became disabled or unmounted.
+    for (const id of Object.keys(this.errors)) {
+      if (only && !only.includes(id)) continue;
+      if (!active.has(id)) {
+        delete this.errors[id];
+        this.touched.untouch(id);
+      }
+    }
     first?.focus();
     return !first;
+  }
+
+  /** Clear one field's error and touched state (e.g. when switching a control off). */
+  clear(id: string): void {
+    delete this.errors[id];
+    this.touched.untouch(id);
   }
 
   /** Show a server-side error on a field and focus it. */

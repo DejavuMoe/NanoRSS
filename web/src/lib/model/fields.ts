@@ -12,6 +12,9 @@ export function createTouched() {
     touch(id: string): void {
       touched.add(id);
     },
+    untouch(id: string): void {
+      touched.delete(id);
+    },
     has(id: string): boolean {
       return touched.has(id);
     },
@@ -26,4 +29,17 @@ export function createTouched() {
       return () => mine === round && touched.has(id);
     },
   };
+}
+
+/**
+ * Rebuild `aria-describedby` for a field control by stripping only `${id}-hint` and `${id}-error` from the current
+ * attribute and re-attaching the active ones, so dynamic external descriptions (like `login-err`) are never lost.
+ */
+export function mergeDescribedBy(current: string | null, id: string, hint: boolean, error: boolean): string {
+  const hintId = `${id}-hint`;
+  const errorId = `${id}-error`;
+  const own = (current ?? '')
+    .split(/\s+/)
+    .filter((tok) => tok && tok !== hintId && tok !== errorId);
+  return [hint && hintId, ...own, error && errorId].filter(Boolean).join(' ');
 }

@@ -5,11 +5,10 @@
   import { errorText } from '../../lib/errors';
   import { tr } from '../../lib/i18n.svelte';
   import { latest } from '../../lib/model/async.ts';
-  import { CLOSED, closedFor, editingId, toggleProxyEditor, type ProxyEditor } from '../../lib/model/ops.ts';
+  import { CLOSED, closedFor, editingId, proxyEditorKey, toggleProxyEditor, withKey, withoutKey, type ProxyEditor } from '../../lib/model/ops.ts';
   import { proxyBody, proxyForm } from '../../lib/model/proxies.ts';
   import { data } from '../../lib/stores/data.svelte';
   import { pruneProxy } from '../../lib/stores/drafts.svelte';
-  import { Task } from '../../lib/task.svelte';
   import { announce, toast } from '../../lib/ui.svelte';
   import { Validator } from '../../lib/validate.svelte';
   import Confirm from '../../ui/Confirm.svelte';
@@ -37,7 +36,8 @@
   // asked for with a button of its own: the box is then off, and nothing is sent before Save.
   let clearing = $state(false);
   const hasPassword = $derived(data.proxies.some((p) => p.id === editingId(editor) && p.has_password));
-  const saving = new Task();
+  /** Per-target saving guard (`'create'` or `'edit:<id>'`) so switching editors never drops a second proxy's save. */
+  let saving = $state<ReadonlySet<string>>(new Set());
   let tests = $state<Record<number, ProxyTest | 'running'>>({});
   /** Per proxy, the test whose answer may still be shown: an edit or a deletion makes a pending one stale. */
   const testRuns = new Map<number, ReturnType<typeof latest>>();
@@ -72,11 +72,14 @@
   function save(ev: SubmitEvent): void {
     ev.preventDefault();
     if (!v.check(form)) return;
-    const body = proxyBody(f, clearing);
     // the form as it was submitted: the editor may be switched to another proxy while the server answers
     const at = editor;
+    const key = proxyEditorKey(at);
+    if (saving.has(key)) return;
+    const body = proxyBody(f, clearing);
     const epoch = sessionEpoch;
-    void saving.run(async () => {
+    saving = withKey(saving, key);
+    void (async () => {
       try {
         if (at.is === 'edit') {
           await api<Proxy>('PATCH', `/proxies/${at.id}`, body);
@@ -88,14 +91,19 @@
         } else await api<Proxy>('POST', '/proxies', body);
         if (epoch !== sessionEpoch) return;
         // the form that was saved closes; one opened meanwhile (another proxy, or a new one) is not its to close
-        editor = closedFor(editor, at);
+        const next = closedFor(editor, at);
+        const closed = next !== editor;
+        editor = next;
         await reload();
         if (epoch !== sessionEpoch) return;
-        announce(tr('已保存'));
+        // Do not falsely announce "saved" while the user is actively editing a different proxy.
+        if (closed || editor.is === 'closed') announce(tr('已保存'));
       } catch (e) {
         if (epoch === sessionEpoch) toast(errorText(e));
+      } finally {
+        saving = withoutKey(saving, key);
       }
-    });
+    })();
   }
   async function test(p: Proxy): Promise<void> {
     if (tests[p.id] === 'running') return;
@@ -200,7 +208,9 @@
         <p class="group__footnote">{tr('保存后可以在列表中测试连接')}</p>
         <div class="group__actions">
           <button type="button" class="btn" onclick={() => (editor = CLOSED)}>{tr('取消')}</button>
-          <button class="btn btn--primary" aria-busy={saving.busy || undefined}>{editor.is === 'edit' ? tr('保存') : tr('添加代理')}</button>
+          <button class="btn btn--primary" aria-busy={saving.has(proxyEditorKey(editor)) || undefined}
+            >{editor.is === 'edit' ? tr('保存') : tr('添加代理')}</button
+          >
         </div>
       </div>
     </div>

@@ -6,9 +6,9 @@
   import { relative } from '../../lib/format';
   import { tr } from '../../lib/i18n.svelte';
   import { createLoad } from '../../lib/model/load.ts';
+  import { begin, busy, IDLE, type EditorOp } from '../../lib/model/ops.ts';
   import { data } from '../../lib/stores/data.svelte';
   import { shell } from '../../lib/stores/shell.svelte';
-  import { Task } from '../../lib/task.svelte';
   import { announce, toast } from '../../lib/ui.svelte';
   import { Validator } from '../../lib/validate.svelte';
   import Confirm from '../../ui/Confirm.svelte';
@@ -42,16 +42,18 @@
     return [...m.values()];
   });
 
-  // Saving and deleting are one task: a delete pressed while a save is on its way (or the other way round) could
-  // otherwise land second and leave the page saying the opposite of what the server has.
-  const working = new Task();
+  // Saving and deleting exclude each other explicitly, so each control reflects only its own busy state.
+  let op = $state<EditorOp>(IDLE);
   const NO_TOKEN: GithubToken = { configured: false, last4: null, login: null, state: null, validated_at: null, rate: null, cooldown_until: null };
 
   function save(ev: SubmitEvent): void {
     ev.preventDefault();
-    if (!v.check(form)) return;
+    if (busy(op) || !v.check(form)) return;
+    const turn = begin(op, { is: 'saving' });
+    if (!turn) return;
+    op = turn;
     const epoch = sessionEpoch;
-    void working.run(async () => {
+    void (async () => {
       try {
         const saved = await api<GithubToken>('PUT', '/github/token', { token: value.trim() });
         if (epoch !== sessionEpoch) return;
@@ -62,23 +64,28 @@
         announce(tr('Token 有效，已保存'));
       } catch (e) {
         if (epoch === sessionEpoch) v.fail('gh-token', errorText(e));
+      } finally {
+        op = IDLE;
       }
-    });
+    })();
   }
-  function remove(): Promise<unknown> {
+  async function remove(): Promise<void> {
+    const turn = begin(op, { is: 'deleting' });
+    if (!turn) return;
+    op = turn;
     const epoch = sessionEpoch;
-    return working.run(async () => {
-      try {
-        await api('DELETE', '/github/token');
-        if (epoch !== sessionEpoch) return;
-        // what "no token" looks like is known: no second request that could fail after the deletion succeeded
-        read.set(NO_TOKEN);
-        document.getElementById('gh-token')?.focus();
-        announce(tr('已删除 Token'));
-      } catch (e) {
-        if (epoch === sessionEpoch) toast(errorText(e));
-      }
-    });
+    try {
+      await api('DELETE', '/github/token');
+      if (epoch !== sessionEpoch) return;
+      // what "no token" looks like is known: no second request that could fail after the deletion succeeded
+      read.set(NO_TOKEN);
+      document.getElementById('gh-token')?.focus();
+      announce(tr('已删除 Token'));
+    } catch (e) {
+      if (epoch === sessionEpoch) toast(errorText(e));
+    } finally {
+      op = IDLE;
+    }
   }
 </script>
 
@@ -131,9 +138,13 @@
           required
           bind:value
         />
-        <button class="btn btn--primary" aria-busy={working.busy || undefined}>{tr('校验并保存')}</button>
+        <button class="btn btn--primary" aria-busy={op.is === 'saving' || undefined} aria-disabled={op.is === 'deleting' || undefined}
+          >{tr('校验并保存')}</button
+        >
         {#if token?.configured}
-          <Confirm key="token" confirm={tr('确认删除')} note={tr('之后每个仓库只能取到最近约 10 条')} big run={remove}>{tr('删除')}</Confirm>
+          <Confirm key="token" confirm={tr('确认删除')} note={tr('之后每个仓库只能取到最近约 10 条')} big disabled={op.is === 'saving'} run={remove}
+            >{tr('删除')}</Confirm
+          >
         {/if}
       </div>
     </Field>

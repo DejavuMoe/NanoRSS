@@ -12,8 +12,7 @@ pub struct NewFeed {
     pub url: String,
     pub title: String,
     pub folder_id: Option<i64>,
-    pub proxy_mode: ProxyMode,
-    pub proxy_id: Option<i64>,
+    pub proxy: ProxyRoute,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -25,15 +24,45 @@ pub enum ProxyMode {
     Proxy,
 }
 
-impl ProxyMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Inherit => "inherit",
-            Self::Direct => "direct",
-            Self::Proxy => "proxy",
+/// Validated pairing of proxy_mode and proxy_id. The wire and database keep separate fields.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum ProxyRoute {
+    Inherit,
+    Direct,
+    Proxy(i64),
+}
+
+impl ProxyRoute {
+    pub fn new(mode: ProxyMode, id: Option<i64>) -> Result<Self, &'static str> {
+        match (mode, id) {
+            (ProxyMode::Proxy, Some(id)) => Ok(Self::Proxy(id)),
+            (ProxyMode::Inherit, None) => Ok(Self::Inherit),
+            (ProxyMode::Direct, None) => Ok(Self::Direct),
+            (ProxyMode::Proxy, None) => Err("proxy_mode \"proxy\" needs a proxy_id"),
+            (_, Some(_)) => Err("proxy_id is only allowed with proxy_mode \"proxy\""),
         }
     }
 
+    pub(super) fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        let mode = row.get_ref("proxy_mode")?.as_str()?;
+        match mode {
+            "proxy" => Ok(Self::Proxy(row.get("proxy_id")?)),
+            "inherit" => Ok(Self::Inherit),
+            "direct" => Ok(Self::Direct),
+            _ => Err(rusqlite::Error::InvalidQuery),
+        }
+    }
+
+    fn columns(self) -> (&'static str, Option<i64>) {
+        match self {
+            Self::Proxy(id) => ("proxy", Some(id)),
+            Self::Direct => ("direct", None),
+            Self::Inherit => ("inherit", None),
+        }
+    }
+}
+
+impl ProxyMode {
     pub(crate) fn parse(s: &str) -> Self {
         match s {
             "direct" => Self::Direct,
@@ -49,10 +78,11 @@ pub fn insert(conn: &Connection, feed: &NewFeed, now: i64) -> anyhow::Result<i64
 
 /// Insert a feed of `kind` (`feed` or `github`).
 pub fn insert_kind(conn: &Connection, kind: &str, feed: &NewFeed, now: i64) -> anyhow::Result<i64> {
+    let (mode, proxy_id) = feed.proxy.columns();
     conn.execute(
         "INSERT INTO feeds (kind, url, title, folder_id, proxy_mode, proxy_id, next_fetch_at, created_at, updated_at)
          VALUES (?7, ?1, ?2, ?3, ?4, ?5, ?6, ?6, ?6)",
-        params![feed.url, feed.title, feed.folder_id, feed.proxy_mode.as_str(), feed.proxy_id, now, kind],
+        params![feed.url, feed.title, feed.folder_id, mode, proxy_id, now, kind],
     )?;
     Ok(conn.last_insert_rowid())
 }
@@ -63,11 +93,15 @@ pub fn insert_kind(conn: &Connection, kind: &str, feed: &NewFeed, now: i64) -> a
 /// the hold only lapses if the process dies in between, and the feed is then fetched as usual.
 pub const FIRST_FETCH_HOLD: i64 = 3600;
 
-/// Keep the scheduler away from a new feed until its first fetch (see [`FIRST_FETCH_HOLD`]). Call it last in the
+/// Capture the new feed's identity and hold it if enabled (see [`FIRST_FETCH_HOLD`]). Call it last in the
 /// transaction that inserts the feed: other changes may make it due.
-pub fn hold_for_first_fetch(conn: &Connection, id: i64, now: i64) -> anyhow::Result<()> {
-    conn.execute("UPDATE feeds SET next_fetch_at = ?2 WHERE id = ?1", params![id, now + FIRST_FETCH_HOLD])?;
-    Ok(())
+pub fn hold_for_first_fetch(conn: &Connection, id: i64, now: i64) -> anyhow::Result<FeedKey> {
+    Ok(conn.query_row(
+        "UPDATE feeds SET next_fetch_at = CASE WHEN enabled THEN ?2 ELSE next_fetch_at END WHERE id = ?1
+         RETURNING id, created_at, url, config_rev, generation",
+        params![id, now + FIRST_FETCH_HOLD],
+        FeedKey::read,
+    )?)
 }
 
 /// A subscription as shown by the management API.
@@ -115,7 +149,7 @@ pub struct FeedInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "is", rename_all = "snake_case")]
 pub enum FeedStatus {
-    /// Enabled and never fetched yet.
+    /// Enabled without a successful fetch or outstanding error.
     Pending,
     /// The last fetch succeeded.
     Ok,
@@ -132,45 +166,15 @@ impl FeedStatus {
         enabled: bool,
         error_count: i64,
         paused_reason: Option<&str>,
-        last_fetched_at: Option<i64>,
+        last_success_at: Option<i64>,
         next_fetch_at: i64,
     ) -> Self {
         match (enabled, paused_reason) {
             (false, Some(reason)) => Self::AutoPaused { errors: error_count, reason: reason.to_owned() },
             (false, None) => Self::Disabled,
             (true, _) if error_count > 0 => Self::Failing { errors: error_count, retry_at: next_fetch_at },
-            (true, _) if last_fetched_at.is_none() => Self::Pending,
+            (true, _) if last_success_at.is_none() => Self::Pending,
             (true, _) => Self::Ok,
-        }
-    }
-}
-
-/// Where a subscription stands, derived from its stored columns. Internal only: the API keeps sending the
-/// raw `enabled`, `paused_reason`, `error_count`, `last_error` and `last_success_at` fields.
-#[cfg(test)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FeedHealth {
-    /// Paused by the user.
-    Disabled,
-    /// Paused by the fetcher after failing for too long (`paused_reason` says why).
-    AutoPaused,
-    /// Enabled, and the last fetch failed.
-    Failing,
-    /// Enabled, never fetched successfully and not failing (just added or just resumed).
-    Pending,
-    /// Enabled, and the last fetch succeeded.
-    Healthy,
-}
-
-#[cfg(test)]
-impl FeedInfo {
-    pub fn health(&self) -> FeedHealth {
-        match (self.enabled, &self.paused_reason) {
-            (false, Some(_)) => FeedHealth::AutoPaused,
-            (false, None) => FeedHealth::Disabled,
-            (true, _) if self.error_count > 0 => FeedHealth::Failing,
-            (true, _) if self.last_success_at.is_none() => FeedHealth::Pending,
-            (true, _) => FeedHealth::Healthy,
         }
     }
 }
@@ -228,7 +232,7 @@ fn info(r: &rusqlite::Row<'_>) -> rusqlite::Result<FeedInfo> {
         info.enabled,
         info.error_count,
         info.paused_reason.as_deref(),
-        info.last_fetched_at,
+        info.last_success_at,
         info.next_fetch_at,
     );
     Ok(info)
@@ -254,7 +258,7 @@ pub fn id_by_url(conn: &Connection, url: &str) -> anyhow::Result<Option<i64>> {
 pub struct Changes {
     pub user_title: Option<Option<String>>,
     pub folder_id: Option<Option<i64>>,
-    pub proxy: Option<(ProxyMode, Option<i64>)>,
+    pub proxy: Option<ProxyRoute>,
     pub enabled: Option<bool>,
     pub interval_override: Option<Option<i64>>,
     /// A new address (already validated and known to be free).
@@ -287,7 +291,8 @@ pub fn update(conn: &Connection, id: i64, changes: &Changes, now: i64) -> anyhow
         // belong to the old one. Entries stay, and keep their public identity (`public_salt`); the next fetch is now.
         let moved = conn.execute(
             "UPDATE feeds SET public_salt = COALESCE(public_salt, url), url = ?2, etag = NULL, last_modified = NULL,
-                    body_hash = NULL, redirect_to = NULL, redirect_count = 0, last_error = NULL,
+                    body_hash = NULL, redirect_to = NULL, redirect_count = 0, error_count = 0, last_error = NULL,
+                    rss_ttl = NULL, ttl_floor = NULL,
                     next_fetch_at = MIN(next_fetch_at, ?3)
              WHERE id = ?1 AND url <> ?2",
             params![id, url, now],
@@ -304,12 +309,13 @@ pub fn update(conn: &Connection, id: i64, changes: &Changes, now: i64) -> anyhow
     if let Some(folder) = changes.folder_id {
         conn.execute("UPDATE feeds SET folder_id = ?2 WHERE id = ?1", params![id, folder])?;
     }
-    if let Some((mode, proxy)) = changes.proxy {
+    if let Some(route) = changes.proxy {
+        let (mode, proxy) = route.columns();
         // A new route deserves a prompt retry; saving the same route again changes nothing.
         reconfigured |= conn.execute(
             "UPDATE feeds SET proxy_mode = ?2, proxy_id = ?3, next_fetch_at = MIN(next_fetch_at, ?4)
              WHERE id = ?1 AND (proxy_mode <> ?2 OR proxy_id IS NOT ?3)",
-            params![id, mode.as_str(), proxy, now],
+            params![id, mode, proxy, now],
         )? == 1;
     }
     if let Some(ua) = &changes.user_agent {
@@ -429,29 +435,66 @@ pub fn is_due(conn: &Connection, id: i64, now: i64) -> anyhow::Result<bool> {
     Ok(due.unwrap_or(false))
 }
 
+/// A generation distinguishes even two subscriptions to the same URL created in the same second.
+#[derive(Debug, Clone)]
+pub struct FeedKey {
+    pub id: i64,
+    pub created_at: i64,
+    pub url: String,
+    pub config_rev: i64,
+    generation: i64,
+}
+
+impl FeedKey {
+    pub(super) fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            created_at: row.get("created_at")?,
+            url: row.get("url")?,
+            config_rev: row.get("config_rev")?,
+            generation: row.get("generation")?,
+        })
+    }
+
+    pub fn is_current(&self, conn: &Connection) -> anyhow::Result<bool> {
+        Ok(conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM feeds WHERE id = ?1 AND created_at = ?2 AND url = ?3
+             AND config_rev = ?4 AND generation = ?5)",
+            params![self.id, self.created_at, self.url, self.config_rev, self.generation],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn delete_if_unchanged(&self, conn: &Connection) -> anyhow::Result<bool> {
+        Ok(self.is_current(conn)? && delete(conn, self.id)?)
+    }
+
+    pub fn info(&self, conn: &Connection) -> anyhow::Result<Option<FeedInfo>> {
+        Ok(conn
+            .query_row(&format!("{INFO_SELECT} WHERE id = ?1 AND generation = ?2"), [self.id, self.generation], info)
+            .optional()?)
+    }
+}
+
 /// Everything the fetcher needs about one feed.
 #[derive(Debug, Clone)]
 pub struct FetchState {
-    pub id: i64,
+    pub key: FeedKey,
     pub kind: String,
-    pub url: String,
+    pub rss_ttl: Option<i64>,
     pub etag: Option<String>,
     pub last_modified: Option<String>,
-    pub proxy_mode: ProxyMode,
-    pub proxy_id: Option<i64>,
+    pub proxy: ProxyRoute,
     pub interval_override: Option<i64>,
     pub ttl_floor: Option<i64>,
     pub error_count: i64,
     pub last_success_at: Option<i64>,
-    pub created_at: i64,
     pub redirect_to: Option<String>,
     pub redirect_count: i64,
     /// See `migrations/0002_body_hash.sql`.
     pub body_hash: Option<Vec<u8>>,
     /// The feed's own `User-Agent`, if it has one.
     pub user_agent: Option<String>,
-    /// Configuration revision this state was read at; results are only recorded while it is still current.
-    pub config_rev: i64,
 }
 
 pub fn fetch_state(conn: &Connection, id: i64) -> anyhow::Result<Option<FetchState>> {
@@ -459,23 +502,20 @@ pub fn fetch_state(conn: &Connection, id: i64) -> anyhow::Result<Option<FetchSta
         .query_row(
             "SELECT id, url, etag, last_modified, proxy_mode, proxy_id, interval_override, ttl_floor,
                     config_rev, error_count, last_success_at, created_at, redirect_to, redirect_count,
-                    kind, body_hash, user_agent
+                    kind, body_hash, user_agent, generation, rss_ttl
              FROM feeds WHERE id = ?1 AND enabled = 1",
             [id],
             |r| {
                 Ok(FetchState {
-                    id: r.get(0)?,
-                    url: r.get(1)?,
+                    key: FeedKey::read(r)?,
+                    rss_ttl: r.get(18)?,
                     etag: r.get(2)?,
                     last_modified: r.get(3)?,
-                    proxy_mode: ProxyMode::parse(&r.get::<_, String>(4)?),
-                    proxy_id: r.get(5)?,
+                    proxy: ProxyRoute::read(r)?,
                     interval_override: r.get(6)?,
                     ttl_floor: r.get(7)?,
-                    config_rev: r.get(8)?,
                     error_count: r.get(9)?,
                     last_success_at: r.get(10)?,
-                    created_at: r.get(11)?,
                     redirect_to: r.get(12)?,
                     redirect_count: r.get(13)?,
                     kind: r.get(14)?,
@@ -486,19 +526,6 @@ pub fn fetch_state(conn: &Connection, id: i64) -> anyhow::Result<Option<FetchSta
         )
         .optional()?;
     Ok(row)
-}
-
-/// Whether the row `state` was read from is still that subscription. `feeds.id` is a plain rowid (no
-/// `AUTOINCREMENT`), so a feed deleted while its fetch is in flight can have its id taken by the next
-/// subscription; the creation time and the address tell the two apart. A changed address counts as gone too:
-/// the response belongs to the old document. So does any other reconfiguration (route, `User-Agent`, enabled
-/// state, an automatic pause), which bumps `config_rev`. Checked inside the transaction that writes a fetch's result.
-pub fn is_current(conn: &Connection, state: &FetchState) -> anyhow::Result<bool> {
-    Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM feeds WHERE id = ?1 AND created_at = ?2 AND url = ?3 AND config_rev = ?4)",
-        params![state.id, state.created_at, state.url, state.config_rev],
-        |r| r.get(0),
-    )?)
 }
 
 /// Median gap between dated entries of the last 14 days, if there are at
@@ -551,6 +578,7 @@ pub fn proxy(conn: &Connection, id: i64) -> anyhow::Result<Option<ProxyRow>> {
 /// Feed-level metadata taken from a successfully parsed document.
 #[derive(Debug, Clone, Default)]
 pub struct FeedMeta {
+    pub rss_ttl: Option<i64>,
     pub title: Option<String>,
     pub site_url: Option<String>,
     pub description: Option<String>,
@@ -599,24 +627,24 @@ pub struct Success {
 }
 
 /// Store a successful fetch. `false`, with nothing written, when the feed is no longer the one `state` was read
-/// from ([`is_current`]).
+/// from ([`FeedKey::is_current`]).
 pub fn record_success(conn: &Connection, state: &FetchState, ok: &Success, now: i64) -> anyhow::Result<bool> {
-    if !is_current(conn, state)? {
+    if !state.key.is_current(conn)? {
         return Ok(false);
     }
     let set_meta = |meta: &FeedMeta| {
         conn.execute(
             "UPDATE feeds SET title = COALESCE(?2, title), site_url = COALESCE(?3, site_url),
-                    description = COALESCE(?4, description)
+                    description = COALESCE(?4, description), rss_ttl = ?5
              WHERE id = ?1",
-            params![state.id, meta.title, meta.site_url, meta.description],
+            params![state.key.id, meta.title, meta.site_url, meta.description, meta.rss_ttl],
         )
     };
     // A 200 replaces the validators (possibly with none).
     let set_validators = |etag: Option<&str>, last_modified: Option<&str>, ttl_floor: Option<i64>| {
         conn.execute(
             "UPDATE feeds SET etag = ?2, last_modified = ?3, ttl_floor = ?4 WHERE id = ?1",
-            params![state.id, etag, last_modified, ttl_floor],
+            params![state.key.id, etag, last_modified, ttl_floor],
         )
     };
     match &ok.result {
@@ -627,28 +655,28 @@ pub fn record_success(conn: &Connection, state: &FetchState, ok: &Success, now: 
         FetchSuccess::Updated { meta, validators: v, body_hash } => {
             set_meta(meta)?;
             set_validators(v.etag.as_deref(), v.last_modified.as_deref(), v.ttl_floor)?;
-            conn.execute("UPDATE feeds SET body_hash = ?2 WHERE id = ?1", params![state.id, body_hash])?;
+            conn.execute("UPDATE feeds SET body_hash = ?2 WHERE id = ?1", params![state.key.id, body_hash])?;
         }
         FetchSuccess::Uncached { meta, ttl_floor } => {
             set_meta(meta)?;
             set_validators(None, None, *ttl_floor)?;
-            conn.execute("UPDATE feeds SET body_hash = NULL WHERE id = ?1", [state.id])?;
+            conn.execute("UPDATE feeds SET body_hash = NULL WHERE id = ?1", [state.key.id])?;
         }
     }
     conn.execute(
         "UPDATE feeds SET last_fetched_at = ?2, last_success_at = ?2, next_fetch_at = ?3, error_count = 0,
                 last_error = NULL, updated_at = ?2
          WHERE id = ?1",
-        params![state.id, now, ok.next_fetch_at],
+        params![state.key.id, now, ok.next_fetch_at],
     )?;
     track_redirect(conn, state, ok.permanent_redirect.as_deref())?;
     Ok(true)
 }
 
 fn track_redirect(conn: &Connection, state: &FetchState, target: Option<&str>) -> anyhow::Result<()> {
-    let Some(target) = target.filter(|t| *t != state.url) else {
+    let Some(target) = target.filter(|t| *t != state.key.url) else {
         if state.redirect_to.is_some() {
-            conn.execute("UPDATE feeds SET redirect_to = NULL, redirect_count = 0 WHERE id = ?1", [state.id])?;
+            conn.execute("UPDATE feeds SET redirect_to = NULL, redirect_count = 0 WHERE id = ?1", [state.key.id])?;
         }
         return Ok(());
     };
@@ -660,11 +688,11 @@ fn track_redirect(conn: &Connection, state: &FetchState, target: Option<&str>) -
             "UPDATE OR IGNORE feeds SET public_salt = COALESCE(public_salt, url), url = ?2, redirect_to = NULL,
                     redirect_count = 0, config_rev = config_rev + 1
              WHERE id = ?1",
-            params![state.id, target],
+            params![state.key.id, target],
         )?;
         if moved == 1 {
-            super::icons::forget(conn, state.id)?;
-            tracing::info!(feed = state.id, "subscription URL updated after permanent redirects");
+            super::icons::forget(conn, state.key.id)?;
+            tracing::info!(feed = state.key.id, "subscription URL updated after permanent redirects");
             return Ok(());
         }
     }
@@ -672,7 +700,7 @@ fn track_redirect(conn: &Connection, state: &FetchState, target: Option<&str>) -
     let count = count.min(REDIRECT_CONFIRMATIONS);
     conn.execute(
         "UPDATE feeds SET redirect_to = ?2, redirect_count = ?3 WHERE id = ?1",
-        params![state.id, target, count],
+        params![state.key.id, target, count],
     )?;
     Ok(())
 }
@@ -686,10 +714,10 @@ pub struct Failure<'a> {
 }
 
 /// Store a failed fetch. `false`, with nothing written, when the feed is no longer the one `state` was read
-/// from ([`is_current`]): the failure belongs to settings that no longer exist. An automatic pause is a
+/// from ([`FeedKey::is_current`]): the failure belongs to settings that no longer exist. An automatic pause is a
 /// reconfiguration too (a fetch still in flight must not record over it).
 pub fn record_failure(conn: &Connection, state: &FetchState, fail: &Failure<'_>, now: i64) -> anyhow::Result<bool> {
-    if !is_current(conn, state)? {
+    if !state.key.is_current(conn)? {
         return Ok(false);
     }
     conn.execute(
@@ -699,7 +727,7 @@ pub fn record_failure(conn: &Connection, state: &FetchState, fail: &Failure<'_>,
                 paused_reason = COALESCE(?5, paused_reason),
                 config_rev = config_rev + (?5 IS NOT NULL)
          WHERE id = ?1",
-        params![state.id, now, fail.next_fetch_at, fail.error, fail.pause],
+        params![state.key.id, now, fail.next_fetch_at, fail.error, fail.pause],
     )?;
     Ok(true)
 }
@@ -710,13 +738,7 @@ mod tests {
     use crate::store::{Store, icons};
 
     fn new_feed(conn: &Connection, url: &str) -> i64 {
-        let feed = NewFeed {
-            url: url.into(),
-            title: "t".into(),
-            folder_id: None,
-            proxy_mode: ProxyMode::Inherit,
-            proxy_id: None,
-        };
+        let feed = NewFeed { url: url.into(), title: "t".into(), folder_id: None, proxy: ProxyRoute::Inherit };
         insert(conn, &feed, 1).unwrap()
     }
 
@@ -754,14 +776,14 @@ mod tests {
         store
             .write(|tx| {
                 let id = new_feed(tx, "https://example.com/a");
-                assert_eq!(get(tx, id)?.unwrap().health(), FeedHealth::Pending);
+                assert_eq!(get(tx, id)?.unwrap().status, FeedStatus::Pending);
                 fail(tx, id, None, 10);
                 let f = get(tx, id)?.unwrap();
-                assert_eq!(f.health(), FeedHealth::Failing);
+                assert_eq!(f.status, FeedStatus::Failing { errors: 1, retry_at: 70 });
                 assert_eq!(f.last_error.as_deref(), Some("HTTP 500"));
                 fail(tx, id, Some("failing for 7 days"), 20);
                 let f = get(tx, id)?.unwrap();
-                assert_eq!(f.health(), FeedHealth::AutoPaused);
+                assert_eq!(f.status, FeedStatus::AutoPaused { errors: 2, reason: "failing for 7 days".into() });
                 assert_eq!(f.error_count, 2);
 
                 let resume = Changes { enabled: Some(true), ..Default::default() };
@@ -772,7 +794,7 @@ mod tests {
                 assert_eq!(f.paused_reason, None);
                 assert_eq!(f.last_error, None, "a resumed feed must not show the error that paused it");
                 assert_eq!(f.next_fetch_at, 30);
-                assert_eq!(f.health(), FeedHealth::Pending);
+                assert_eq!(f.status, FeedStatus::Pending);
                 Ok(())
             })
             .await
@@ -787,11 +809,11 @@ mod tests {
             .write(|tx| {
                 let id = new_feed(tx, "https://example.com/b");
                 succeed(tx, id, FetchSuccess::NotModified, 5);
-                assert_eq!(get(tx, id)?.unwrap().health(), FeedHealth::Healthy);
+                assert_eq!(get(tx, id)?.unwrap().status, FeedStatus::Ok);
                 fail(tx, id, None, 10);
                 assert!(update(tx, id, &Changes { enabled: Some(false), ..Default::default() }, 11)?.found);
                 let f = get(tx, id)?.unwrap();
-                assert_eq!(f.health(), FeedHealth::Disabled);
+                assert_eq!(f.status, FeedStatus::Disabled);
                 // Pausing keeps the record: the user may want to see why it failed.
                 assert_eq!(f.last_error.as_deref(), Some("HTTP 500"));
 
@@ -799,7 +821,7 @@ mod tests {
                 let f = get(tx, id)?.unwrap();
                 assert_eq!((f.error_count, f.last_error.as_deref()), (0, None));
                 // It did succeed once: healthy again until the next fetch says otherwise.
-                assert_eq!(f.health(), FeedHealth::Healthy);
+                assert_eq!(f.status, FeedStatus::Ok);
 
                 // Re-enabling an enabled feed changes nothing.
                 fail(tx, id, None, 13);
@@ -857,7 +879,7 @@ mod tests {
                 assert_eq!(kept, validators("e3"));
 
                 let f = get(tx, id)?.unwrap();
-                assert_eq!((f.error_count, f.last_success_at, f.health()), (0, Some(40), FeedHealth::Healthy));
+                assert_eq!((f.error_count, f.last_success_at, f.status), (0, Some(40), FeedStatus::Ok));
                 Ok(())
             })
             .await
@@ -873,22 +895,17 @@ mod tests {
                 let url = "https://example.com/reused";
                 let a = new_feed(tx, url);
                 let stale = fetch_state(tx, a)?.unwrap();
-                assert!(is_current(tx, &stale)?);
+                assert!(stale.key.is_current(tx)?);
 
                 // A goes while its fetch is in flight; B, the same address subscribed again later, takes its id.
                 assert!(delete(tx, a)?);
-                assert!(!is_current(tx, &stale)?, "a deleted feed is not current");
-                let b_feed = NewFeed {
-                    url: url.into(),
-                    title: "B".into(),
-                    folder_id: None,
-                    proxy_mode: ProxyMode::Inherit,
-                    proxy_id: None,
-                };
+                assert!(!stale.key.is_current(tx)?, "a deleted feed is not current");
+                let b_feed =
+                    NewFeed { url: url.into(), title: "B".into(), folder_id: None, proxy: ProxyRoute::Inherit };
                 let b = insert(tx, &b_feed, 2)?;
                 assert_eq!(b, a, "the rowid is reused");
                 tx.execute("UPDATE feeds SET etag = 'b-etag' WHERE id = ?1", [b])?;
-                assert!(!is_current(tx, &stale)?, "same id and address, another creation time");
+                assert!(!stale.key.is_current(tx)?, "same id and address, another creation time");
 
                 let ok = Success {
                     result: FetchSuccess::Updated { meta: meta("A"), validators: validators("a"), body_hash: vec![1] },
@@ -925,7 +942,7 @@ mod tests {
     const NOW: i64 = 1_800_000_000;
 
     fn new(url: &str) -> NewFeed {
-        NewFeed { title: "t".into(), url: url.into(), folder_id: None, proxy_mode: ProxyMode::Inherit, proxy_id: None }
+        NewFeed { title: "t".into(), url: url.into(), folder_id: None, proxy: ProxyRoute::Inherit }
     }
 
     fn row<T: rusqlite::types::FromSql>(conn: &Connection, column: &str, id: i64) -> T {
@@ -944,7 +961,7 @@ mod tests {
                      WHERE id = ?1",
                     params![id, NOW + 3600, NOW - 10],
                 )?;
-                assert!(icons::put(tx, id, config_rev(tx, id)?.unwrap_or(-1), Some(("image/png", b"png")), NOW)?);
+                assert!(icons::put(tx, &fetch_state(tx, id)?.unwrap().key, Some(("image/png", b"png")), NOW)?);
                 f(tx, id)
             })
             .await
@@ -956,7 +973,7 @@ mod tests {
         with_feed(|tx, id| {
             let same = Changes {
                 url: Some("https://a.test/feed".into()),
-                proxy: Some((ProxyMode::Inherit, None)),
+                proxy: Some(ProxyRoute::Inherit),
                 user_agent: Some(None),
                 enabled: Some(true),
                 ..Default::default()
@@ -975,10 +992,11 @@ mod tests {
     #[tokio::test]
     async fn a_new_address_is_a_new_document() {
         with_feed(|tx, id| {
-            tx.execute("UPDATE feeds SET last_error = 'old' WHERE id = ?1", [id])?;
+            tx.execute("UPDATE feeds SET error_count = 4, last_error = 'old' WHERE id = ?1", [id])?;
             let moved = Changes { url: Some("https://b.test/feed".into()), ..Default::default() };
             assert_eq!(update(tx, id, &moved, NOW)?, UpdateResult { found: true, refetch_scheduled: true });
             assert_eq!(row::<Option<String>>(tx, "public_salt", id).as_deref(), Some("https://a.test/feed"));
+            assert_eq!(row::<i64>(tx, "error_count", id), 0);
             assert_eq!(row::<Option<String>>(tx, "last_error", id), None);
             assert_eq!(row::<Option<Vec<u8>>>(tx, "body_hash", id), None);
             assert_eq!(row::<i64>(tx, "config_rev", id), 1);
@@ -1019,6 +1037,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_replacement_never_inherits_an_icon_lookup() {
+        with_feed(|tx, id| {
+            let state = fetch_state(tx, id)?.unwrap();
+            delete(tx, id)?;
+            assert_eq!(insert(tx, &new(&state.key.url), NOW)?, id);
+            assert!(!icons::put(tx, &state.key, None, NOW)?);
+            assert!(!icons::put(tx, &state.key, Some(("image/png", b"old")), NOW)?);
+            assert!(!state.key.is_current(tx)?);
+            assert!(!state.key.delete_if_unchanged(tx)?);
+            assert!(state.key.info(tx)?.is_none());
+            Ok(())
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn stale_results_and_icons_are_dropped() {
         with_feed(|tx, id| {
             let state = fetch_state(tx, id)?.unwrap_or_else(|| unreachable!());
@@ -1027,7 +1061,7 @@ mod tests {
             assert!(!record_success(tx, &state, &ok, NOW)?);
             let fail = Failure { error: "x", next_fetch_at: NOW + 1, pause: None };
             assert!(!record_failure(tx, &state, &fail, NOW)?);
-            assert!(!icons::put(tx, id, state.config_rev, Some(("image/png", b"old")), NOW)?);
+            assert!(!icons::put(tx, &state.key, Some(("image/png", b"old")), NOW)?);
             assert_eq!(icons::get(tx, id)?.map(|i| i.1), Some(b"png".to_vec()));
 
             let state = fetch_state(tx, id)?.unwrap_or_else(|| unreachable!());
@@ -1035,7 +1069,7 @@ mod tests {
             // An automatic pause is a reconfiguration too.
             let pause = Failure { error: "x", next_fetch_at: NOW + 1, pause: Some("too many") };
             assert!(record_failure(tx, &state, &pause, NOW)?);
-            assert_eq!(row::<i64>(tx, "config_rev", id), state.config_rev + 1);
+            assert_eq!(row::<i64>(tx, "config_rev", id), state.key.config_rev + 1);
             Ok(())
         })
         .await;
@@ -1067,7 +1101,7 @@ mod tests {
             assert!(record_success(tx, &state, &ok, NOW)?);
             assert_eq!(row::<String>(tx, "url", id), "https://taken.test/feed");
             assert_eq!(row::<Option<String>>(tx, "public_salt", id).as_deref(), Some("https://a.test/feed"));
-            assert_eq!(row::<i64>(tx, "config_rev", id), state.config_rev + 1);
+            assert_eq!(row::<i64>(tx, "config_rev", id), state.key.config_rev + 1);
             assert!(icons::get(tx, id)?.is_none());
             Ok(())
         })

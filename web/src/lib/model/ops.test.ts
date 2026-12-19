@@ -6,9 +6,12 @@ import {
   bulkRunning,
   busy,
   CLOSED,
+  closedFor,
   editingId,
   type EditorOp,
   IDLE,
+  proxyEditorKey,
+  type PublicOp,
   toggleProxyEditor,
   withKey,
   withoutKey,
@@ -61,6 +64,10 @@ test('the proxy form: the button of the open form closes it, another one switche
   assert.deepEqual(toggleProxyEditor(edit4, { is: 'edit', id: 5 }), { is: 'edit', id: 5 });
   assert.deepEqual(toggleProxyEditor(edit4, add), add);
   assert.deepEqual(toggleProxyEditor(add, edit4), edit4);
+  assert.equal(closedFor(edit4, edit4), CLOSED);
+  const reopened = { ...edit4 };
+  assert.equal(closedFor(reopened, edit4), reopened);
+  assert.equal(closedFor({ ...add }, add).is, 'create');
 });
 
 test('the proxy form: adding is not editing proxy 0', () => {
@@ -94,4 +101,25 @@ test('a set of keys is replaced, never changed in place, so a state holding it s
   assert.equal(withoutKey(one, 'Z'), one);
   assert.notEqual(withoutKey(one, 'A'), one);
   assert.equal(one.size, 1);
+});
+
+test('F-10 & F-11: PublicOp excludes saving vs rotating, and proxyEditorKey isolates concurrent saves per target', () => {
+  let op = IDLE as PublicOp;
+  op = begin(op, { is: 'saving' })!;
+  assert.equal(begin(op, { is: 'rotating' }), null);
+  op = IDLE as PublicOp;
+  op = begin(op, { is: 'rotating' })!;
+  assert.equal(begin(op, { is: 'saving' }), null);
+
+  let saving: ReadonlySet<string> = new Set();
+  const k1 = proxyEditorKey({ is: 'edit', id: 1 });
+  const k2 = proxyEditorKey({ is: 'edit', id: 2 });
+  const kc = proxyEditorKey({ is: 'create' });
+  saving = withKey(saving, k1);
+  assert.equal(saving.has(k1), true);
+  assert.equal(saving.has(k2), false);
+  assert.equal(saving.has(kc), false);
+  saving = withKey(saving, k2);
+  assert.equal(saving.has(k1), true);
+  assert.equal(saving.has(k2), true);
 });

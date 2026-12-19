@@ -91,18 +91,28 @@ export function removeToast(id: number): void {
 // The states and transitions are in ./model/arm.ts: idle, armed (Cancel + Confirm in place), running.
 export const arm = $state(createArm(() => Date.now(), 400));
 
+/** True when `node` is laid out and visible (not hidden via `display: none`, `visibility: hidden`, or `inert`). */
+function isVisible(node: HTMLElement): boolean {
+  return node.isConnected && node.getClientRects().length > 0 && getComputedStyle(node).visibility !== 'hidden' && !node.closest('[inert]');
+}
+
 /** On the armed controls: focus Cancel; Esc (back to `refocus`) or a press outside `root` disarms. */
 export function armed(
   node: HTMLElement,
   opts: { root?: () => HTMLElement | null | undefined; refocus?: () => void; running?: () => boolean } = {},
 ): { destroy: () => void } {
-  node.querySelector<HTMLElement>('.arm__cancel')?.focus();
+  if (isVisible(node)) node.querySelector<HTMLElement>('.arm__cancel')?.focus();
   const down = (ev: Event): void => {
     // while the confirmed action runs, the control stays as it is: its busy state has to remain visible
     if (!opts.running?.() && !arm.running() && !(opts.root?.() ?? node).contains(ev.target as Node)) arm.clear();
   };
   const key = (ev: KeyboardEvent): void => {
     if (ev.key === 'Escape') {
+      // Never hijack Escape for a hidden confirmation (e.g. list pane hidden in Focus Mode or phone article view).
+      if (!isVisible(node)) {
+        if (!opts.running?.() && !arm.running()) arm.clear();
+        return;
+      }
       ev.preventDefault();
       ev.stopImmediatePropagation();
       // while the confirmed action runs, Esc changes nothing (and closes nothing behind the control either)
@@ -155,25 +165,40 @@ export function place(pop: HTMLElement, anchor: Element): void {
 
 /* ---------- tooltips: replace native title; show the name and the shortcut ---------- */
 
+type TipState =
+  | { is: 'idle' }
+  | { is: 'pending'; target: HTMLElement; timer: number }
+  | { is: 'open'; target: HTMLElement; hideTimer: number | null };
+
 let tipEl: HTMLDivElement | null = null;
-let tipTimer = 0;
-let tipOut = 0;
-let tipFor: Element | null = null;
+let tip: TipState = { is: 'idle' };
+
+const tipTarget = (): HTMLElement | null => (tip.is === 'idle' ? null : tip.target);
+function tipCancelHide(): void {
+  if (tip.is === 'open' && tip.hideTimer != null) {
+    clearTimeout(tip.hideTimer);
+    tip = { is: 'open', target: tip.target, hideTimer: null };
+  }
+}
 
 function keysHtml(k: string): string {
   const esc = (s: string): string => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
   return (k === '?' ? ['?'] : k.split('+')).map((x) => `<kbd>${esc(x)}</kbd>`).join('<span class="keys__sep">+</span>');
 }
 function tipShow(el: HTMLElement): void {
-  if (!el.isConnected) return;
+  if (tip.is !== 'pending' || tip.target !== el) return;
+  if (!el.isConnected || (el as HTMLButtonElement).disabled || document.querySelector('.dd-menu:popover-open')) {
+    tip = { is: 'idle' };
+    return;
+  }
   if (!tipEl) {
     tipEl = document.createElement('div');
     tipEl.className = 'tip';
     tipEl.setAttribute('aria-hidden', 'true');
     if (POPOVER) tipEl.setAttribute('popover', 'manual');
-    tipEl.addEventListener('pointerenter', () => clearTimeout(tipOut));
+    tipEl.addEventListener('pointerenter', tipCancelHide);
     tipEl.addEventListener('pointerleave', (ev) => {
-      if (!tipFor?.contains(ev.relatedTarget as Node)) tipSoon();
+      if (tip.is === 'open' && !tip.target.contains(ev.relatedTarget as Node)) tipSoon();
     });
   }
   if (tipEl.parentNode !== document.body) document.body.appendChild(tipEl);
@@ -194,7 +219,7 @@ function tipShow(el: HTMLElement): void {
   const { top, left } = tipPlace(el, tipEl.offsetWidth, tipEl.offsetHeight);
   tipEl.style.top = `${top}px`;
   tipEl.style.left = `${left}px`;
-  tipFor = el;
+  tip = { is: 'open', target: el, hideTimer: null };
 }
 
 /* what a tooltip must not cover: another control the pointer may be on its way to */
@@ -253,15 +278,16 @@ function tipPlace(el: HTMLElement, w: number, h: number): { top: number; left: n
   const [t, l] = best ?? [r.bottom + g, cx];
   return { top: Math.max(4, Math.min(t, vh - h - 4)), left: Math.max(6, Math.min(l, vw - w - 6)) };
 }
-const tipOpen = (): boolean => !!tipEl && (POPOVER ? tipEl.matches(':popover-open') : !tipEl.hidden);
+const tipOpen = (): boolean => tip.is === 'open' && !!tipEl && (POPOVER ? tipEl.matches(':popover-open') : !tipEl.hidden);
 function tipSoon(): void {
-  clearTimeout(tipOut);
-  tipOut = window.setTimeout(tipHide, 300);
+  if (tip.is !== 'open') return tipHide();
+  if (tip.hideTimer != null) clearTimeout(tip.hideTimer);
+  tip = { is: 'open', target: tip.target, hideTimer: window.setTimeout(tipHide, 300) };
 }
 export function tipHide(): void {
-  clearTimeout(tipTimer);
-  clearTimeout(tipOut);
-  tipFor = null;
+  if (tip.is === 'pending') clearTimeout(tip.timer);
+  else if (tip.is === 'open' && tip.hideTimer != null) clearTimeout(tip.hideTimer);
+  tip = { is: 'idle' };
   if (tipEl) {
     topLayer(tipEl, false);
     if (!POPOVER) tipEl.hidden = true;
@@ -270,8 +296,7 @@ export function tipHide(): void {
 function tipLater(el: HTMLElement | null): void {
   tipHide();
   if (!el || (el as HTMLButtonElement).disabled || document.querySelector('.dd-menu:popover-open')) return;
-  tipTimer = window.setTimeout(() => tipShow(el), 450);
-  tipFor = el;
+  tip = { is: 'pending', target: el, timer: window.setTimeout(() => tipShow(el), 450) };
 }
 
 /* truncated single-line text gets its full text as a tooltip on the control that owns it */
@@ -303,12 +328,13 @@ export function installUi(): void {
       if (t) markTruncated(t);
     }
     const el = target.closest?.<HTMLElement>('[data-tip]') ?? null;
-    if (el && el === tipFor) {
-      clearTimeout(tipOut);
+    const cur = tipTarget();
+    if (el && el === cur) {
+      tipCancelHide();
       return;
     }
     if (!el && tipOpen()) return tipSoon();
-    if (el !== tipFor) tipLater(el);
+    if (el !== cur) tipLater(el);
   });
   document.addEventListener('pointerout', (ev) => {
     const el = (ev.target as HTMLElement).closest?.('[data-tip]');
@@ -328,7 +354,8 @@ export function installUi(): void {
   });
   // the focus left the control the tooltip is for (to nothing focusable, or out of the window)
   document.addEventListener('focusout', (ev) => {
-    if (tipFor && tipFor.contains(ev.target as Node) && !tipFor.contains(ev.relatedTarget as Node)) tipHide();
+    const cur = tipTarget();
+    if (cur && cur.contains(ev.target as Node) && !cur.contains(ev.relatedTarget as Node)) tipHide();
   });
   window.addEventListener('blur', tipHide);
   document.addEventListener('pointerdown', tipHide, true);

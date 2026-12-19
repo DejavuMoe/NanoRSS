@@ -4,10 +4,9 @@
 // disambiguates one source string with two meanings (catalog key 'context|msgid').
 // A missing entry falls back to the msgid, so an untranslated string is visible, never blank.
 
-import { createLangSwitch, type Catalog, type Lang, type Message } from './model/lang.ts';
+import { createLangSwitch, type Catalog, type Lang, type LangPref, type Message } from './model/lang.ts';
 
-export type { Lang } from './model/lang.ts';
-export type LangPref = 'auto' | Lang;
+export type { Lang, LangPref } from './model/lang.ts';
 type Vars = Record<string, string | number | null | undefined>;
 
 const KEY = 'nanorss.lang';
@@ -38,7 +37,8 @@ async function englishCatalog(): Promise<Catalog> {
 }
 
 class I18n {
-  pref = $state<LangPref>(storedPref());
+  /** Active preference currently rendered on screen; starts as `'zh-CN'` until `boot()` / `set()` loads a catalog. */
+  pref = $state<LangPref>('zh-CN');
   lang = $state<Lang>('zh-CN');
   /** Read whole, never edited: a frozen-in-place object needs no deep proxy. */
   catalog = $state.raw<Record<string, Message>>({});
@@ -47,17 +47,23 @@ class I18n {
 
   private switcher = createLangSwitch(englishCatalog);
 
+  /** Apply the stored preference at startup without discarding it from localStorage if the catalog fetch fails. */
+  async boot(): Promise<void> {
+    await this.set(storedPref(), false);
+  }
+
   /**
    * Apply a preference: loads the English catalog first, so the switch happens in one paint. When the catalog
    * cannot be read nothing changes (the interface stays readable, and choosing English again tries again).
    */
-  async set(pref: LangPref): Promise<void> {
+  async set(pref: LangPref, persist = true): Promise<void> {
     const lang = await this.switcher.choose(resolve(pref));
     if (!lang) return;
     if (this.switcher.catalog) this.catalog = this.switcher.catalog;
     this.pref = pref;
     this.lang = lang;
     document.documentElement.lang = lang;
+    if (!persist) return;
     try {
       if (pref === 'auto') localStorage.removeItem(KEY);
       else localStorage.setItem(KEY, pref);

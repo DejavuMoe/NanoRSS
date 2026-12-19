@@ -63,8 +63,8 @@ mod tests {
     use super::*;
     use crate::store::Store;
 
-    #[tokio::test]
-    async fn progressive_delays() {
+    #[test]
+    fn progressive_delays() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         let c = store.connect().unwrap();
@@ -95,8 +95,8 @@ mod tests {
 
     /// Two failures verified concurrently can be recorded out of order (the slower one carries the older `now`);
     /// the later lock must stand.
-    #[tokio::test]
-    async fn out_of_order_failures_never_shorten_a_lock() {
+    #[test]
+    fn out_of_order_failures_never_shorten_a_lock() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         let c = store.connect().unwrap();

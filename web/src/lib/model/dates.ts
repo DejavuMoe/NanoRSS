@@ -1,7 +1,7 @@
 // Calendar days in the browser's time zone. Pure: no runes, no DOM (see ./purity.test.ts).
 
 /** The calendar day of a Unix time, as a key two times can be compared by. */
-export const dayKey = (ts: number): string => new Date(ts * 1000).toDateString();
+const dayKey = (ts: number): string => new Date(ts * 1000).toDateString();
 
 /**
  * Whether `ts` falls today or yesterday, as of `now` (both Unix seconds). Yesterday is the calendar day before

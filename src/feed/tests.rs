@@ -26,7 +26,7 @@ fn rss2() {
     let p = parse(RSS.as_bytes(), &url()).unwrap();
     assert_eq!(p.meta.title.as_deref(), Some("Example & Co"));
     assert_eq!(p.meta.site_url.as_deref(), Some("https://blog.example/"));
-    assert_eq!(p.ttl, Some(90 * 60));
+    assert_eq!(p.meta.rss_ttl, Some(90 * 60));
     assert_eq!(p.entries.len(), 3);
 
     let a = &p.entries[0];

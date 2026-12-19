@@ -49,7 +49,7 @@
 
 ## 前端状态模型测试
 
-`web/src/lib/model/` 下是不依赖 Svelte 与 DOM 的纯 TypeScript 状态模型（约定见该目录的 `README.md`），外部依赖
+`web/src/lib/model/` 下是不依赖 Svelte 与 DOM 的纯 TypeScript 状态模型，外部依赖
 （API、计数器、设置）由调用方注入。测试用 Node 自带的 `node:test` 直接运行 `.ts`（Node 的类型擦除），不引入测试框架；
 `tsconfig.test.json` 单独为测试文件提供 Node 类型，应用代码看不到它们。
 

@@ -1,7 +1,7 @@
 <script lang="ts">
   // A control that confirms in place (see `arm` in lib/ui.svelte.ts). The trigger keeps its box while armed, and
   // Cancel + Confirm are laid over its neighbours from its end edge, so nothing in the row moves.
-  import { tick, type Snippet } from 'svelte';
+  import { tick, untrack, type Snippet } from 'svelte';
   import { tr } from '../lib/i18n.svelte';
   import { arm, armed } from '../lib/ui.svelte';
 
@@ -49,6 +49,11 @@
   // armed → running (lib/model/arm.ts): from the confirming press until the action is over
   const busy = $derived(arm.running(key));
   const aria = (k: string): string => k.replace('Ctrl+', 'Control+').replace('⌘+', 'Meta+');
+
+  // If the trigger becomes disabled while armed (and not running), disarm it immediately.
+  $effect(() => {
+    if (disabled && on && !busy && !running) untrack(() => arm.clear());
+  });
 
   /** Cancel: back to the trigger, but not while the action runs (its busy state has to stay visible). */
   function back(): void {

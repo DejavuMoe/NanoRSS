@@ -301,6 +301,14 @@ async fn https_cookie_and_forwarded_client_ip() {
     assert_eq!(ip("10.0.0.2"), "198.51.100.7", "right-most untrusted hop");
     assert_eq!(ip("192.0.2.1"), "192.0.2.1", "untrusted peers cannot spoof");
     assert_eq!(ip("::ffff:192.0.2.1"), "192.0.2.1", "IPv4-mapped peers are canonicalised");
+
+    let mut h = HeaderMap::new();
+    h.insert("x-forwarded-for", "203.0.113.9, unknown, 10.0.0.3".parse().unwrap());
+    let peer = "10.0.0.2".parse().unwrap();
+    assert_eq!(client_ip(Some(peer), &h, &trusted), Some(peer));
+    let mapped: crate::safehttp::Cidr = "::ffff:10.0.0.0/104".parse().unwrap();
+    assert!(mapped.contains(peer));
+    assert!(!mapped.contains("11.0.0.2".parse().unwrap()));
 }
 
 /// Request bodies are strict: a misspelled field is an error, not silently ignored.
@@ -339,17 +347,17 @@ async fn a_login_never_undoes_a_password_change() {
     let app = App::new(&[]).await;
     app.setup().await;
     let store = &app.state.inner.store;
-    let (_, verified) = store.read(session::user).await.unwrap().unwrap();
+    let (_, verified, version) = store.read(session::user).await.unwrap().unwrap();
     let sessions = || store.read(|c| Ok(c.query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get::<_, i64>(0))?));
     let before = sessions().await.unwrap();
 
     // The password changes while the login is still verifying (and rehashing) against the hash it read.
     let changed = app.state.inner.hasher.hash("a new long passphrase".into()).await.unwrap();
     let c = changed.clone();
-    let v = verified.clone();
-    assert!(store.write(move |tx| session::set_password(tx, &v, &c, 2)).await.unwrap());
+    assert!(store.write(move |tx| session::set_password(tx, "ann", version, &c, 2)).await.unwrap());
     let login = Login {
         username: "ann".into(),
+        version,
         verified: verified.clone(),
         rehash: Some("$argon2id$stale-rehash-of-the-old-password".into()),
         keys: vec![throttle::USER_KEY.to_owned()],
@@ -370,6 +378,7 @@ async fn a_login_never_undoes_a_password_change() {
     // Unraced, the same call logs in and upgrades the hash.
     let login = Login {
         username: "ann".into(),
+        version: version + 1,
         verified: changed.clone(),
         rehash: Some(changed.clone() + "-upgraded"),
         keys: Vec::new(),
@@ -378,7 +387,14 @@ async fn a_login_never_undoes_a_password_change() {
         user_agent: None,
         ip: None,
     };
-    assert!(store.write(move |tx| finish_login(tx, &login)).await.unwrap().is_some());
+    store
+        .write(move |tx| {
+            assert!(finish_login(tx, &login)?.is_some());
+            assert!(finish_login(tx, &login)?.is_some(), "another verification of the same password remains valid");
+            Ok(())
+        })
+        .await
+        .unwrap();
     assert_eq!(store.read(session::user).await.unwrap().unwrap().1, changed + "-upgraded");
 }
 

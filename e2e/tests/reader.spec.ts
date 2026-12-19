@@ -53,6 +53,91 @@ test('the keyboard reads: j opens the next article, s stars it, m marks it unrea
   await expect(row).not.toHaveClass(/is-read/);
 });
 
+test('a hidden list cannot arm mark-all or capture Escape in focus mode', async ({ page, app }) => {
+  await app.subscribe('a');
+  await page.goto('/all');
+  await page.locator('.entry__link').first().click();
+  await expect(page.locator('.article__title')).toBeVisible();
+  const mark = page.locator('[data-tip-key="Shift+A"]');
+  await expect(mark).toBeEnabled();
+  await page.keyboard.press('f');
+  await expect(page.locator('.pane--list')).toBeHidden();
+  await page.keyboard.press('Shift+A');
+  await expect(mark).toHaveAttribute('aria-expanded', 'false');
+  await page.keyboard.press('Escape');
+  await expect(mark).toBeVisible();
+  await page.keyboard.press('Shift+A');
+  await expect(mark).toHaveAttribute('aria-expanded', 'true');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(mark).toHaveAttribute('aria-expanded', 'false');
+});
+
+test('n moves the only highlight and the star and read shortcuts without opening the row', async ({ page, app }) => {
+  await app.subscribe('a');
+  await page.goto('/all');
+  const links = page.locator('.entry__link');
+  await links.first().click();
+  await expect(page.locator('.article__title')).toHaveText('Local First Weekly 1');
+  await page.keyboard.press('n');
+  const row = page.locator('.entry.is-selected');
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText('Local First Weekly 2');
+  await expect(links.first()).toHaveAttribute('aria-current', 'true');
+  await page.keyboard.press('s');
+  await expect(row.locator('[aria-pressed]')).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('m');
+  await expect(row).toHaveClass(/is-read/);
+  await expect(page.locator('.artbar__acts [data-tip-key="s"]')).toHaveAttribute('aria-pressed', 'false');
+  await page.keyboard.press('f');
+  await expect(page.locator('.pane--list')).toBeHidden();
+  await page.keyboard.press('s');
+  await expect(page.locator('.artbar__acts [data-tip-key="s"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(row.locator('[aria-pressed]')).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('a feed list failure on a settings landing is visible and retryable in the reader', async ({ page, app }) => {
+  await app.subscribe('a');
+  await page.route('**/api/v1/feeds', (route) => route.abort(), { times: 1 });
+  await page.goto('/settings/general');
+  await page.getByRole('link', { name: '返回阅读' }).click();
+  const list = page.locator('.pane--list');
+  await expect(list.getByRole('alert')).toContainText('无法读取订阅列表');
+  await expect(page.locator('#toasts')).toContainText('无法读取订阅列表');
+  await list.getByRole('button', { name: '重试' }).click();
+  await expect(list.locator('.entry')).toHaveCount(12);
+});
+
+test('native close restores focus and a pending subscription locks the candidate controls', async ({ page, app }) => {
+  await page.goto('/');
+  const add = page.locator('.empty .btn--primary');
+  await add.press('Enter');
+  const dialog = page.locator('dialog[open]');
+  await dialog.evaluate((el: HTMLDialogElement) => el.close());
+  await expect(add).toBeFocused();
+  await add.press('Enter');
+  const url = app.origin.fixed('a');
+  await page.route('**/feeds/discover', (route) =>
+    route.fulfill({ json: { candidates: [{ url }, { url: url + '?second' }] } }),
+  );
+  await page.locator('#add-url').fill(url);
+  await page.locator('#add-url').press('Enter');
+  const candidates = dialog.getByRole('radio');
+  await expect(candidates).toHaveCount(2);
+  const gate = Promise.withResolvers<void>();
+  await page.route('**/api/v1/feeds', async (route) => {
+    await gate.promise;
+    await route.continue();
+  });
+  await dialog.getByRole('button', { name: '订阅', exact: true }).click();
+  try {
+    await expect(dialog.getByRole('button', { name: '返回' })).toBeDisabled();
+    await expect(candidates.last()).toBeDisabled();
+  } finally {
+    gate.resolve();
+  }
+  await expect(dialog).toHaveCount(0);
+});
+
 test('at phone width an article scrolls between two bars and the page itself does not', async ({ page, app }) => {
   await app.subscribe('a');
   await page.setViewportSize({ width: 390, height: 844 });
