@@ -16,6 +16,9 @@ export const busy = (op: { is: string }): boolean => op.is !== 'idle';
 /** A subscription's editor: saving the form and unsubscribing exclude each other. */
 export type EditorOp = typeof IDLE | { is: 'saving' } | { is: 'deleting' };
 
+/** The public page: saving and rotating the address exclude each other. */
+export type PublicOp = typeof IDLE | { is: 'saving' } | { is: 'rotating' };
+
 /** What the picked subscriptions can be told at once. */
 export type BulkAction = 'move' | 'network' | 'pause' | 'resume' | 'refresh' | 'delete';
 
@@ -30,14 +33,17 @@ export type ProxyEditor = { is: 'closed' } | { is: 'create' } | { is: 'edit'; id
 export const CLOSED: ProxyEditor = { is: 'closed' };
 
 /** Both name the same form: adding, or editing the same proxy (or both shut). */
-export const sameEditor = (a: ProxyEditor, b: ProxyEditor): boolean => a.is === b.is && editingId(a) === editingId(b);
+const sameEditor = (a: ProxyEditor, b: ProxyEditor): boolean => a.is === b.is && editingId(a) === editingId(b);
+
+/** Key isolating in-flight saves per proxy editor target (`'create'` or `'edit:<id>'`). */
+export const proxyEditorKey = (e: ProxyEditor): string => (e.is === 'edit' ? `edit:${e.id}` : e.is);
 
 /** The button of a form was pressed again: the form it opened closes, any other one opens in its place. */
 export const toggleProxyEditor = (now: ProxyEditor, target: Exclude<ProxyEditor, { is: 'closed' }>): ProxyEditor =>
   sameEditor(now, target) ? CLOSED : target;
 
 /** The form that was shut by an answer: `now` stays as it is unless it is the one `was` asked from. */
-export const closedFor = (now: ProxyEditor, was: ProxyEditor): ProxyEditor => (sameEditor(now, was) ? CLOSED : now);
+export const closedFor = (now: ProxyEditor, was: ProxyEditor): ProxyEditor => (now === was ? CLOSED : now);
 
 /** The id of the proxy being edited, or null (adding, or shut). */
 export const editingId = (e: ProxyEditor): number | null => (e.is === 'edit' ? e.id : null);

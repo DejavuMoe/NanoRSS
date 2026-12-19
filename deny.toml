@@ -1,4 +1,4 @@
-# cargo-deny: run in CI (`deny` job). Locally: `cargo deny check`.
+# cargo-deny: run in CI (`clippy` job). Locally: `cargo deny check`.
 
 [graph]
 # Only the targets we ship and test on.

@@ -28,7 +28,7 @@ const ACCEPT_HTML: &str = "text/html, application/xhtml+xml;q=0.9, */*;q=0.5";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure(pub String);
 
-pub use crate::feed::sanitize::strip_inert;
+use crate::feed::sanitize::strip_inert;
 
 /// Media types worth handing to the extractor; anything else (PDF, images, JSON) is refused before it is parsed.
 fn is_page_type(mime: &str) -> bool {
@@ -105,14 +105,15 @@ fn extract_stripped(html: String, url: &Url) -> Result<String, Failure> {
         .map_err(|_| Failure("no article text was found on the page".into()))?;
     drop(html);
     let article = reader.parse().map_err(|_| Failure("no article text was found on the page".into()))?;
-    if article.text_content.trim().chars().count() < MIN_CHARS {
+    let clean = sanitize::html(&article.content, url);
+    let text = sanitize::text_unbounded(&clean, feed::MAX_CONTENT_BYTES);
+    if text.trim().chars().count() < MIN_CHARS {
         return Err(Failure("no article text was found on the page".into()));
     }
-    let clean = sanitize::html(&article.content, url);
     if clean.len() <= feed::MAX_CONTENT_BYTES {
         return Ok(clean);
     }
-    Ok(bounded_text_html(&sanitize::text_unbounded(&clean, feed::MAX_CONTENT_BYTES), feed::MAX_CONTENT_BYTES))
+    Ok(bounded_text_html(&text, feed::MAX_CONTENT_BYTES))
 }
 
 /// `text` as HTML paragraphs of at most `max` bytes: escaping can make the HTML several times longer than the text,
@@ -148,8 +149,9 @@ impl Fetcher {
             Ok(html) => (Some(html), Ok(true)),
             Err(e) => (None, Err(e)),
         };
-        self.store.write(move |tx| entries::set_fulltext(tx, entry_id, html.as_deref(), now)).await?;
-        Ok(result)
+        let written =
+            self.store.write(move |tx| entries::set_fulltext(tx, entry_id, &job, html.as_deref(), now)).await?;
+        Ok(if written { result } else { Ok(false) })
     }
 
     async fn fulltext_of(&self, job: &entries::FulltextJob) -> anyhow::Result<Result<String, Failure>> {
@@ -160,7 +162,7 @@ impl Fetcher {
         // A longer page is refused anyway: stop reading there.
         let mut req = Request::get(url).with_user_agent(job.user_agent.as_deref()).with_max_body(MAX_PAGE);
         req.headers.insert(ACCEPT, HeaderValue::from_static(ACCEPT_HTML));
-        let page = match self.get_via(req, job.proxy_mode, job.proxy_id).await? {
+        let page = match self.get_via(req, job.proxy).await? {
             Ok(p) => p,
             Err(e) => return Ok(Err(Failure(e))),
         };
@@ -250,6 +252,13 @@ mod tests {
             proptest::prop_assert!(strip_inert(&s).len() <= s.len());
             proptest::prop_assert_eq!(strip_inert(&plain), plain);
         }
+    }
+
+    #[test]
+    fn text_removed_by_sanitization_is_not_an_article() {
+        let url = Url::parse("https://blog.test/posts/1").unwrap();
+        let page = format!("<article><p><math>{}</math></p></article>", "An entire paragraph of text. ".repeat(50));
+        assert!(extract(page.as_bytes(), None, &url).is_err());
     }
 
     #[test]

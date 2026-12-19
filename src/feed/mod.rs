@@ -45,8 +45,6 @@ impl std::error::Error for ParseError {}
 #[derive(Debug)]
 pub struct Parsed {
     pub meta: FeedMeta,
-    /// RSS `<ttl>` in seconds.
-    pub ttl: Option<i64>,
     pub entries: Vec<NewEntry>,
     /// Entries left as stored: their raw input hashes as the stored row's does (see [`Known`]).
     pub unchanged: Vec<Unchanged>,
@@ -102,11 +100,11 @@ fn document(body: &[u8], feed_url: &Url) -> Result<model::Feed, ParseError> {
 fn convert(feed: model::Feed, feed_url: &Url, known: &Known, version: &str) -> Parsed {
     let site_url = pick_link(&feed.links, feed_url);
     let meta = FeedMeta {
+        rss_ttl: feed.ttl.map(|minutes| i64::from(minutes) * 60),
         title: feed.title.as_ref().map(|t| text_of(t, TITLE_CHARS)).filter(|t| !t.is_empty()),
         site_url,
         description: feed.description.as_ref().map(|t| text_of(t, SUMMARY_CHARS)).filter(|t| !t.is_empty()),
     };
-    let ttl = feed.ttl.map(|minutes| i64::from(minutes) * 60);
     // A key the document repeats is converted in full every time: which copy a stored row came from is unknown.
     let mut repeated = HashSet::new();
     if !known.is_empty() {
@@ -127,7 +125,7 @@ fn convert(feed: model::Feed, feed_url: &Url, known: &Known, version: &str) -> P
             Converted::Same(u) => unchanged.push(u),
         }
     }
-    Parsed { meta, ttl, entries, unchanged }
+    Parsed { meta, entries, unchanged }
 }
 
 enum Converted {

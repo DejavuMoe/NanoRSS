@@ -31,7 +31,7 @@ impl Cidr {
     }
 
     pub fn contains(&self, ip: IpAddr) -> bool {
-        match (self.addr, ip) {
+        match (self.addr, ip.to_canonical()) {
             (IpAddr::V4(net), IpAddr::V4(ip)) => {
                 prefix_eq(u32::from(net).into(), u32::from(ip).into(), 32, self.prefix)
             }
@@ -60,6 +60,12 @@ impl FromStr for Cidr {
             Some(p) => p.parse::<u8>().ok().filter(|p| *p <= max).ok_or_else(|| format!("invalid prefix in `{s}`"))?,
             None => max,
         };
+        if let IpAddr::V6(ip) = addr
+            && prefix >= 96
+            && let Some(v4) = ip.to_ipv4_mapped()
+        {
+            return Ok(Self { addr: IpAddr::V4(v4), prefix: prefix - 96 });
+        }
         Ok(Self { addr, prefix })
     }
 }

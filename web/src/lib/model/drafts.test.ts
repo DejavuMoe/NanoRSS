@@ -98,3 +98,39 @@ test('a deleted folder, proxy or feed is forgotten by the forms that waited, so 
   drafts.revise('general', (f) => withoutProxy(f, 4, saved.proxy));
   assert.equal(drafts.any(), false);
 });
+
+test('F-07: revising a draft back to its saved baseline clears the section so no ghost unsaved badge lingers', () => {
+  const drafts = createDrafts<{ public: typeof NEW_PAGE; general: ReturnType<typeof settingsForm> }>();
+  const savedSettings = settingsForm({
+    default_interval: 3600,
+    default_proxy_id: null,
+    retain_read_days: 30,
+    retain_unread_days: 90,
+    tombstone_days: 180,
+    keyboard_shortcuts: true,
+    mark_read_on_open: true,
+    page_size: 50,
+    fetch_favicons: true,
+    user_agent: null,
+    default_user_agent: 'NanoRSS',
+  });
+  // Only proxy changed; deleting that proxy reverts the draft to match savedSettings
+  drafts.keep('general', { ...savedSettings, proxy: '4' }, savedSettings);
+  assert.equal(drafts.any(), true);
+  drafts.revise('general', (f) => withoutProxy(f, 4, savedSettings.proxy));
+  assert.equal('general' in drafts.kept, false);
+  assert.equal(drafts.any(), false);
+
+  // Public page: ticking one folder, then deleting it leaves no unsaved changes
+  const savedPublic = { ...NEW_PAGE, folder_ids: [1], feed_ids: [10] };
+  drafts.keep('public', { ...savedPublic, folder_ids: [1, 5] }, savedPublic);
+  drafts.revise('public', (f) => withoutFolder(f, 5));
+  assert.equal('public' in drafts.kept, false);
+  assert.equal(drafts.any(), false);
+
+  // Public page: unticking a saved feed, then deleting that feed leaves no unsaved changes either
+  drafts.keep('public', { ...savedPublic, feed_ids: [] }, savedPublic);
+  drafts.revise('public', (f) => withoutFeeds(f, [10]));
+  assert.equal('public' in drafts.kept, false);
+  assert.equal(drafts.any(), false);
+});

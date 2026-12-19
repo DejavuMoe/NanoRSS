@@ -7,6 +7,7 @@
   import { errorLead, errorText } from '../lib/errors';
   import { tr, trc } from '../lib/i18n.svelte';
   import { shortcuts, type Action } from '../lib/keyboard';
+  import { activeEntryId, refreshKey } from '../lib/model/entries.ts';
   import { withKey, withoutKey } from '../lib/model/ops.ts';
   import { positiveId } from '../lib/model/route.ts';
   import { match, router } from '../lib/router.svelte';
@@ -21,6 +22,7 @@
   import { refreshFeed } from '../reader/status';
 
   const drawer = media('(width < 64em)');
+  const phone = media('(width < 48em)');
   let navOpen = $state(false);
   let zen = $state(false);
   /** Keys of the scopes whose refresh is running: each scope has its own, and coming back to one finds it still running. */
@@ -43,6 +45,7 @@
     return null;
   });
   const scopeKey = $derived(scope ? JSON.stringify(scope) : '');
+  const activeRefreshKey = $derived(scope ? refreshKey(scope) : '');
   const entryId = $derived(positiveId(router.query.get('entry')));
   const title = $derived.by(() => {
     const s = scope;
@@ -63,8 +66,16 @@
   const entry = $derived(entryId == null ? null : (entries.find(entryId) ?? entries.detailOf(entryId)));
   const idx = $derived(entry ? entries.indexOf(entry.id) : -1);
   const zenOn = $derived(zen && !!entry);
+  const listHidden = $derived(zenOn || (phone.current && entryId != null));
+  const activeId = $derived(listHidden ? entryId : activeEntryId(entries.selectedId, entryId));
+  const activeEntry = $derived(activeId == null ? null : (entries.find(activeId) ?? (entryId === activeId ? entries.detailOf(entryId) : null)));
   // the open entry shows its full text
   const full = $derived(!!entries.detailOf(entryId)?.full_html && entries.showFull);
+
+  // Never keep `'markall'` armed invisibly while `.pane--list` is hidden (Focus Mode or phone article view).
+  $effect(() => {
+    if (listHidden && arm.is('markall') && !arm.running('markall')) untrack(() => arm.clear());
+  });
 
   $effect(() => {
     document.title = `${title} · NanoRSS`;
@@ -146,12 +157,13 @@
   }
   function step(d: 1 | -1): void {
     const items = entries.items;
-    const i = entries.indexOf(entryId ?? entries.selectedId);
+    const i = entries.indexOf(activeId);
     const n = i < 0 ? (d > 0 ? items[0] : undefined) : items[i + d];
     if (n) open(n.id);
     else if (d > 0 && entries.next) void entries.more();
   }
   function select(d: 1 | -1): void {
+    if (listHidden) return;
     const items = entries.items;
     const i = entries.indexOf(entries.selectedId ?? entryId);
     const n = i < 0 ? items[0] : items[i + d];
@@ -174,13 +186,11 @@
       if (epoch === sessionEpoch) toast(errorText(e));
     }
   }
-  function toggleRead(): void {
-    const e = entry;
-    if (e) void attempt(() => entries.setRead(e.id, !e.read).then(() => announce(e.read ? tr('已标为已读') : tr('已标为未读'))));
+  function toggleRead(target = entry): void {
+    if (target) void attempt(() => entries.setRead(target.id, !target.read).then(() => announce(target.read ? tr('已标为已读') : tr('已标为未读'))));
   }
-  function toggleStar(): void {
-    const e = entry;
-    if (e) void attempt(() => entries.setStarred(e.id, !e.starred).then(() => announce(e.starred ? tr('已加星标') : tr('已取消星标'))));
+  function toggleStar(target = entry): void {
+    if (target) void attempt(() => entries.setStarred(target.id, !target.starred).then(() => announce(target.starred ? tr('已加星标') : tr('已取消星标'))));
   }
   function toggleZen(): void {
     if (!entry) return;
@@ -188,19 +198,22 @@
     announce(zen ? tr('已进入专注阅读') : tr('已退出专注阅读'));
     void tick().then(() => zenBtn?.focus());
   }
-  // In a feed, refreshing fetches the feed now (resuming a paused one when asked), then reloads the list.
+  // In a feed, refreshing fetches the feed now (resuming a paused one when asked), then reloads the active scope.
   async function reload(resume = false): Promise<void> {
     const s = scope;
-    const key = scopeKey;
-    if (!s || refreshing.has(key)) return;
+    if (!s) return;
+    const key = refreshKey(s);
+    if (refreshing.has(key)) return;
     const epoch = sessionEpoch;
     refreshing = withKey(refreshing, key);
     try {
       const feed = s.feedId != null ? data.feedById.get(s.feedId) : undefined;
       if (feed && (feed.enabled || resume)) await refreshFeed(feed, resume);
-      // The fetch can take a while. If the reader moved on meanwhile, that scope has loaded its own list:
-      // loading this one now would put the wrong entries under its title.
-      if (epoch === sessionEpoch && key === scopeKey) await attempt(() => Promise.all([entries.load(s, true), data.loadCounters(), data.loadFeeds()]));
+      // The fetch can take a while. If the reader moved on meanwhile, that scope has loaded its own list;
+      // if the user toggled Unread/All inside the same feed, reload the currently active view of that feed.
+      const now = scope;
+      if (epoch === sessionEpoch && now && refreshKey(now) === key)
+        await attempt(() => Promise.all([entries.load(now, true), data.loadCounters(), data.loadFeeds()]));
     } finally {
       refreshing = withoutKey(refreshing, key);
     }
@@ -224,8 +237,8 @@
       }),
     );
   }
-  /** There is something to mark, and the list it is counted from is on screen (never a `before` of nothing). */
-  const canMarkAll = (): boolean => !!scope && scope.view !== 'starred' && count > 0 && entries.canMarkAll();
+  /** There is something to mark, the list pane is visible, and the list it is counted from is on screen. */
+  const canMarkAll = (): boolean => !listHidden && !!scope && scope.view !== 'starred' && count > 0 && entries.canMarkAll();
   // From the shortcut or the palette: the first call arms the button, a second one confirms.
   function markAll(): void {
     if (!canMarkAll()) return;
@@ -242,15 +255,15 @@
       case 'select-prev':
         return select(a === 'select-next' ? 1 : -1);
       case 'open':
-        if (entries.selectedId != null) open(entries.selectedId);
+        if (!listHidden && entries.selectedId != null) open(entries.selectedId);
         return;
       case 'open-original':
-        if (entry?.url) window.open(entry.url, '_blank', 'noopener,noreferrer');
+        if (activeEntry?.url) window.open(activeEntry.url, '_blank', 'noopener,noreferrer');
         return;
       case 'toggle-read':
-        return toggleRead();
+        return toggleRead(activeEntry);
       case 'toggle-star':
-        return toggleStar();
+        return toggleStar(activeEntry);
       case 'zen':
         return toggleZen();
       case 'fulltext':
@@ -315,7 +328,7 @@
       {count}
       {entryId}
       {navOpen}
-      reloading={refreshing.has(scopeKey)}
+      reloading={refreshing.has(activeRefreshKey)}
       marking={marking.busy}
       canMark={entries.canMarkAll()}
       bind:menuBtn
@@ -341,8 +354,8 @@
     bind:zenBtn
     onstep={step}
     onclose={closeEntry}
-    onread={toggleRead}
-    onstar={toggleStar}
+    onread={() => toggleRead(entry)}
+    onstar={() => toggleStar(entry)}
     onzen={toggleZen}
     {full}
     fullBusy={entries.full.is === 'fetching'}

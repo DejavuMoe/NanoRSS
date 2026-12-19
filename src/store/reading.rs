@@ -93,8 +93,7 @@ impl Cursor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MarkBefore {
     /// Everything that had arrived when the list was loaded (`a:{first_seen_at}:{id}` of the newest row then).
-    /// Row ids grow in commit order, so an entry stored later is never covered, whatever its publication date and
-    /// in either list order; `first_seen_at` is the fetch's start time, which is not, so it only guards the id.
+    /// The second number is the monotonic arrival sequence. Pre-migration rows use their original rowids.
     Arrived { first_seen_at: i64, id: i64 },
     /// A list position (`{sort_at}:{id}`), as older clients send it: entries at or after it in newest-first order.
     Position(Cursor),
@@ -126,7 +125,7 @@ impl MarkBefore {
 /// The arrival watermark right now: the newest stored row (the largest id, read from the rowid index alone).
 pub fn watermark(conn: &Connection) -> anyhow::Result<Option<MarkBefore>> {
     Ok(conn
-        .query_row("SELECT id, first_seen_at FROM entries ORDER BY id DESC LIMIT 1", [], |r| {
+        .query_row("SELECT COALESCE(arrival_id, id), first_seen_at FROM entries ORDER BY id DESC LIMIT 1", [], |r| {
             Ok(MarkBefore::Arrived { id: r.get(0)?, first_seen_at: r.get(1)? })
         })
         .optional()?)
@@ -306,8 +305,8 @@ pub fn mark_read_scope(conn: &Connection, scope: &Scope, up_to: Option<MarkBefor
     scope_filter(scope, &mut sql, &mut args);
     match up_to {
         Some(MarkBefore::Arrived { first_seen_at, id }) => {
-            sql.push("e.id <= ? AND (e.id < ? OR e.first_seen_at <= ?)".into());
-            args.extend([Value::Integer(id), Value::Integer(id), Value::Integer(first_seen_at)]);
+            sql.push("(COALESCE(e.arrival_id, e.id), e.first_seen_at) <= (?, ?)".into());
+            args.extend([Value::Integer(id), Value::Integer(first_seen_at)]);
         }
         Some(MarkBefore::Position(c)) => {
             sql.push("(e.sort_at, e.id) <= (?, ?)".into());
@@ -455,6 +454,19 @@ mod tests {
 
     fn all() -> Scope {
         Scope::default()
+    }
+
+    #[test]
+    fn arrivals_survive_reuse_of_multiple_trailing_ids() {
+        let c = db();
+        let kept = add(&c, 10, 20);
+        add(&c, 11, 20);
+        add(&c, 12, 20);
+        let mark = watermark(&c).unwrap().unwrap().encode();
+        c.execute("DELETE FROM entries WHERE id > ?1", [kept]).unwrap();
+        let new = [add(&c, 9, 19), add(&c, 12, 20)];
+        assert_eq!(mark_read_scope(&c, &all(), MarkBefore::decode(&mark), 30).unwrap(), 1);
+        assert_eq!(unread(&c), new);
     }
 
     #[test]

@@ -3,7 +3,6 @@
   import { errorText } from '../../lib/errors';
   import { tr } from '../../lib/i18n.svelte';
   import { session } from '../../lib/stores/session.svelte';
-  import { Task } from '../../lib/task.svelte';
   import { announce, toast } from '../../lib/ui.svelte';
   import { Validator } from '../../lib/validate.svelte';
   import Field from '../../ui/Field.svelte';
@@ -18,10 +17,8 @@
   let form = $state<HTMLFormElement>();
   let current = $state('');
   let next = $state('');
-  const saving = new Task();
-  let changed = $state(false);
-  /** limited: the server refuses further attempts until `until` (ms); the form waits, then is ready again (as Login does). */
-  let at = $state<{ is: 'ready' } | { is: 'limited'; until: number }>({ is: 'ready' });
+  /** ready | busy | changed | limited: single state machine for password change (matches Login). */
+  let at = $state<{ is: 'ready' } | { is: 'busy' } | { is: 'changed' } | { is: 'limited'; until: number }>({ is: 'ready' });
   let now = $state(Date.now());
   $effect(() => {
     if (at.is !== 'limited') return;
@@ -34,31 +31,33 @@
   });
   const limitText = $derived(at.is === 'limited' ? tr('尝试次数过多，请 {n} 秒后再试', { n: Math.max(1, Math.ceil((at.until - now) / 1000)) }) : null);
 
-  function submit(ev: SubmitEvent): void {
+  async function submit(ev: SubmitEvent): Promise<void> {
     ev.preventDefault();
+    if (at.is === 'busy') return;
     if (at.is === 'limited') return announce(limitText ?? '');
     if (!v.check(form)) return;
     const epoch = sessionEpoch;
-    void saving.run(async () => {
-      changed = false;
-      try {
-        await session.changePassword(current, next);
-        if (epoch !== sessionEpoch) return;
-        current = next = '';
-        v.reset();
-        changed = true;
-      } catch (e) {
-        if (epoch !== sessionEpoch) return;
-        const t = errorText(e);
-        if (e instanceof ApiError && e.code === 'too_many_attempts') {
-          now = Date.now();
-          at = { is: 'limited', until: now + (e.retryAfter ?? 60) * 1000 };
-          announce(limitText ?? t);
-        } else if (e instanceof ApiError && e.code === 'wrong_password') v.fail('a-cur', t);
+    at = { is: 'busy' };
+    try {
+      await session.changePassword(current, next);
+      if (epoch !== sessionEpoch) return;
+      current = next = '';
+      v.reset();
+      at = { is: 'changed' };
+    } catch (e) {
+      if (epoch !== sessionEpoch) return;
+      const t = errorText(e);
+      if (e instanceof ApiError && e.code === 'too_many_attempts') {
+        now = Date.now();
+        at = { is: 'limited', until: now + (e.retryAfter ?? 60) * 1000 };
+        announce(limitText ?? t);
+      } else {
+        at = { is: 'ready' };
+        if (e instanceof ApiError && e.code === 'wrong_password') v.fail('a-cur', t);
         else if (e instanceof ApiError && e.code === 'weak_password') v.fail('a-new', t);
         else toast(t);
       }
-    });
+    }
   }
 </script>
 
@@ -67,7 +66,7 @@
   <div class="group__head"><div class="group__title"><h2>{tr('修改密码')}</h2></div></div>
   <div class="group__card">
     <div class="group__body">
-      {#if changed}<Notice kind="ok" role="status" body={tr('密码已修改，其他会话已退出')} />{/if}
+      {#if at.is === 'changed'}<Notice kind="ok" role="status" body={tr('密码已修改，其他会话已退出')} />{/if}
       <div class="formstack">
         <input type="text" id="a-user" name="username" autocomplete="username" value={session.username ?? ''} hidden readonly />
         <Field id="a-cur" label={tr('当前密码')} error={v.errors['a-cur']}>
@@ -85,8 +84,8 @@
       <div class="group__actions">
         <button
           class="btn btn--primary"
-          aria-busy={saving.busy || undefined}
-          aria-disabled={at.is === 'limited' || undefined}
+          aria-busy={at.is === 'busy' || undefined}
+          aria-disabled={at.is === 'busy' || at.is === 'limited' || undefined}
           aria-describedby={at.is === 'limited' ? 'account-limit' : undefined}>{tr('修改密码')}</button
         >
       </div>

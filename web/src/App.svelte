@@ -40,10 +40,12 @@
   });
 
   const READER = ['feeds', 'folders', 'counters', 'settings'] as const;
-  /** A part the reader needs could not be read: said once, with Retry; a retry that fails again says so again. */
+  let reportedReaderEpoch = -1;
+  /** A part the reader needs could not be read: said once per session when entering Reader, with Retry. */
   function readerFailed(epoch: number): void {
     const failed = data.failure(READER);
     if (failed == null || epoch !== sessionEpoch || inSettings) return;
+    reportedReaderEpoch = epoch;
     toast(tr('无法读取订阅列表：{error}', { error: errorText(failed) }), {
       label: tr('重试'),
       run: () => void data.loadAll(READER).then(() => readerFailed(epoch)),
@@ -55,6 +57,7 @@
     const signedIn = session.is === 'in';
     untrack(() => {
       if (!signedIn) {
+        reportedReaderEpoch = -1;
         shell.close();
         arm.reset();
         drafts.clear();
@@ -67,10 +70,23 @@
       void data.loadAll().then(() => {
         if (epoch !== sessionEpoch) return;
         shared = 'ready';
-        // A part that could not be read is said by each settings section that needs it, in its place. The
-        // reader has no such place for its lists, so a failure there is said once, with Retry.
-        readerFailed(epoch);
       });
+    });
+  });
+
+  // A part that could not be read is said by each settings section that needs it, in its place. The reader
+  // surfaces a partial boot failure reactively when entering Reader (not only once at boot if landing on /settings/*).
+  $effect(() => {
+    const ready = at === 'ready';
+    const inReader = !inSettings;
+    const failed = data.failure(READER);
+    const epoch = sessionEpoch;
+    untrack(() => {
+      if (!ready || failed == null) {
+        reportedReaderEpoch = -1;
+        return;
+      }
+      if (inReader && reportedReaderEpoch !== epoch) readerFailed(epoch);
     });
   });
 

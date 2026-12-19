@@ -57,19 +57,37 @@
     const leave = (): void => {
       if (paused && !node.contains(document.activeElement)) arm();
     };
+    const pointerHold = (ev: PointerEvent): void => {
+      if (ev.pointerType !== 'touch') hold();
+    };
+    const pointerLeave = (ev: PointerEvent): void => {
+      if (ev.pointerType !== 'touch') leave();
+    };
     const blur = (ev: FocusEvent): void => {
       if (paused && !node.contains(ev.relatedTarget as Node) && !node.matches(':hover')) arm();
     };
-    node.addEventListener('pointerenter', hold);
-    node.addEventListener('pointerleave', leave);
+    node.addEventListener('pointerenter', pointerHold);
+    node.addEventListener('pointerleave', pointerLeave);
     node.addEventListener('focusin', hold);
     node.addEventListener('focusout', blur);
     arm();
-    return { destroy: () => clearTimeout(t) };
+    return {
+      destroy: () => {
+        clearTimeout(t);
+        node.removeEventListener('pointerenter', pointerHold);
+        node.removeEventListener('pointerleave', pointerLeave);
+        node.removeEventListener('focusin', hold);
+        node.removeEventListener('focusout', blur);
+      },
+    };
   }
   // a leaving toast is removed once its exit transition has settled
   const settling = new Set<number>();
   $effect(() => {
+    if (!toasts.length) {
+      settling.clear();
+      return;
+    }
     for (const t of toasts) {
       if (!t.leaving || settling.has(t.id)) continue;
       settling.add(t.id);

@@ -230,11 +230,15 @@ async fn backfill_into_a_replaced_feed_is_dropped() {
         })
     };
 
-    gh.backfill(1, &meta("keep"), SourceKind::Releases, None).await.unwrap();
+    let key = |id| store.read(move |c| Ok(feeds::fetch_state(c, id)?.unwrap().key));
+    gh.backfill(key(1).await.unwrap(), &meta("keep"), SourceKind::Releases, None).await.unwrap();
     assert_eq!(count(1).await.unwrap(), 1, "an unchanged feed gets its history");
 
-    gh.backfill(2, &meta("swap"), SourceKind::Releases, None).await.unwrap();
+    let original = key(2).await.unwrap();
+    gh.backfill(original.clone(), &meta("swap"), SourceKind::Releases, None).await.unwrap();
     assert_eq!(count(2).await.unwrap(), 0, "the feed now under id 2 got another feed's history");
+    gh.backfill(original, &meta("keep"), SourceKind::Releases, None).await.unwrap();
+    assert_eq!(count(2).await.unwrap(), 0, "the id was reused before the REST call began");
     let url: String =
         store.read(|c| Ok(c.query_row("SELECT url FROM feeds WHERE id = 2", [], |r| r.get(0))?)).await.unwrap();
     assert_eq!(url, "https://other.example/rss");
@@ -262,4 +266,66 @@ fn secondary_rate_limits_are_recognised() {
     assert!(secondary_limit(br#"{"message":"API rate limit exceeded for user ID 1."}"#));
     assert!(!secondary_limit(br#"{"message":"Resource not accessible by integration"}"#));
     assert!(!secondary_limit(b"rate limit"));
+}
+
+#[tokio::test]
+async fn metadata_retries_collisions_without_resetting_other_sources() {
+    use crate::safehttp::{Options, Policy, SafeHttp};
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let kek = crate::secret::Kek::from_bytes(&[7; 32]).unwrap();
+    let keyring = store.write(move |tx| crate::secret::Keyring::init(tx, &kek, 1)).await.unwrap();
+    let http = SafeHttp::for_tests(Policy { allow_cidrs: vec![], allow_ports: vec![] }, Options::default(), &[]);
+    let gh = GitHub::new(
+        store.clone(),
+        Fetcher::new(store.clone(), Arc::new(http), Arc::new(keyring), 4, 2),
+        Endpoints::default(),
+    );
+    let c = store.connect().unwrap();
+    let meta = |name: &str, branch: &str| RepoMeta {
+        gh_id: None,
+        owner: "o".into(),
+        name: name.into(),
+        default_branch: Some(branch.into()),
+        is_private: false,
+    };
+    let id = gh::upsert_repo(&c, &meta("r", "main"), true, 1).unwrap();
+    gh::upsert_repo(&c, &meta("taken", "main"), true, 1).unwrap();
+    let repo = || gh::repo(&c, id).unwrap().unwrap();
+    let add = |kind, branch: Option<&str>| {
+        let feed = NewFeed {
+            title: source_title("o", "r", kind, branch),
+            url: Endpoints::default().atom("o", "r", kind, branch).unwrap().to_string(),
+            folder_id: None,
+            proxy: ProxyRoute::Inherit,
+        };
+        feeds::insert_kind(&c, "github", &feed, 1).unwrap()
+    };
+    let release = add(SourceKind::Releases, None);
+    let commits = add(SourceKind::Commits, Some("main"));
+    let collision = add(SourceKind::Commits, Some("zeta"));
+    for (feed_id, kind, branch) in [
+        (release, SourceKind::Releases, None),
+        (commits, SourceKind::Commits, Some("main".to_owned())),
+        (collision, SourceKind::Commits, Some("zeta".to_owned())),
+    ] {
+        gh::add_source(&c, &Source { feed_id, repo_id: id, kind, follows_default: feed_id == commits, branch })
+            .unwrap();
+    }
+    gh.apply_metadata(repo(), RepoMeta { is_private: true, ..meta("taken", "main") }, 2).await.unwrap();
+    assert!(repo().is_private);
+    assert_eq!(feeds::config_rev(&c, release).unwrap(), Some(0));
+    gh.apply_metadata(repo(), meta("r", "zeta"), 3).await.unwrap();
+    assert_eq!(feeds::config_rev(&c, release).unwrap(), Some(0));
+    assert_eq!(feeds::config_rev(&c, commits).unwrap(), Some(0));
+    // A simultaneous rename frees the URL, but the pinned branch still owns the source.
+    gh.apply_metadata(repo(), meta("renamed", "zeta"), 4).await.unwrap();
+    assert_eq!(feeds::config_rev(&c, commits).unwrap(), Some(0));
+    assert!(feeds::get(&c, collision).unwrap().unwrap().url.ends_with("/renamed/commits/zeta.atom"));
+    feeds::delete(&c, collision).unwrap();
+    gh.apply_metadata(repo(), meta("renamed", "zeta"), 5).await.unwrap();
+    assert_eq!(feeds::config_rev(&c, commits).unwrap(), Some(1));
+    assert_eq!(feeds::get(&c, commits).unwrap().unwrap().github.unwrap().branch.as_deref(), Some("zeta"));
+    assert!(feeds::get(&c, commits).unwrap().unwrap().url.ends_with("/zeta.atom"));
+    assert_eq!(feeds::config_rev(&c, release).unwrap(), Some(1));
 }

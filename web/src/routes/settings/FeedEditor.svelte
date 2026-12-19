@@ -43,10 +43,10 @@
   let ed = $state(feedForm(opened));
   // The interval is adaptive (the server follows how often the feed updates) or a fixed number of minutes. A fixed
   // one starts from the default interval; the minutes box keeps its place either way, switched off when adaptive.
-  // The mode is read off the value, never stored beside it: a cleared box (0) is still a fixed interval.
   const fixed = $derived(intervalFixed(ed));
   function intervalMode(mode: string): void {
     ed.interval = intervalFor(mode === 'fixed', data.settings?.default_interval);
+    if (mode !== 'fixed') v.clear('ef-interval');
   }
   // Saving and unsubscribing exclude each other: while one runs the other's controls are off.
   let op = $state<EditorOp>(IDLE);
@@ -207,14 +207,14 @@
         <label class="sr" for="ef-interval-mode" id="ef-interval-mode-label">{tr('抓取间隔方式')}</label>
         <Dropdown
           id="ef-interval-mode"
+          controlled
           options={[
             ['auto', tr('自适应')],
             ['fixed', tr('固定间隔')],
           ]}
-          value={fixed ? 'fixed' : 'auto'}
+          value={ed.interval.mode}
           onchange={intervalMode}
         />
-        <!-- an emptied box is a fixed interval waiting for its number (0), not a switch back to adaptive -->
         <NumInput
           id="ef-interval"
           unit={tr('分钟')}
@@ -222,7 +222,12 @@
           max="1440"
           required={fixed}
           disabled={!fixed}
-          bind:value={() => ed.interval || null, (n) => (ed.interval = n ?? 0)}
+          bind:value={
+            () => (ed.interval.mode === 'fixed' ? ed.interval.minutes : null),
+            (n) => {
+              if (ed.interval.mode === 'fixed') ed.interval.minutes = n;
+            }
+          }
         />
       </div>
     </Field>

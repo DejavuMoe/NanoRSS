@@ -72,6 +72,7 @@ fn time_formats() {
     assert_eq!(rfc3339(i64::MIN), "1970-01-01T00:00:00Z");
     assert_eq!(rfc3339(253_402_300_799), "9999-12-31T23:59:59Z");
     assert_eq!(rfc3339(i64::MAX), "9999-12-31T23:59:59Z");
+    assert_eq!(rfc822(i64::MAX), "Fri, 31 Dec 9999 23:59:59 GMT");
     assert_eq!(rfc822(1_700_000_000), "Tue, 14 Nov 2023 22:13:20 GMT");
 }
 
@@ -591,7 +592,8 @@ fn xml_formats_drop_characters_xml_cannot_carry() {
     feeds[0].title = "Feed\u{8}".into();
     for doc in [rss(&view(&c, &e)), atom(&view(&c, &e)), opml(&view(&c, &e), &feeds)] {
         assert!(!doc.chars().any(xml_illegal), "{doc}");
-        assert!(quick_xml::Reader::from_str(&doc).read_event().is_ok());
+        let mut reader = quick_xml::Reader::from_str(&doc);
+        while !matches!(reader.read_event().unwrap(), quick_xml::events::Event::Eof) {}
     }
     let feed = feed_rs::parser::parse(rss(&view(&c, &e)).as_bytes()).unwrap();
     assert_eq!(feed.entries[0].title.as_ref().unwrap().content, "Belled title\ttab");
@@ -625,4 +627,27 @@ fn the_stylesheet_follows_the_base_url() {
     let (c, e) = (collection(ShowContent::Summary, true), entries());
     let page = html(&View { base: "https://example.org/reader", ..view(&c, &e) });
     assert!(page.contains("<link rel=\"stylesheet\" href=\"https://example.org/reader/p/style.css\">"), "{page}");
+}
+
+#[test]
+fn pre_epoch_rows_and_days_agree() {
+    let c = collection(ShowContent::Title, true);
+    let mut e = entries();
+    e[0].sort_at = -1;
+    let v = View { lang: Lang::En, ..view(&c, &e[..1]) };
+    let page = html(&v);
+    assert!(page.contains("January 1, 1970"));
+    assert!(page.contains("datetime=\"1970-01-01T00:00:00Z\">00:00"));
+}
+
+#[test]
+fn public_home_is_escaped_in_markup() {
+    let c = collection(ShowContent::Full, false);
+    let e = entries();
+    let v = View { base: "https://rss.test/a&b", ..view(&c, &e) };
+    assert!(json(&v).contains("https://rss.test/a&b/p/"));
+    for doc in [rss(&v), atom(&v), html(&v), entry_html(&v, &e[0], None, None)] {
+        assert!(doc.contains("a&amp;b"));
+        assert!(!doc.contains("a&b"));
+    }
 }

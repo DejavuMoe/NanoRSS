@@ -111,6 +111,35 @@ export const hidden = (picked: Readonly<Record<number, boolean>>, list: readonly
     .filter((id) => !on.has(id));
 };
 
+/** Whether the open feed editor is no longer visible (filtered out or inside a folded folder group). */
+export function editorHidden(
+  editingId: number | null,
+  list: readonly Pick<Feed, 'id' | 'folder_id'>[],
+  folded: Readonly<Record<string, boolean>>,
+): boolean {
+  if (editingId == null) return false;
+  const f = list.find((x) => x.id === editingId);
+  return !f || !!folded[groupKey(f)];
+}
+
+/** Whether a server-initiated feed fetch has settled (including same-second completions where timestamps match). */
+export function fetchSettled(
+  before: Pick<Feed, 'last_fetched_at' | 'last_success_at' | 'error_count' | 'last_error' | 'next_fetch_at'>,
+  now: Pick<Feed, 'last_fetched_at' | 'last_success_at' | 'error_count' | 'last_error' | 'next_fetch_at'>,
+  status?: { fetching: number; queued: number } | null,
+): boolean {
+  if (
+    now.last_fetched_at !== before.last_fetched_at ||
+    now.last_success_at !== before.last_success_at ||
+    now.error_count !== before.error_count ||
+    now.last_error !== before.last_error ||
+    now.next_fetch_at !== before.next_fetch_at
+  ) {
+    return true;
+  }
+  return status != null && status.fetching + status.queued === 0;
+}
+
 /* ---------- a network choice, a folder choice ---------- */
 
 /** The value of a network dropdown: inherit, direct, or 'p' + the proxy's id. */
@@ -125,14 +154,17 @@ export const folderId = (v: string): number | null => (v ? Number(v) : null);
 
 /* ---------- the editor's form ---------- */
 
+/** Adaptive schedule (server follows update frequency) or fixed interval in minutes (`null` while input is empty). */
+export type IntervalSetting = { mode: 'auto' } | { mode: 'fixed'; minutes: number | null };
+
 export interface FeedForm {
   url: string;
   /** '' uses the feed's own title */
   title: string;
   folder: string;
   net: string;
-  /** minutes; null is adaptive (the server follows how often the feed updates), 0 a fixed interval not yet typed in */
-  interval: number | null;
+  /** explicit interval mode and minutes, so typing 0 stays distinguishable from an empty box or adaptive mode */
+  interval: IntervalSetting;
   enabled: boolean;
   fulltext: boolean;
   /** '' follows the global User-Agent */
@@ -145,19 +177,19 @@ export function feedForm(f: Feed): FeedForm {
     title: f.user_title ?? '',
     folder: f.folder_id == null ? '' : String(f.folder_id),
     net: networkValue(f.proxy_mode, f.proxy_id),
-    interval: f.interval_override ? f.interval_override / 60 : null,
+    interval: f.interval_override ? { mode: 'fixed', minutes: f.interval_override / 60 } : { mode: 'auto' },
     enabled: f.enabled,
     fulltext: f.fulltext,
     ua: f.user_agent ?? '',
   };
 }
 
-/** The interval box of the editor: adaptive (`null`, switched off) or fixed (a number, 0 while the box is empty). The one source of truth. */
-export const intervalFixed = (form: Pick<FeedForm, 'interval'>): boolean => form.interval != null;
+/** The interval box of the editor: adaptive (switched off) or fixed (explicit mode, even when empty or 0). */
+export const intervalFixed = (form: Pick<FeedForm, 'interval'>): boolean => form.interval.mode === 'fixed';
 
 /** Switching between adaptive and fixed: a fixed interval starts from the default one (seconds), in minutes. */
-export const intervalFor = (fixed: boolean, defaultSeconds: number | undefined): number | null =>
-  fixed ? Math.max(5, Math.round((defaultSeconds ?? 3600) / 60)) : null;
+export const intervalFor = (fixed: boolean, defaultSeconds: number | undefined): IntervalSetting =>
+  fixed ? { mode: 'fixed', minutes: Math.max(5, Math.round((defaultSeconds ?? 3600) / 60)) } : { mode: 'auto' };
 
 /** The form as it is sent: the address and the User-Agent without the spaces around them. */
 export const trimmed = (form: FeedForm): FeedForm => ({ ...form, url: form.url.trim(), ua: form.ua.trim() });
@@ -180,7 +212,7 @@ export function feedPatch(sent: FeedForm, was: Feed): Record<string, unknown> {
   if (folder !== was.folder_id) patch.folder_id = folder;
   if (sent.net !== networkValue(was.proxy_mode, was.proxy_id)) Object.assign(patch, network(sent.net));
   if (sent.enabled !== was.enabled) patch.enabled = sent.enabled;
-  const minutes = Number(sent.interval) || 0;
+  const minutes = sent.interval.mode === 'fixed' && sent.interval.minutes && sent.interval.minutes > 0 ? sent.interval.minutes : 0;
   const interval = minutes ? minutes * 60 : null;
   if (interval !== (was.interval_override || null)) patch.interval = interval;
   if (sent.fulltext !== was.fulltext) patch.fulltext = sent.fulltext;

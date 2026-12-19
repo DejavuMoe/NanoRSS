@@ -9,11 +9,12 @@
   import { errorText } from '../../lib/errors';
   import { hostname } from '../../lib/format';
   import { tr, trc } from '../../lib/i18n.svelte';
-  import { groupKey, grouped, hidden, problemIds, resubscription, shown } from '../../lib/model/feeds.ts';
+  import { editorHidden, groupKey, grouped, hidden, problemIds, resubscription, shown } from '../../lib/model/feeds.ts';
   import type { Opt } from '../../lib/options';
   import { router } from '../../lib/router.svelte';
   import { data } from '../../lib/stores/data.svelte';
   import { shell } from '../../lib/stores/shell.svelte';
+  import { Task } from '../../lib/task.svelte';
   import { announce, arm, flash, flashes, toast } from '../../lib/ui.svelte';
   import { feedState, refreshFeed, STATUS_CLASS } from '../../reader/status';
   import { relative } from '../../lib/format';
@@ -33,6 +34,7 @@
   let folder = $state('all');
   let editing = $state<number | null>(null);
   let busy = $state<Record<number, boolean>>({});
+  const refreshingAll = new Task();
   let search = $state<HTMLInputElement>();
   let folded = $state<Record<string, boolean>>({});
   let sel = $state<Record<number, boolean>>({});
@@ -56,12 +58,21 @@
       .map((g) => ({ ...g, receipts: receipts.filter((r) => r.where === g.key) }))
       .filter((g) => g.feeds.length || g.receipts.length),
   );
-  // Only what the filters show can be picked: a bulk action never reaches a row the user cannot see.
+  // Only what the filters show can be picked, and an editor hidden by filters or a folded group closes cleanly.
   const picked = $derived(list.filter((f) => sel[f.id]));
   $effect(() => {
     const now = list;
+    const id = editing;
+    const active = id == null ? undefined : now.find((x) => x.id === id);
+    const key = active ? groupKey(active) : '';
+    // Read `folded[key]` inside the effect so folding the edited feed's group triggers closure immediately.
+    const isHidden = editorHidden(id, now, key ? { [key]: !!folded[key] } : {});
     untrack(() => {
-      for (const id of hidden(sel, now)) delete sel[id];
+      for (const h of hidden(sel, now)) delete sel[h];
+      if (isHidden) {
+        arm.clear();
+        editing = null;
+      }
     });
   });
 
@@ -70,9 +81,20 @@
     arm.clear();
     editing = f && editing !== f.id ? f.id : null;
   }
+  function showAll(): void {
+    kept = null;
+    if (router.query.get('status') === 'problems') {
+      const q = router.query;
+      q.delete('status');
+      if (folder !== 'all' && !q.has('folder')) q.set('folder', folder);
+      const s = q.toString();
+      router.navigate(s ? `${router.path}?${s}` : router.path, { replace: true });
+    }
+  }
   // ?status=problems, ?folder=<id> and ?edit=<id> are requests from elsewhere (the sidebar, the Folders page, a feed's
   // header, the palette). They apply when they arrive, also while this page is already open.
   $effect(() => {
+    void router.revision;
     const q = new URLSearchParams(router.search);
     untrack(() => {
       kept = q.get('status') === 'problems' ? problemIds(data.feeds) : null;
@@ -95,16 +117,18 @@
     await refreshFeed(f, resume);
     busy[f.id] = false;
   }
-  async function refreshAll(): Promise<void> {
+  function refreshAll(): void {
     const epoch = sessionEpoch;
-    try {
-      await api('POST', '/feeds/refresh');
-      if (epoch !== sessionEpoch) return;
-      data.watchFetches();
-      flash('feeds', tr('已将全部订阅加入抓取队列'));
-    } catch (e) {
-      if (epoch === sessionEpoch) toast(errorText(e));
-    }
+    void refreshingAll.run(async () => {
+      try {
+        await api('POST', '/feeds/refresh');
+        if (epoch !== sessionEpoch) return;
+        data.watchFetches();
+        flash('feeds', tr('已将全部订阅加入抓取队列'));
+      } catch (e) {
+        if (epoch === sessionEpoch) toast(errorText(e));
+      }
+    });
   }
 
   /* ---------- receipts: what was unsubscribed, where its row was ---------- */
@@ -209,7 +233,13 @@
 
 <PageHead title={tr('订阅')} desc={flashes.feeds ?? (none ? undefined : tr('{n} 个订阅 · {unread} 篇未读', { n: data.feeds.length, unread: data.unread }))}>
   {#snippet actions()}
-    {#if !none}<button type="button" class="btn" onclick={refreshAll}><Icon id="refresh" /><span class="btn__label">{tr('全部刷新')}</span></button>{/if}
+    {#if !none}<button
+      type="button"
+      class="btn"
+      aria-busy={refreshingAll.busy || undefined}
+      aria-disabled={refreshingAll.busy || undefined}
+      onclick={refreshAll}><Icon id="refresh" /><span class="btn__label">{tr('全部刷新')}</span></button
+    >{/if}
     <button type="button" class="btn btn--primary" onclick={() => shell.open('add')}
       ><Icon id="plus" /><span class="btn__label">{tr('添加订阅')}</span></button
     >
@@ -246,7 +276,7 @@
   <Dropdown id="ff-folder" cls="dd--filter" options={folderFilter} bind:value={folder} onchange={() => edit(null)} />
   <!-- "All" needs no number (the page header has it); the problem count sits in a badge of fixed minimum width -->
   <div class="tabs" role="group" aria-label={tr('状态')}>
-    <button type="button" class="tabs__item" aria-pressed={!problemsOnly} onclick={() => (kept = null)}>{tr('全部')}</button>
+    <button type="button" class="tabs__item" aria-pressed={!problemsOnly} onclick={showAll}>{tr('全部')}</button>
     <button type="button" class="tabs__item" aria-pressed={problemsOnly} onclick={() => (kept = problemIds(data.feeds))}
       >{tr('异常')}<!-- the badge keeps its place when there is nothing to count, so the bar never changes width --><span
         class="tabs__badge"

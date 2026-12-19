@@ -1,11 +1,12 @@
 //! Collection management (docs/design.md §7, §9).
 
+use super::ApiId;
 use super::{ApiError, ApiJson, AppState};
 use crate::public;
 use crate::store;
 use crate::store::collections::{self as col, Collection, Settings, ShowContent};
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use rusqlite::Connection;
 use serde::Deserialize;
@@ -18,7 +19,7 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<Collection>>
     Ok(Json(state.inner.store.read(col::list).await?))
 }
 
-pub async fn get(State(state): State<AppState>, Path(id): Path<i64>) -> Result<Json<Collection>, ApiError> {
+pub async fn get(State(state): State<AppState>, ApiId(id): ApiId) -> Result<Json<Collection>, ApiError> {
     state.inner.store.read(move |c| col::get(c, id)).await?.map(Json).ok_or_else(ApiError::not_found)
 }
 
@@ -174,7 +175,7 @@ pub async fn create(
 
 pub async fn update(
     State(state): State<AppState>,
-    Path(id): Path<i64>,
+    ApiId(id): ApiId,
     ApiJson(body): ApiJson<Body>,
 ) -> Result<Json<Collection>, ApiError> {
     if body.rotate_slug && body.slug.is_some() {
@@ -222,7 +223,7 @@ pub async fn update(
     Ok(Json(updated))
 }
 
-pub async fn delete(State(state): State<AppState>, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
+pub async fn delete(State(state): State<AppState>, ApiId(id): ApiId) -> Result<StatusCode, ApiError> {
     if state.inner.store.write(move |tx| col::delete(tx, id)).await? {
         Ok(StatusCode::NO_CONTENT)
     } else {

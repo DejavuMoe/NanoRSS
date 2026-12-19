@@ -142,8 +142,7 @@ fn tags<'a>(html: &'a str, lower: &'a str, name: &'a str) -> impl Iterator<Item 
             pos = (end + 1).min(lower.len());
             if RAW_TEXT.contains(&tag) {
                 // Raw text runs to the first matching end tag, whatever is in it.
-                let close = format!("</{tag}");
-                pos = lower[pos..].find(&close).map_or(lower.len(), |e| pos + e);
+                pos = super::sanitize::closing(html, pos, tag).unwrap_or(html.len());
             }
             if tag == name {
                 return Some(attributes(&html[attrs_start..end]));
@@ -319,6 +318,12 @@ mod tests {
 
     /// Links in comments (abrupt ones included), scripts and styles are not links; a `>` inside a quoted value does
     /// not end the tag; every `<base>` is read until one has an `href`.
+    #[test]
+    fn raw_text_requires_a_complete_end_tag() {
+        let page = r#"<script></script"><link rel="icon" href="/hidden"></script>"#;
+        assert!(icons(page, &Url::parse("https://a.test").unwrap()).is_empty());
+    }
+
     #[test]
     fn reads_tags_like_a_browser() {
         let base = Url::parse("https://site.test/a/b").unwrap();

@@ -1,10 +1,10 @@
 //! OPML 2.0 subscription lists: export, parse and import (one folder level).
 
+use crate::public::xml as escape;
 use crate::safehttp::MAX_URL_LEN;
-use crate::store::feeds::{self, Changes, FeedInfo, NewFeed, ProxyMode};
+use crate::store::feeds::{self, Changes, FeedInfo, NewFeed, ProxyRoute};
 use crate::store::folders::{self, Folder};
 use quick_xml::XmlVersion;
-use quick_xml::escape::escape;
 use quick_xml::events::{BytesStart, Event};
 use rusqlite::Connection;
 use serde::Serialize;
@@ -186,13 +186,7 @@ pub fn import(conn: &Connection, items: &[(String, Outline)], now: i64) -> anyho
             None => None,
         };
         let title = o.title.clone().unwrap_or_else(|| fallback_title(url));
-        let feed = NewFeed {
-            url: url.clone(),
-            title: title.clone(),
-            folder_id,
-            proxy_mode: ProxyMode::Inherit,
-            proxy_id: None,
-        };
+        let feed = NewFeed { url: url.clone(), title: title.clone(), folder_id, proxy: ProxyRoute::Inherit };
         let id = feeds::insert(conn, &feed, now)?;
         if o.user_title && o.title.is_some() {
             feeds::update(conn, id, &Changes { user_title: Some(Some(title)), ..Default::default() }, now)?;
@@ -448,8 +442,8 @@ mod tests {
         assert_eq!(folder_name("   "), None);
     }
 
-    #[tokio::test]
-    async fn user_titles_survive_a_roundtrip_and_later_fetches() {
+    #[test]
+    fn user_titles_survive_a_roundtrip_and_later_fetches() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         let c = store.connect().unwrap();
@@ -457,13 +451,14 @@ mod tests {
             url: url.into(),
             title: "Theirs".into(),
             folder_id: None,
-            proxy_mode: ProxyMode::Inherit,
-            proxy_id: None,
+            proxy: ProxyRoute::Inherit,
         };
         let mine = feeds::insert(&c, &feed("https://a.test/feed"), 1).unwrap();
         feeds::insert(&c, &feed("https://b.test/feed"), 1).unwrap();
-        feeds::update(&c, mine, &Changes { user_title: Some(Some("Mine".into())), ..Default::default() }, 2).unwrap();
+        feeds::update(&c, mine, &Changes { user_title: Some(Some("Mi\x07ne".into())), ..Default::default() }, 2)
+            .unwrap();
         let xml = export(&folders::list(&c).unwrap(), &feeds::list(&c).unwrap(), 3);
+        assert!(!xml.contains('\x07'));
         assert!(xml.contains(&format!("xmlns:nanorss=\"{NAMESPACE}\"")));
         assert_eq!(xml.matches("nanorss:userTitle=\"1\"").count(), 1);
         let parsed = parse(xml.as_bytes()).unwrap();

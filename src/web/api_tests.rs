@@ -3,7 +3,7 @@
 use super::*;
 use crate::safehttp::{Options, Policy, SafeHttp};
 use crate::secret::Keyring;
-use crate::store::feeds::ProxyMode;
+use crate::store::feeds::ProxyRoute;
 use crate::testutil::{header as head_header, http_server, path, resp};
 use axum::body::Body;
 use axum::http::{HeaderMap, Method};
@@ -1660,19 +1660,18 @@ async fn github_sources_are_checked_where_they_are_stored() {
     api.keep_everything().await;
     api.serve("/octo/demo/releases.atom", atom(&[("v1", "https://github.com/octo/demo/releases/tag/v1")]));
     let gh = api.state.inner.github.clone();
-    let add = |folder_id: Option<i64>, proxy_mode: ProxyMode, proxy_id: Option<i64>| crate::github::AddRepo {
+    let add = |folder_id: Option<i64>, proxy: ProxyRoute| crate::github::AddRepo {
         repo: crate::github::parse_repo("octo/demo").unwrap(),
         sources: serde_json::from_value(json!([{"kind": "releases"}])).unwrap(),
         folder_id,
-        proxy_mode,
-        proxy_id,
+        proxy,
     };
     // As if the folder and the proxy went away after the request was checked.
-    match gh.add_repo(add(Some(999), ProxyMode::Inherit, None)).await.unwrap() {
+    match gh.add_repo(add(Some(999), ProxyRoute::Inherit)).await.unwrap() {
         Err(crate::github::AddError::Invalid(code, _)) => assert_eq!(code, "invalid_folder"),
         other => panic!("{other:?}"),
     }
-    match gh.add_repo(add(None, ProxyMode::Proxy, Some(999))).await.unwrap() {
+    match gh.add_repo(add(None, ProxyRoute::Proxy(999))).await.unwrap() {
         Err(crate::github::AddError::Invalid(code, _)) => assert_eq!(code, "invalid_proxy"),
         other => panic!("{other:?}"),
     }
@@ -1716,10 +1715,18 @@ async fn public_pages_honour_max_items_and_tolerate_addresses() {
         }
         counts
     }
+    let keys = entry_links(&api.public("/p/picks", None).await.body, "/p/picks");
     assert_eq!(pages(&api, "/p/picks").await, [30, 5]);
     api.patch(&format!("/collections/{id}"), json!({"max_items": 30})).await;
     assert_eq!(pages(&api, "/p/picks").await, [30], "no page past max_items");
     api.patch(&format!("/collections/{id}"), json!({"max_items": 12})).await;
+    let stale = keys[19].replacen('-', ".", 1);
+    assert_eq!(pages(&api, &format!("/p/picks?before={stale}")).await, [0]);
+    for i in [11, 19] {
+        let page = api.public(&format!("/p/picks/{}", keys[i]), None).await;
+        assert_eq!(page.status, StatusCode::OK);
+        assert!(!entry_links(&page.body, "/p/picks").contains(&keys[i + 1]));
+    }
     assert_eq!(pages(&api, "/p/picks").await, [12]);
     assert_eq!(titles(api.public("/p/picks/feed.atom", None).await.body.as_bytes()).len(), 12);
 
@@ -1790,5 +1797,121 @@ async fn resumed_feed_drops_the_error_that_paused_it() {
         assert_eq!(f["error_count"], 0);
         assert!(f["paused_reason"].is_null(), "{f:?}");
         assert!(f["last_error"].is_null(), "{f:?}");
+    }
+}
+
+#[tokio::test]
+async fn first_fetch_rollback_preserves_replacements() {
+    for github in [false, true] {
+        let api = Arc::new(Api::new().await);
+        let route = if github { "/o/r/releases.atom" } else { "/slow" };
+        api.hang(route);
+        let adding = {
+            let api = api.clone();
+            tokio::spawn(async move {
+                if github {
+                    api.post("/github/repos", json!({"repo":"o/r","sources":[{"kind":"releases"}]})).await
+                } else {
+                    api.post("/feeds", json!({"url":api.url("/slow")})).await
+                }
+            })
+        };
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !api.heads.lock().unwrap().iter().any(|h| path(h) == route) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        api.sql("DELETE FROM feeds").await;
+        api.sql(
+            "INSERT INTO feeds (id, kind, url, title, next_fetch_at, created_at, updated_at)
+                VALUES (1, 'feed', 'https://replacement.test', 'replacement', 0, 1, 1)",
+        )
+        .await;
+        assert_eq!(adding.await.unwrap().status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(api.sql_count("SELECT count(*) FROM feeds WHERE title='replacement'").await, 1);
+    }
+}
+
+#[tokio::test]
+async fn proxy_hosts_are_canonical_and_port_free() {
+    let api = Api::new().await;
+    let body = |host: &str| json!({"name":"p","scheme":"http","host":host,"port":8080});
+    for bad in ["host:8080", "[::1", "::1]", "[example.org]", "999.1.2.3", "1.2.3", "::bad::", "a..test", "a%20b"] {
+        assert_eq!(api.post("/proxies", body(bad)).await.code(), "invalid_proxy", "{bad}");
+    }
+    assert_eq!(api.post("/proxies", body("[2001:0DB8:0::1]")).await.body["host"], "2001:db8::1");
+}
+
+#[tokio::test]
+async fn cancelled_backup_cleans_a_failed_vacuum() {
+    let api = Api::new().await;
+    let store = &api.state.inner.store;
+    let (release, wait) = std::sync::mpsc::channel();
+    // Block the writer until cancellation and leave a transaction open so VACUUM must fail.
+    let mut block = Box::pin(store.write_untransacted(move |c| {
+        c.execute_batch("BEGIN")?;
+        wait.recv()?;
+        Ok(())
+    }));
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(block.as_mut().poll(&mut cx).is_pending());
+    let mut backup = Box::pin(admin::backup(axum::extract::State(api.state.clone())));
+    assert!(backup.as_mut().poll(&mut cx).is_pending());
+    drop(backup);
+    release.send(()).unwrap();
+    block.await.unwrap();
+    store.write_untransacted(|c| Ok(c.execute_batch("ROLLBACK")?)).await.unwrap();
+    assert_eq!(std::fs::read_dir(api._dir.path().join("backups")).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn bare_hosts_with_ports_are_https() {
+    let api = Api::new().await;
+    let parse = |raw: &str| feeds::feed_url(raw, api.state.inner.fetcher.http());
+    for name in ["example.com", "localhost", "intranet"] {
+        let host = format!("{name}:{}/feed.xml", api.port);
+        assert_eq!(parse(&host).unwrap().as_str(), format!("https://{host}"));
+    }
+    for bad in [
+        "file:///a",
+        "ftp://host/a",
+        "javascript:123",
+        "mailto:user@example.org",
+        "ftp:123/feed",
+        "file:123",
+        "mailto:123",
+        "tel:123",
+    ] {
+        assert!(parse(bad).is_err());
+    }
+}
+
+#[tokio::test]
+async fn empty_mark_cursor_is_invalid() {
+    let api = Api::new().await;
+    let r = api.post("/entries/mark-read", json!({"scope":{"view":"unread"},"before":""})).await;
+    assert_eq!((r.status, r.code()), (StatusCode::UNPROCESSABLE_ENTITY, "invalid_cursor"));
+}
+
+#[tokio::test]
+async fn extractor_errors_preserve_status_and_json() {
+    let api = Api::new().await;
+    for (reply, status) in [
+        (
+            api.raw(Method::POST, "/feeds", Body::from("{}"), Some("text/plain")).await,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        ),
+        (api.post("/feeds", json!({"url":"x".repeat(MAX_JSON_BODY)})).await, StatusCode::PAYLOAD_TOO_LARGE),
+        (api.get("/feeds/no-number").await, StatusCode::BAD_REQUEST),
+        (
+            api.raw(Method::POST, "/opml/import", Body::from(vec![0; crate::opml::MAX_BYTES + 1]), Some("text/xml"))
+                .await,
+            StatusCode::PAYLOAD_TOO_LARGE,
+        ),
+    ] {
+        assert_eq!(reply.status, status);
+        assert!(!reply.code().is_empty());
     }
 }

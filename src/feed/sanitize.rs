@@ -278,6 +278,10 @@ pub fn strip_inert_until(html: &str, max: usize) -> String {
     out
 }
 
+fn tag_boundary(b: &u8) -> bool {
+    matches!(*b, b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r' | b'\x0c')
+}
+
 /// Does `rest` start a start or end tag (`<a`, `</a`)?
 fn starts_tag(rest: &str) -> bool {
     let b = rest.as_bytes();
@@ -339,7 +343,7 @@ fn svg_end(html: &str, from: usize) -> usize {
         } else if rest.len() >= 5
             && rest.as_bytes()[2..5].eq_ignore_ascii_case(b"svg")
             && rest.starts_with("</")
-            && rest.as_bytes().get(5).is_none_or(|c| !c.is_ascii_alphanumeric())
+            && rest.as_bytes().get(5).is_some_and(tag_boundary)
         {
             at = tag_end(html, start);
             depth -= 1;
@@ -360,18 +364,18 @@ fn opens(rest: &str, name: &str) -> bool {
     let b = rest.as_bytes();
     b.len() > name.len() + 1
         && b[1..=name.len()].eq_ignore_ascii_case(name.as_bytes())
-        && matches!(b[name.len() + 1], b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r' | b'\x0c')
+        && tag_boundary(&b[name.len() + 1])
 }
 
 /// Just after the first end tag `</name ...>` (any case) at or after `from`.
-fn closing(html: &str, from: usize, name: &str) -> Option<usize> {
+pub(super) fn closing(html: &str, from: usize, name: &str) -> Option<usize> {
     let mut at = from;
     while let Some(found) = html[at..].find("</") {
         let start = at + found;
         let b = &html.as_bytes()[start + 2..];
         if b.len() >= name.len()
             && b[..name.len()].eq_ignore_ascii_case(name.as_bytes())
-            && b.get(name.len()).is_none_or(|c| !c.is_ascii_alphanumeric())
+            && b.get(name.len()).is_some_and(tag_boundary)
         {
             return Some(html[start..].find('>').map_or(html.len(), |i| start + i + 1));
         }
@@ -631,6 +635,14 @@ mod tests {
     fn text_to_html_reads_every_line_end() {
         assert_eq!(text_to_html("one\r\n\r\ntwo\r\nthree"), "<p>one</p><p>two<br>three</p>");
         assert_eq!(text_to_html("a\r\rb"), "<p>a</p><p>b</p>");
+    }
+
+    #[test]
+    fn end_tag_prefixes_do_not_end_inert_content() {
+        for (tag, suffix) in [("script", "\""), ("style", "-guide"), ("svg", "-icon")] {
+            let page = format!("<{tag}></{tag}{suffix}>hidden</{tag}>visible");
+            assert_eq!(strip_inert(&page).trim(), "visible");
+        }
     }
 
     #[test]
