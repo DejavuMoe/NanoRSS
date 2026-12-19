@@ -1,6 +1,7 @@
 // Switching the interface language. Pure: the catalog is fetched through `load`.
 
 export type Lang = 'zh-CN' | 'en';
+export type LangPref = 'auto' | Lang;
 export type Message = string | { one?: string; other: string };
 export type Catalog = Record<string, Message>;
 

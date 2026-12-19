@@ -31,6 +31,15 @@
   const CLOSEDBY = typeof HTMLDialogElement !== 'undefined' && 'closedBy' in HTMLDialogElement.prototype;
   let downOnBackdrop = false;
 
+  function restoreFocus(ours?: boolean): void {
+    const target = opener;
+    opener = null;
+    if (!target) return;
+    const was = document.activeElement;
+    const ok = ours ?? (!was || was === document.body || d.contains(was));
+    if (ok && target.isConnected && !target.closest('[inert]')) target.focus();
+  }
+
   $effect(() => {
     if (open && !d.open) {
       opener = document.activeElement as HTMLElement | null;
@@ -46,8 +55,7 @@
       const was = document.activeElement;
       const ours = !was || was === document.body || d.contains(was);
       d.close();
-      if (ours && opener?.isConnected && !opener.closest('[inert]')) opener.focus();
-      opener = null;
+      restoreFocus(ours);
     }
   });
 
@@ -71,6 +79,7 @@
   }}
   onclose={() => {
     if (open) onclose();
+    restoreFocus();
   }}
   onpointerdown={(ev) => (downOnBackdrop = !CLOSEDBY && outside(ev))}
   onclick={(ev) => {

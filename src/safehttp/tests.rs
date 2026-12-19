@@ -364,6 +364,8 @@ async fn a_request_can_ask_for_less_of_the_body() {
     // a tighter limit than the client's, or only the start of the body
     let err = http.get(Route::Direct, big().with_max_body(100)).await.unwrap_err();
     assert!(matches!(err, Error::BodyTooLarge { limit: 100 }), "{err:?}");
+    let strict = big().truncated_at(50).with_max_body(100);
+    assert!(matches!(http.get(Route::Direct, strict).await, Err(Error::BodyTooLarge { limit: 100 })));
     let head = http.get(Route::Direct, big().truncated_at(100)).await.unwrap();
     assert_eq!(head.body, vec![b'x'; 100]);
     // never more than the client allows

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { EntryDetail, EntryPage, EntrySummary } from '../api/types';
-import { createEntries, type EntriesIO } from './entries.ts';
+import { activeEntryId, createEntries, refreshKey, type EntriesIO } from './entries.ts';
 import { deferred, tick } from './testing.ts';
 
 const entry = (id: number, over: Partial<EntryDetail> = {}): EntryDetail => ({
@@ -513,4 +513,125 @@ test('mark all read: the open article is marked only when it is in the scope', a
     await done;
     assert.equal(entries.detailOf(50)?.read, read, JSON.stringify(scope));
   }
+});
+
+test('F-04a: slow load or more never reverts an in-flight optimistic read or star', async () => {
+  const { entries, call } = harness();
+  const first = entries.load({ view: 'all' });
+  call('GET /entries?').resolve(page([1, 2], 'c2'));
+  await first;
+
+  // User marks 1 read and stars 2 while a reload and a page load arrive with older server state
+  const mark1 = entries.setRead(1, true);
+  const star2 = entries.setStarred(2, true);
+  assert.equal(entries.find(1)?.read, true);
+  assert.equal(entries.find(2)?.starred, true);
+
+  const reload = entries.load({ view: 'all' }, true);
+  call('GET /entries?view=all').resolve(page([1, 2], 'c2'));
+  await reload;
+  assert.equal(entries.find(1)?.read, true);
+  assert.equal(entries.find(2)?.starred, true);
+
+  // Also when `more()` appends an entry that already has an in-flight detail mutation
+  const open3 = entries.open(3);
+  call('GET /entries/3').resolve(entry(3));
+  await open3;
+  const star3 = entries.setStarred(3, true);
+  const more = entries.more();
+  call('cursor=c2').resolve(page([3]));
+  await more;
+  assert.equal(entries.find(3)?.starred, true);
+
+  call('PATCH /entries/1').resolve(undefined);
+  call('PATCH /entries/2').resolve(undefined);
+  call('PATCH /entries/3').resolve(undefined);
+  await Promise.all([mark1, star2, star3]);
+});
+
+test('F-04b: slow open never reverts an in-flight optimistic star or read from the list', async () => {
+  const { entries, call } = harness();
+  const first = entries.load({ view: 'all' });
+  call('GET /entries?').resolve(page([5]));
+  await first;
+
+  const opening = entries.open(5);
+  const star = entries.setStarred(5, true);
+  const read = entries.setRead(5, true);
+  // Detail arrives with stale server values (before the PATCHes finished)
+  call('GET /entries/5').resolve(entry(5, { read: false, starred: false }));
+  await opening;
+  assert.equal(entries.detailOf(5)?.starred, true);
+  assert.equal(entries.detailOf(5)?.read, true);
+
+  call('PATCH /entries/5').resolve(undefined);
+  call('PATCH /entries/5').resolve(undefined);
+  await Promise.all([star, read]);
+});
+
+test('a slow list and detail cannot overwrite a PATCH that finished while both were loading', async () => {
+  const { entries, call } = harness();
+  const first = entries.load({ view: 'all' });
+  call('GET /entries?').resolve(page([1]));
+  await first;
+  const opening = entries.open(1);
+  const star = entries.setStarred(1, true);
+  const reload = entries.load({ view: 'all' }, true);
+  call('PATCH /entries/1').resolve(undefined);
+  await star;
+  await tick();
+  call('GET /entries/1').resolve(entry(1));
+  call('GET /entries?').resolve(page([1]));
+  await Promise.all([opening, reload]);
+  assert.equal(entries.detailOf(1)?.starred, true);
+  assert.equal(entries.find(1)?.starred, true);
+});
+
+test('F-04c: markAllRead drops stale in-flight more() pages instead of appending unread items', async () => {
+  const { entries, call } = harness();
+  const first = entries.load({ view: 'all' });
+  call('GET /entries?').resolve(page([1], 'c2'));
+  await first;
+
+  const more = entries.more();
+  const markAll = entries.markAllRead();
+  call('POST /entries/mark-read').resolve({ marked: 2 });
+  await markAll;
+  assert.equal(entries.items[0]?.read, true);
+  assert.equal(entries.list.is, 'ready');
+
+  // Stale `more()` resolves after `markAllRead()` succeeded with older `read: false` items
+  call('cursor=c2').resolve(page([2]));
+  await more;
+  assert.deepEqual(entries.items.map((e) => e.id), [1]);
+  assert.equal(entries.list.is, 'ready');
+});
+
+test('F-04d: a failing in-flight setRead cannot revert an entry to unread after markAllRead succeeded', async () => {
+  const { entries, call } = harness();
+  const first = entries.load({ view: 'all' });
+  call('GET /entries?').resolve(page([1, 2]));
+  await first;
+
+  const pendingRead = entries.setRead(1, true);
+  const markAll = entries.markAllRead();
+  call('POST /entries/mark-read').resolve({ marked: 2 });
+  await markAll;
+  assert.equal(entries.find(1)?.read, true);
+
+  // The earlier PATCH fails after markAllRead already marked everything read on the server
+  call('PATCH /entries/1').reject(new Error('network blip'));
+  await assert.doesNotReject(pendingRead);
+  assert.equal(entries.find(1)?.read, true);
+});
+
+test('F-03 & F-13: activeEntryId picks a single cursor highlight and refreshKey tracks feed across Unread/All toggles', () => {
+  assert.equal(activeEntryId(null, null), null);
+  assert.equal(activeEntryId(null, 5), 5);
+  assert.equal(activeEntryId(7, 5), 7);
+  assert.equal(activeEntryId(5, null), 5);
+
+  assert.equal(refreshKey({ view: 'all', feedId: 9 }), 'feed:9');
+  assert.equal(refreshKey({ view: 'unread', feedId: 9 }), 'feed:9');
+  assert.notEqual(refreshKey({ view: 'unread', folderId: 2 }), refreshKey({ view: 'all', folderId: 2 }));
 });

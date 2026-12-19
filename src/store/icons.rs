@@ -1,7 +1,7 @@
 //! Site icons of feeds (`feed_icons`): one small image per feed, or a note
 //! that none was found, so the site is not asked again on every fetch.
 
-use super::feeds::ProxyMode;
+use super::feeds::{FeedKey, ProxyRoute};
 use super::settings::Settings;
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -14,14 +14,11 @@ const MISSING_TTL: i64 = 7 * DAY;
 /// What the fetcher needs to look for one feed's icon.
 #[derive(Debug, Clone)]
 pub struct Job {
-    pub url: String,
+    pub key: FeedKey,
     pub site_url: Option<String>,
-    pub proxy_mode: ProxyMode,
-    pub proxy_id: Option<i64>,
+    pub proxy: ProxyRoute,
     /// The feed's own `User-Agent`, if it has one.
     pub user_agent: Option<String>,
-    /// The feed's configuration revision when the job was made (see [`put`]).
-    pub config_rev: i64,
 }
 
 /// The lookup to run for feed `id`, or `None` when icons are switched off,
@@ -33,17 +30,15 @@ pub fn job(conn: &Connection, id: i64, now: i64) -> anyhow::Result<Option<Job>> 
     let row = conn
         .query_row(
             "SELECT f.url, f.site_url, f.proxy_mode, f.proxy_id, i.checked_at, i.data IS NOT NULL, f.user_agent,
-                    f.config_rev
+                    f.config_rev, f.id, f.created_at, f.generation
              FROM feeds f LEFT JOIN feed_icons i ON i.feed_id = f.id WHERE f.id = ?1",
             [id],
             |r| {
                 let job = Job {
-                    url: r.get(0)?,
+                    key: FeedKey::read(r)?,
                     site_url: r.get(1)?,
-                    proxy_mode: ProxyMode::parse(&r.get::<_, String>(2)?),
-                    proxy_id: r.get(3)?,
+                    proxy: ProxyRoute::read(r)?,
                     user_agent: r.get(6)?,
-                    config_rev: r.get(7)?,
                 };
                 Ok((job, r.get::<_, Option<i64>>(4)?, r.get::<_, bool>(5)?))
             },
@@ -55,17 +50,20 @@ pub fn job(conn: &Connection, id: i64, now: i64) -> anyhow::Result<Option<Job>> 
     }))
 }
 
-/// Record a lookup made for configuration revision `rev`. A lookup that found nothing keeps an icon found
+/// Record a lookup made for a feed snapshot. A lookup that found nothing keeps an icon found
 /// earlier: a site that is down for a day does not lose its icon. `false` (nothing written) when the feed is gone
 /// or was reconfigured since the job was made: the icon would belong to the old address or route.
-pub fn put(conn: &Connection, id: i64, rev: i64, icon: Option<(&str, &[u8])>, now: i64) -> anyhow::Result<bool> {
+pub fn put(conn: &Connection, key: &FeedKey, icon: Option<(&str, &[u8])>, now: i64) -> anyhow::Result<bool> {
+    if !key.is_current(conn)? {
+        return Ok(false);
+    }
     let (mime, data) = icon.unzip();
     let n = conn.execute(
         "INSERT INTO feed_icons (feed_id, mime, data, checked_at)
-         SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM feeds WHERE id = ?1 AND config_rev = ?5)
+         VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT(feed_id) DO UPDATE SET
            mime = COALESCE(excluded.mime, mime), data = COALESCE(excluded.data, data), checked_at = excluded.checked_at",
-        params![id, mime, data, now, rev],
+        params![key.id, mime, data, now],
     )?;
     Ok(n == 1)
 }

@@ -5,8 +5,9 @@
   // Then skeleton / error / empty states or the day-grouped entries, and an end that loads the next page.
   import { sessionEpoch } from '../lib/api/client';
   import type { EntrySummary, View } from '../lib/api/types';
-  import { errorText } from '../lib/errors';
+  import { errorDetail, errorText } from '../lib/errors';
   import { badge, dayLabel, iso, listTime, num } from '../lib/format';
+  import { activeEntryId } from '../lib/model/entries.ts';
   import { repeatsTitle } from '../lib/model/text.ts';
   import { feedStatus, STATUS_CLASS } from './status';
   import { tr } from '../lib/i18n.svelte';
@@ -58,6 +59,7 @@
   let endSeen = $state(false);
   const feed = $derived(scope.feedId != null ? data.feedById.get(scope.feedId) : undefined);
   const stack = $derived(scope.feedId != null || scope.folderId != null);
+  const activeId = $derived(activeEntryId(entries.selectedId, entryId));
 
   // The end of the list loads the next page by itself once it has stayed in view for a moment (scrolling past
   // it does nothing). It is a box of fixed height that is never the scroll anchor, so rows on screen do not move.
@@ -191,6 +193,9 @@
         <div class="skeleton-row"><span class="skeleton"></span><span class="skeleton skeleton--title"></span><span class="skeleton"></span></div>
       {/each}
     </div>
+  {:else if data.failure(['feeds']) != null}
+    {@const err = data.failure(['feeds'])}
+    <Failure title={tr('无法读取订阅列表')} body={errorText(err)} detail={errorDetail(err)} retry={() => data.loadAll(['feeds', 'folders', 'counters'])} />
   {:else if !data.feeds.length}
     <div class="empty">
       <Icon id="rss" cls="empty__icon" />
@@ -250,8 +255,8 @@
         {#if i === 0 || day !== dayLabel(entries.items[i - 1]!.sort_at)}<li class="daygroup" aria-hidden="true">{day}</li>{/if}
         {@const f = data.feedById.get(e.feed_id)}
         {@const summary = e.summary_text && !repeatsTitle(e.title, e.summary_text) ? e.summary_text : ''}
-        <li class="entry" class:is-read={e.read} class:is-selected={entryId === e.id || entries.selectedId === e.id} id="entry-{e.id}">
-          <a class="entry__link" href={entryHref(e.id)} aria-current={entryId === e.id || undefined}>
+        <li class="entry" class:is-read={e.read} class:is-selected={activeId === e.id} id="entry-{e.id}">
+          <a class="entry__link" href={entryHref(e.id)} aria-current={entryId === e.id ? 'true' : undefined}>
             <span class="entry__dot" aria-hidden="true"></span>
             <span class="entry__top"
               ><span class="entry__feed" dir="auto">{f?.title ?? ''}</span><Icon id="star" cls="entry__star{e.starred ? '' : ' is-off'}" />{#if e.starred}<span

@@ -20,7 +20,7 @@ class Router {
   search = $state(location.search);
   /** Path before the latest navigation (for focus placement). */
   from = '';
-  revision = 0;
+  revision = $state(0);
 
   constructor() {
     window.addEventListener('popstate', () => this.go(location.pathname, () => undefined));

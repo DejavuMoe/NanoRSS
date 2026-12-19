@@ -46,6 +46,8 @@ function harness(whileDone?: () => void) {
     watch,
     round,
     sleeps,
+    statuses,
+    reloads,
     done: () => done,
     signOut: () => session++,
     later: (ms: number) => (clock += ms),
@@ -135,5 +137,53 @@ test('a fetch asked for while the counters are read starts a watch of its own', 
   await h.round(0);
   await tick();
   assert.equal(h.done(), 2);
+  assert.equal(h.watch.is, 'idle');
+});
+
+test('F-14: start() called during sleep() extends the deadline instead of stopping on timeout', async () => {
+  const h = harness();
+  h.watch.start();
+  await h.round(2);
+  // Advance almost to the 180s cap while waiting in sleep()
+  h.later(179_000);
+  h.watch.start();
+  // Sleep finishes at 180s; the deadline must have been extended from 179s
+  h.later(1_000);
+  await h.round(2);
+  assert.equal(h.watch.is, 'watching');
+  assert.equal(h.done(), 0);
+  // A delayed wakeup does not shift the cap past 180 seconds from the last request.
+  h.later(179_000);
+  await h.round(2);
+  await tick();
+  assert.equal(h.done(), 1);
+  assert.equal(h.watch.is, 'idle');
+});
+
+test('F-14: an error in status() recovers back to idle, or restarts if asked again meanwhile', async () => {
+  const h = harness();
+  h.watch.start();
+  await tick();
+  h.sleeps.shift()?.();
+  await tick();
+  h.statuses.shift()?.reject(new Error('offline'));
+  await tick();
+  assert.equal(h.watch.is, 'idle');
+  assert.equal(h.done(), 0);
+
+  // Can start again cleanly after a failure
+  h.watch.start();
+  assert.equal(h.watch.is, 'watching');
+  await tick();
+  h.sleeps.shift()?.();
+  await tick();
+  // Asked again while status() is in flight and about to fail -> restarts a new watch
+  h.watch.start();
+  h.statuses.shift()?.reject(new Error('blip'));
+  await tick();
+  assert.equal(h.watch.is, 'watching');
+  await h.round(0);
+  await tick();
+  assert.equal(h.done(), 1);
   assert.equal(h.watch.is, 'idle');
 });

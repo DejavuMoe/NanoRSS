@@ -54,7 +54,12 @@ fn respond(src: &impl Source, method: &Method, path: &str, headers: &HeaderMap) 
     // The root is the app whatever the client accepts (`curl http://host/`). Other client-side routes: only
     // navigations (Accept: text/html) get the SPA shell, so stray asset/favicon requests get a real 404.
     let wants_html = path.is_empty()
-        || headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()).is_some_and(|v| v.contains("text/html"));
+        || headers
+            .get_all(header::ACCEPT)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(','))
+            .any(|item| item.split(';').next().is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/html")));
     if wants_html {
         if let Some(res) = asset(src, "index.html", headers) {
             return res;
@@ -142,8 +147,9 @@ fn accepts(headers: &HeaderMap, coding: &str) -> bool {
             let mut parts = item.split(';').map(str::trim);
             parts.next().is_some_and(|name| name.eq_ignore_ascii_case(coding))
                 && !parts.any(|p| {
-                    let q = p.strip_prefix("q=").or_else(|| p.strip_prefix("Q="));
-                    q.is_some_and(|q| q.trim().parse::<f32>().is_ok_and(|q| q <= 0.0))
+                    p.split_once('=').is_some_and(|(k, q)| {
+                        k.trim().eq_ignore_ascii_case("q") && q.trim().parse::<f32>().is_ok_and(|q| q <= 0.0)
+                    })
                 })
         },
     )
@@ -162,6 +168,7 @@ mod tests {
     #[test]
     fn accept_encoding_parsing() {
         assert!(accepts(&h("gzip, deflate, br, zstd"), "br"));
+        assert!(!accepts(&h("br; Q = 0"), "br"));
         assert!(accepts(&h("GZIP;q=0.5"), "gzip"));
         assert!(!accepts(&h("br;q=0, gzip"), "br"));
         assert!(!accepts(&h("br;q=0.000"), "br"));
@@ -199,7 +206,7 @@ mod tests {
     fn get_with(method: &Method, path: &str, headers: &[(header::HeaderName, &str)]) -> Response {
         let mut h = HeaderMap::new();
         for (name, value) in headers {
-            h.insert(name.clone(), HeaderValue::from_str(value).unwrap());
+            h.append(name.clone(), HeaderValue::from_str(value).unwrap());
         }
         respond(&Fixed, method, path, &h)
     }
@@ -212,6 +219,14 @@ mod tests {
             assert_eq!(res.headers()[header::CONTENT_TYPE], "text/html");
         }
         // Other client-side routes answer navigations only.
+        assert_eq!(
+            get(
+                "/settings/feeds",
+                &[(header::ACCEPT, "application/json"), (header::ACCEPT, "Text/HTML; charset=utf-8")]
+            )
+            .status(),
+            StatusCode::OK
+        );
         assert_eq!(get("/settings/feeds", &[(header::ACCEPT, "text/html")]).status(), StatusCode::OK);
         assert_eq!(get("/foo.json", &[(header::ACCEPT, "*/*")]).status(), StatusCode::NOT_FOUND);
         assert_eq!(get("/i18n/en.json", &[]).status(), StatusCode::OK);

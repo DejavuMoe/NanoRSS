@@ -2,9 +2,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Feed } from '../api/types';
 import {
+  bucketFeeds,
+  editorHidden,
   feedForm,
   feedPatch,
+  fetchSettled,
   folderId,
+  followsSave,
   groupKey,
   grouped,
   hasProblem,
@@ -15,9 +19,7 @@ import {
   moved,
   network,
   networkValue,
-  bucketFeeds,
   problemIds,
-  followsSave,
   refetches,
   resubscription,
   shown,
@@ -146,15 +148,41 @@ test('a network choice converts both ways', () => {
 });
 
 test('the editor shows what the feed has: its own title or none, minutes, the route as a choice', () => {
-  assert.deepEqual(feedForm(stored()), { url: 'https://example.test/feed.xml', title: '', folder: '', net: 'inherit', interval: null, enabled: true, fulltext: false, ua: '' });
+  assert.deepEqual(feedForm(stored()), {
+    url: 'https://example.test/feed.xml',
+    title: '',
+    folder: '',
+    net: 'inherit',
+    interval: { mode: 'auto' },
+    enabled: true,
+    fulltext: false,
+    ua: '',
+  });
   const f = stored({ user_title: 'Mine', folder_id: 7, proxy_mode: 'proxy', proxy_id: 4, interval_override: 5400, enabled: false, fulltext: true, user_agent: 'Reader/1.0' });
-  assert.deepEqual(feedForm(f), { url: f.url, title: 'Mine', folder: '7', net: 'p4', interval: 90, enabled: false, fulltext: true, ua: 'Reader/1.0' });
+  assert.deepEqual(feedForm(f), {
+    url: f.url,
+    title: 'Mine',
+    folder: '7',
+    net: 'p4',
+    interval: { mode: 'fixed', minutes: 90 },
+    enabled: false,
+    fulltext: true,
+    ua: 'Reader/1.0',
+  });
 });
 
 test('saving sends seconds and null for what is empty, names the address only when it changed, and nothing the user left alone', () => {
   const was = stored();
   assert.deepEqual(feedPatch(trimmed(feedForm(was)), was), {});
-  const sent = trimmed({ ...feedForm(was), url: '  https://example.test/new.xml ', title: ' Mine ', folder: '7', net: 'p4', interval: 90, ua: ' Reader/1.0 ' });
+  const sent = trimmed({
+    ...feedForm(was),
+    url: '  https://example.test/new.xml ',
+    title: ' Mine ',
+    folder: '7',
+    net: 'p4',
+    interval: { mode: 'fixed', minutes: 90 },
+    ua: ' Reader/1.0 ',
+  });
   assert.deepEqual(feedPatch(sent, was), {
     title: 'Mine',
     folder_id: 7,
@@ -168,10 +196,10 @@ test('saving sends seconds and null for what is empty, names the address only wh
 
 test('saving a title, folder, interval or full text never names the network, the address or the User-Agent', () => {
   const was = stored({ proxy_mode: 'proxy', proxy_id: 4, user_agent: 'Reader/1.0', user_title: 'Old', folder_id: 2, interval_override: 600 });
-  const body = feedPatch(trimmed({ ...feedForm(was), title: 'New', folder: '', interval: 30, fulltext: true }), was);
+  const body = feedPatch(trimmed({ ...feedForm(was), title: 'New', folder: '', interval: { mode: 'fixed', minutes: 30 }, fulltext: true }), was);
   assert.deepEqual(body, { title: 'New', folder_id: null, interval: 1800, fulltext: true });
   // clearing what was set sends null, never the old value
-  assert.deepEqual(feedPatch(trimmed({ ...feedForm(was), title: '  ', ua: '', interval: null }), was), { title: null, user_agent: null, interval: null });
+  assert.deepEqual(feedPatch(trimmed({ ...feedForm(was), title: '  ', ua: '', interval: { mode: 'auto' } }), was), { title: null, user_agent: null, interval: null });
   // pausing alone
   assert.deepEqual(feedPatch(trimmed({ ...feedForm(was), enabled: false }), was), { enabled: false });
   // a route back to "inherit" names both fields
@@ -199,7 +227,7 @@ test('a save the server answers with a fetch is followed: a new address, route o
   const was = stored({ enabled: false });
   const form = feedForm(was);
   assert.equal(refetches(form, was), false);
-  assert.equal(refetches({ ...form, title: 'Renamed', folder: '7', interval: 30, fulltext: true }, was), false);
+  assert.equal(refetches({ ...form, title: 'Renamed', folder: '7', interval: { mode: 'fixed', minutes: 30 }, fulltext: true }, was), false);
   assert.equal(refetches({ ...form, url: 'https://example.test/new.xml' }, was), true);
   assert.equal(refetches({ ...form, net: 'direct' }, was), true);
   assert.equal(refetches({ ...form, ua: 'Reader/1.0' }, was), true);
@@ -247,21 +275,27 @@ test('subscribe again: one request with the address, folder, route, title and ev
   });
 });
 
-test('interval: adaptive is an empty box, never "every 0 minutes"; a fixed one starts from the default', () => {
-  assert.equal(feedForm(stored()).interval, null);
+test('F-06 interval: explicit auto/fixed mode keeps 0 distinct from empty and adaptive', () => {
+  assert.deepEqual(feedForm(stored()).interval, { mode: 'auto' });
   assert.equal(intervalFixed(feedForm(stored())), false);
   assert.equal(intervalFixed(feedForm(stored({ interval_override: 5400 }))), true);
-  assert.equal(intervalFor(true, 1800), 30);
-  assert.equal(intervalFor(true, undefined), 60);
+  assert.deepEqual(intervalFor(true, 1800), { mode: 'fixed', minutes: 30 });
+  assert.deepEqual(intervalFor(true, undefined), { mode: 'fixed', minutes: 60 });
   // never below the smallest interval the box accepts
-  assert.equal(intervalFor(true, 60), 5);
-  assert.equal(intervalFor(false, 1800), null);
+  assert.deepEqual(intervalFor(true, 60), { mode: 'fixed', minutes: 5 });
+  assert.deepEqual(intervalFor(false, 1800), { mode: 'auto' });
   // adaptive is sent as no override
   const fixed = stored({ interval_override: 5400 });
-  assert.deepEqual(feedPatch({ ...feedForm(fixed), interval: null }, fixed), { interval: null });
-  // an emptied box (0) is still a fixed interval waiting for its number, and never "every 0 minutes" on the wire
-  assert.equal(intervalFixed({ interval: 0 }), true);
-  assert.equal(feedPatch({ ...feedForm(fixed), interval: 0 }, fixed).interval, null);
+  assert.deepEqual(feedPatch({ ...feedForm(fixed), interval: { mode: 'auto' } }, fixed), { interval: null });
+  // typing 0 stays fixed with minutes === 0 (not coerced to null/empty), and never sends "every 0 minutes" on the wire
+  const zero = { mode: 'fixed' as const, minutes: 0 };
+  const empty = { mode: 'fixed' as const, minutes: null };
+  assert.equal(intervalFixed({ interval: zero }), true);
+  assert.equal(intervalFixed({ interval: empty }), true);
+  assert.equal(zero.minutes, 0);
+  assert.equal(empty.minutes, null);
+  assert.equal(feedPatch({ ...feedForm(fixed), interval: zero }, fixed).interval, null);
+  assert.equal(feedPatch({ ...feedForm(fixed), interval: empty }, fixed).interval, null);
 });
 
 test('a save names only what the user changed: a title edit never resumes a feed that auto-paused meanwhile', () => {
@@ -285,7 +319,7 @@ test('dirty-only patch: each field is named alone when it alone changed', () => 
   assert.deepEqual(feedPatch({ ...form, folder: '' }, was), { folder_id: null });
   assert.deepEqual(feedPatch({ ...form, enabled: false }, was), { enabled: false });
   assert.deepEqual(feedPatch({ ...form, fulltext: true }, was), { fulltext: true });
-  assert.deepEqual(feedPatch({ ...form, interval: 30 }, was), { interval: 1800 });
+  assert.deepEqual(feedPatch({ ...form, interval: { mode: 'fixed', minutes: 30 } }, was), { interval: 1800 });
   assert.deepEqual(feedPatch({ ...form, ua: '' }, was), { user_agent: null });
   // a route is always named whole: the server takes proxy_id only with proxy_mode
   assert.deepEqual(feedPatch({ ...form, net: 'direct' }, was), { proxy_mode: 'direct', proxy_id: null });
@@ -326,4 +360,26 @@ test('a problem follows the status the server says when there is one', () => {
   assert.equal(hasProblem({ enabled: true, error_count: 0, status: { is: 'failing', errors: 1, retry_at: 0 } }), true);
   assert.equal(hasProblem({ enabled: false, error_count: 0, status: { is: 'disabled' } }), true);
   assert.equal(hasProblem({ enabled: true, error_count: 0, status: { is: 'pending' } }), false);
+});
+
+test('F-12: editorHidden detects when the edited feed is filtered out or its folder group is folded', () => {
+  const feeds = [feed(1, { folder_id: 7 }), feed(2, { folder_id: null })];
+  assert.equal(editorHidden(null, feeds, {}), false);
+  assert.equal(editorHidden(1, feeds, {}), false);
+  assert.equal(editorHidden(1, feeds, { '7': true }), true);
+  assert.equal(editorHidden(2, feeds, { '7': true }), false);
+  assert.equal(editorHidden(2, feeds, { none: true }), true);
+  assert.equal(editorHidden(1, [feed(2)], {}), true);
+});
+
+test('F-13: fetchSettled detects same-second completions via status or other feed fields', () => {
+  const before = stored({ last_fetched_at: 1000, last_success_at: 900, error_count: 1, last_error: 'HTTP 500', next_fetch_at: 1100 });
+  // Nothing changed and queue is still busy
+  assert.equal(fetchSettled(before, { ...before }, { fetching: 1, queued: 0 }), false);
+  // Same-second fetch finished and queue is empty -> settled without stalling 30s
+  assert.equal(fetchSettled(before, { ...before }, { fetching: 0, queued: 0 }), true);
+  // Same-second fetch cleared error or updated next_fetch_at -> settled even if other feeds are queued
+  assert.equal(fetchSettled(before, { ...before, error_count: 0, last_error: null }, { fetching: 1, queued: 2 }), true);
+  assert.equal(fetchSettled(before, { ...before, next_fetch_at: 4600 }, { fetching: 1, queued: 2 }), true);
+  assert.equal(fetchSettled(before, { ...before, last_fetched_at: 1001 }, null), true);
 });

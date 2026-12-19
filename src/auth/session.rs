@@ -83,10 +83,12 @@ pub fn purge_expired(conn: &Connection, now: i64) -> anyhow::Result<usize> {
         .execute("DELETE FROM sessions WHERE expires_at <= ?1 OR last_seen_at <= ?2", params![now, now - IDLE_TTL])?)
 }
 
-/// The single user's name and password hash.
-pub fn user(conn: &Connection) -> anyhow::Result<Option<(String, String)>> {
+/// The single user's name, password hash and password version.
+pub fn user(conn: &Connection) -> anyhow::Result<Option<(String, String, i64)>> {
     Ok(conn
-        .query_row("SELECT username, password_hash FROM users WHERE id = 1", [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .query_row("SELECT username, password_hash, password_version FROM users WHERE id = 1", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
         .optional()?)
 }
 
@@ -100,28 +102,28 @@ pub fn create_user(conn: &Connection, username: &str, password_hash: &str, now: 
     Ok(n == 1)
 }
 
-/// A new password, only while the stored hash is still `old` (the one the current password was verified against):
-/// `false`, and nothing written, when it changed meanwhile.
-pub fn set_password(conn: &Connection, old: &str, password_hash: &str, now: i64) -> anyhow::Result<bool> {
+/// A real password change invalidates concurrent verifications. Transparent upgrades do not.
+pub fn set_password(
+    conn: &Connection,
+    username: &str,
+    version: i64,
+    password_hash: &str,
+    now: i64,
+) -> anyhow::Result<bool> {
     let n = conn.execute(
-        "UPDATE users SET password_hash = ?2, password_changed_at = ?3 WHERE id = 1 AND password_hash = ?1",
-        params![old, password_hash, now],
+        "UPDATE users SET password_hash = ?3, password_changed_at = ?4, password_version = password_version + 1
+         WHERE id = 1 AND username = ?1 AND password_version = ?2",
+        params![username, version, password_hash, now],
     )?;
     Ok(n == 1)
 }
 
-/// Whether the user is still `username` with the password hash `verified`. A password is verified outside the write
-/// transaction (hashing takes a while); a login or password change checks this inside it, so a password changed in
-/// between is never logged in with, nor overwritten.
-pub fn credentials_unchanged(conn: &Connection, username: &str, verified: &str) -> anyhow::Result<bool> {
-    Ok(conn
-        .query_row(
-            "SELECT 1 FROM users WHERE id = 1 AND username = ?1 AND password_hash = ?2",
-            params![username, verified],
-            |_| Ok(()),
-        )
-        .optional()?
-        .is_some())
+pub fn credentials_unchanged(conn: &Connection, username: &str, version: i64) -> anyhow::Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM users WHERE id = 1 AND username = ?1 AND password_version = ?2)",
+        params![username, version],
+        |r| r.get(0),
+    )?)
 }
 
 /// Transparent upgrade to the current hash parameters (keeps `password_changed_at`), only while the stored hash is
@@ -138,8 +140,8 @@ mod tests {
     use super::*;
     use crate::store::Store;
 
-    #[tokio::test]
-    async fn lifecycle() {
+    #[test]
+    fn lifecycle() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         let c = store.connect().unwrap();
@@ -170,43 +172,31 @@ mod tests {
 
     /// A hash verified before a password change no longer counts after it: it neither matches nor is rehashed over
     /// the new password.
-    #[tokio::test]
-    async fn verified_hash_goes_stale_when_the_password_changes() {
+    #[test]
+    fn verified_hash_goes_stale_when_the_password_changes() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         let c = store.connect().unwrap();
         assert!(create_user(&c, "ann", "$old", 1).unwrap());
-        assert!(credentials_unchanged(&c, "ann", "$old").unwrap());
-        assert!(!credentials_unchanged(&c, "bob", "$old").unwrap());
-        assert!(!credentials_unchanged(&c, "ann", "$other").unwrap());
+        assert!(credentials_unchanged(&c, "ann", 0).unwrap());
+        assert!(!credentials_unchanged(&c, "bob", 0).unwrap());
+        assert!(!credentials_unchanged(&c, "ann", 1).unwrap());
 
         // Upgrade while nothing changed.
         assert!(rehash(&c, "$old", "$upgraded").unwrap());
         assert_eq!(user(&c).unwrap().unwrap().1, "$upgraded");
 
+        assert!(credentials_unchanged(&c, "ann", 0).unwrap());
+        assert!(!set_password(&c, "bob", 0, "$lost", 2).unwrap());
         // A login (or a second password change) verified "$upgraded"; the password changes before its transaction.
-        assert!(set_password(&c, "$upgraded", "$new", 2).unwrap());
-        assert!(!credentials_unchanged(&c, "ann", "$upgraded").unwrap());
+        assert!(set_password(&c, "ann", 0, "$new", 2).unwrap());
+        assert!(!credentials_unchanged(&c, "ann", 0).unwrap());
         assert!(!rehash(&c, "$upgraded", "$stale-rehash").unwrap());
         assert_eq!(user(&c).unwrap().unwrap().1, "$new");
-        assert!(!set_password(&c, "$upgraded", "$lost", 3).unwrap());
-        assert!(set_password(&c, "$new", "$newer", 3).unwrap());
+        assert!(!set_password(&c, "ann", 0, "$lost", 3).unwrap());
+        assert!(set_password(&c, "ann", 1, "$newer", 3).unwrap());
         assert_eq!(user(&c).unwrap().unwrap().1, "$newer");
-    }
-
-    #[tokio::test]
-    async fn rehash_is_compare_and_swap() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(dir.path()).unwrap();
-        let c = store.connect().unwrap();
-        assert!(create_user(&c, "ann", "old", 1).unwrap());
-        assert!(credentials_unchanged(&c, "ann", "old").unwrap());
-        // The password changed while a login was verifying against "old": its rehash must not land.
-        assert!(set_password(&c, "old", "changed", 2).unwrap());
-        assert!(!credentials_unchanged(&c, "ann", "old").unwrap());
-        assert!(!rehash(&c, "old", "upgraded-old").unwrap());
-        assert_eq!(user(&c).unwrap().unwrap().1, "changed");
-        assert!(rehash(&c, "changed", "upgraded").unwrap());
-        assert_eq!(user(&c).unwrap().unwrap().1, "upgraded");
+        assert!(rehash(&c, "$newer", "$upgraded-new").unwrap());
+        assert_eq!(user(&c).unwrap().unwrap(), ("ann".into(), "$upgraded-new".into(), 2));
     }
 }

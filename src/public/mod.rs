@@ -307,7 +307,7 @@ pub fn rfc3339(secs: i64) -> String {
 }
 
 fn rfc822(secs: i64) -> String {
-    httpdate::fmt_http_date(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs.max(0) as u64))
+    httpdate::fmt_http_date(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs.clamp(0, MAX_RFC3339) as u64))
 }
 
 // ---- HTML ----
@@ -379,7 +379,7 @@ impl View<'_> {
     /// `<!doctype html>` up to the opening `<div class="pub">`.
     fn open(&self, out: &mut String, title: &str) {
         let c = &self.collection.settings;
-        let home = self.home();
+        let home = escape(self.home());
         let _ = write!(out, "<!doctype html>\n<html lang=\"{}\">\n<head>\n<meta charset=\"utf-8\">\n", self.lang.tag());
         out.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
         out.push_str("<meta name=\"color-scheme\" content=\"light dark\">\n");
@@ -391,7 +391,7 @@ impl View<'_> {
         if let Some(d) = &c.description {
             let _ = writeln!(out, "<meta name=\"description\" content=\"{}\">", escape(d.as_str()));
         }
-        let _ = writeln!(out, "<link rel=\"stylesheet\" href=\"{}/p/style.css\">", self.base);
+        let _ = writeln!(out, "<link rel=\"stylesheet\" href=\"{}/p/style.css\">", escape(self.base));
         if c.publish_feeds {
             let name = escape(c.title.as_str());
             for (ty, file) in [
@@ -408,7 +408,7 @@ impl View<'_> {
     /// The feed formats, when there is anything to subscribe to.
     fn formats(&self, out: &mut String) {
         let c = &self.collection.settings;
-        let home = self.home();
+        let home = escape(self.home());
         if !(c.publish_feeds || c.publish_opml) {
             return;
         }
@@ -452,7 +452,7 @@ impl View<'_> {
 pub fn html(v: &View<'_>) -> String {
     let c = &v.collection.settings;
     let title = escape(c.title.as_str());
-    let home = v.home();
+    let home = escape(v.home());
     let [_, pagination, older, untitled, empty, _] = v.lang.text();
     let mut out = String::with_capacity(capacity(v, 100));
     v.open(&mut out, &title);
@@ -471,7 +471,7 @@ pub fn html(v: &View<'_>) -> String {
     let this_year = civil(crate::store::now().div_euclid(86_400)).0;
     let mut day = None;
     for e in v.entries {
-        let days = e.sort_at.div_euclid(86_400);
+        let days = e.sort_at.clamp(0, MAX_RFC3339).div_euclid(86_400);
         if day != Some(days) {
             if day.is_some() {
                 out.push_str("</ol>\n</section>\n");
@@ -543,7 +543,7 @@ fn row(out: &mut String, v: &View<'_>, e: &PublicEntry, untitled: &str) {
     });
     match (v.entry_url(e), link(e)) {
         (Some(own), _) => {
-            let _ = write!(out, "<a href=\"{own}\">{et}</a>");
+            let _ = write!(out, "<a href=\"{}\">{et}</a>", escape(own));
         }
         (None, Some(u)) => {
             let _ = write!(out, "<a href=\"{}\" {OUT}>{et}</a>", escape(u));
@@ -577,7 +577,7 @@ fn row(out: &mut String, v: &View<'_>, e: &PublicEntry, untitled: &str) {
 pub fn entry_html(v: &View<'_>, e: &PublicEntry, newer: Option<&PublicEntry>, older: Option<&PublicEntry>) -> String {
     let c = &v.collection.settings;
     let name = escape(c.title.as_str());
-    let home = v.home();
+    let home = escape(v.home());
     let [_, _, _, untitled, ..] = v.lang.text();
     let [nav_label, prev_label, next_label, none_label] = v.lang.entry_text();
     let blank = e.title.trim().is_empty();
@@ -611,7 +611,7 @@ pub fn entry_html(v: &View<'_>, e: &PublicEntry, newer: Option<&PublicEntry>, ol
     if let Some(a) = &e.author {
         let _ = write!(out, "<span dir=\"auto\">{}</span>", escape(a.as_str()));
     }
-    let at = e.published_at.unwrap_or(e.sort_at);
+    let at = e.published_at.unwrap_or(e.sort_at).clamp(0, MAX_RFC3339);
     let _ = write!(out, "<time datetime=\"{}\">{}</time>", rfc3339(at), v.lang.stamp(at));
     if let Some(u) = link(e)
         && let Some(host) = url::Url::parse(u).ok().and_then(|p| p.host_str().map(str::to_owned))
@@ -666,7 +666,7 @@ fn xml_illegal(c: char) -> bool {
 
 /// Escaped XML text without the characters XML cannot carry: one of them would make a strict reader reject the
 /// whole document.
-fn xml(s: &str) -> Cow<'_, str> {
+pub(crate) fn xml(s: &str) -> Cow<'_, str> {
     if s.contains(xml_illegal) {
         let clean: String = s.chars().filter(|&c| !xml_illegal(c)).collect();
         Cow::Owned(escape(clean.as_str()).into_owned())
@@ -679,7 +679,7 @@ fn xml(s: &str) -> Cow<'_, str> {
 
 pub fn rss(v: &View<'_>) -> String {
     let c = &v.collection.settings;
-    let home = v.home();
+    let home = escape(v.home());
     let mut out = String::with_capacity(capacity(v, 125));
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     out.push_str("<rss version=\"2.0\" xmlns:atom=\"http://www.w3.org/2005/Atom\">\n<channel>\n");
@@ -724,7 +724,7 @@ fn description(show: ShowContent, e: &PublicEntry) -> Option<&str> {
 
 pub fn atom(v: &View<'_>) -> String {
     let c = &v.collection.settings;
-    let home = v.home();
+    let home = escape(v.home());
     let title = xml(c.title.as_str());
     let mut out = String::with_capacity(capacity(v, 125));
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<feed xmlns=\"http://www.w3.org/2005/Atom\">\n");

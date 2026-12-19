@@ -69,3 +69,30 @@ export const withoutFolder = (f: PublicForm, id: number): PublicForm => ({ ...f,
 
 /** The form without feeds that were unsubscribed. */
 export const withoutFeeds = (f: PublicForm, ids: readonly number[]): PublicForm => ({ ...f, feed_ids: f.feed_ids.filter((x) => !ids.includes(x)) });
+
+const sameSet = (a: readonly number[], b: readonly number[]): boolean => {
+  if (a.length !== b.length) return false;
+  const s = new Set(a);
+  return b.every((x) => s.has(x));
+};
+
+/**
+ * Apply a completed save onto the public page form without clobbering fields the user edited while the save was in
+ * flight: fields untouched since `sent` take `saved`, fields edited meanwhile keep `current`.
+ */
+export function mergePublic(current: PublicForm, sent: PublicForm, saved: PublicForm): PublicForm {
+  return {
+    enabled: current.enabled === sent.enabled ? saved.enabled : current.enabled,
+    slug: current.slug === sent.slug ? saved.slug : current.slug,
+    title: current.title === sent.title ? saved.title : current.title,
+    description: current.description === sent.description ? saved.description : current.description,
+    show_content: current.show_content === sent.show_content ? saved.show_content : current.show_content,
+    max_items: current.max_items === sent.max_items ? saved.max_items : current.max_items,
+    hide_source_urls: current.hide_source_urls === sent.hide_source_urls ? saved.hide_source_urls : current.hide_source_urls,
+    noindex: current.noindex === sent.noindex ? saved.noindex : current.noindex,
+    publish_opml: current.publish_opml === sent.publish_opml ? saved.publish_opml : current.publish_opml,
+    publish_feeds: current.publish_feeds === sent.publish_feeds ? saved.publish_feeds : current.publish_feeds,
+    feed_ids: sameSet(current.feed_ids, sent.feed_ids) ? [...saved.feed_ids] : [...current.feed_ids],
+    folder_ids: sameSet(current.folder_ids, sent.folder_ids) ? [...saved.folder_ids] : [...current.folder_ids],
+  };
+}

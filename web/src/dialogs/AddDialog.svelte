@@ -46,11 +46,14 @@
   let net = $state('inherit');
   /** Only the discovery of the address as it is now may answer: typing meanwhile makes it stale. */
   const discovering = latest();
+  /** Only the active subscription attempt may close or reset the dialog stage. */
+  const subscribing = latest();
 
   // every open starts fresh
   $effect(() => {
     void shell.addSeq;
     discovering.cancel();
+    subscribing.cancel();
     stage = { is: 'input' };
     value = '';
     netOpen = false;
@@ -63,6 +66,10 @@
 
   const gh = $derived(screen.is === 'input' ? GITHUB_RE.exec(value.trim()) : null);
   const open = $derived(shell.dialog === 'add');
+
+  $effect(() => {
+    if (!gh) kindsMissing = false;
+  });
 
   /** The address changed: what was found for the old one, or is still being looked for, is about another address. */
   function typed(): void {
@@ -95,7 +102,7 @@
     const from = screen;
     const discovery = !repo && from.is === 'input';
     // only the discovery of the address as it is now may answer: typing meanwhile cancels it (`typed`)
-    const current = discovery ? discovering.begin() : () => true;
+    const current = discovery ? discovering.begin() : subscribing.begin();
     const where = { folder_id: folderId(folder), ...network(net) };
     // An answer belongs to the dialog that asked. Once that one was closed (and maybe opened again, empty), a
     // subscription still counts, but nothing of the answer is put into the form.
@@ -113,7 +120,7 @@
         // repositories are only queued by the server: follow their first fetch
         data.watchFetches();
         const names = KINDS.filter((k) => picked.includes(k[0])).map((k) => k[1]).join(', ');
-        done(feeds, tr('已订阅 {repo} 的 {kinds}', { repo, kinds: names }), mine());
+        done(feeds, tr('已订阅 {repo} 的 {kinds}', { repo, kinds: names }), mine() && current());
       } else if (discovery) {
         stage = { is: 'discovering' };
         const r = await api<{ candidates: Candidate[] }>('POST', '/feeds/discover', { url: sent.url, ...network(sent.net) });
@@ -124,9 +131,9 @@
         stage = { is: 'subscribing', from };
         const feed = await api<Feed>('POST', '/feeds', { url: from.chosen, ...where });
         if (epoch !== sessionEpoch) return;
-        done([feed], tr('已订阅 {name}', { name: feed.title }), mine());
+        done([feed], tr('已订阅 {name}', { name: feed.title }), mine() && current());
       }
-      if (mine()) stage = { is: 'input' };
+      if (mine() && current()) stage = { is: 'input' };
     } catch (e) {
       if (!mine() || !current()) return;
       stage = { is: 'input' };
@@ -224,7 +231,16 @@
           <div class="choices">
             {#each found.candidates as c (c.url)}
               <label class="choice"
-                ><input type="radio" name="candidate" value={c.url} checked={found.chosen === c.url} onchange={() => (found.chosen = c.url)} /><span class="choice__text"
+                ><input
+                  type="radio"
+                  name="candidate"
+                  value={c.url}
+                  checked={found.chosen === c.url}
+                  disabled={stage.is === 'subscribing'}
+                  onchange={() => {
+                    if (stage.is === 'found') stage.chosen = c.url;
+                  }}
+                /><span class="choice__text"
                   ><span>{c.title || c.url}</span><small>{c.url}</small></span
                 ></label
               >
@@ -247,7 +263,16 @@
     </div>
     <div class="dialog__foot">
       {#if screen.is === 'found'}
-        <button type="button" class="btn" onclick={() => (stage = { is: 'input' })}>{tr('返回')}</button>{@render primary(trc('verb', '订阅'))}
+        <button
+          type="button"
+          class="btn"
+          disabled={stage.is === 'subscribing'}
+          onclick={() => {
+            if (busy) return;
+            subscribing.cancel();
+            stage = { is: 'input' };
+          }}>{tr('返回')}</button
+        >{@render primary(trc('verb', '订阅'))}
       {:else}
         <button type="button" class="btn" onclick={() => shell.close()}>{tr('取消')}</button>{@render primary(
           gh ? trc('verb', '订阅') : tr('查找订阅'),

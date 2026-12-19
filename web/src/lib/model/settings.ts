@@ -28,3 +28,13 @@ export function settingsPatch(f: SettingsForm): Omit<Settings, 'default_user_age
 
 /** The form without a default proxy that was deleted: the choice goes back to what is saved (`saved`). */
 export const withoutProxy = (f: SettingsForm, id: number, saved: string): SettingsForm => (f.proxy === String(id) ? { ...f, proxy: saved } : f);
+
+/**
+ * Apply a completed save onto the form on screen without clobbering fields the user edited while the save was in
+ * flight: unchanged fields take `saved`, fields edited since `sent` keep `current`.
+ */
+export function mergeSettings(current: SettingsForm, sent: SettingsForm, saved: SettingsForm): SettingsForm {
+  // Keep the saved key order for the form and draft JSON comparisons.
+  const edits = Object.entries(current).filter(([key, value]) => value !== sent[key as keyof SettingsForm]);
+  return { ...saved, ...Object.fromEntries(edits) };
+}

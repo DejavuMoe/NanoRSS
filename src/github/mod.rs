@@ -14,7 +14,7 @@ use crate::fetch::{Fetcher, Outcome, schedule};
 use crate::safehttp::Request;
 use crate::secret::Keyring;
 use crate::store::entries::{self, NewEntry};
-use crate::store::feeds::{self, FeedInfo, NewFeed, ProxyMode};
+use crate::store::feeds::{self, FeedInfo, NewFeed, ProxyRoute};
 use crate::store::github::{self as gh, Rate, Repo, RepoMeta, Source, SourceKind};
 use crate::store::settings::Settings;
 use crate::store::{self, Store};
@@ -314,8 +314,7 @@ pub struct AddRepo {
     /// Checked with [`check_sources`].
     pub sources: Vec<SourceSpec>,
     pub folder_id: Option<i64>,
-    pub proxy_mode: ProxyMode,
-    pub proxy_id: Option<i64>,
+    pub proxy: ProxyRoute,
 }
 
 #[derive(Debug)]
@@ -472,7 +471,7 @@ impl GitHub {
         auth.set_sensitive(true);
         req.headers.insert(AUTHORIZATION, auth);
         // REST follows the global default proxy (docs/design.md §6.3).
-        let fetched = match self.fetcher.get_via(req, ProxyMode::Inherit, None).await? {
+        let fetched = match self.fetcher.get_via(req, ProxyRoute::Inherit).await? {
             Ok(f) => f,
             Err(e) => return Ok((None, Err(RestError::Network(e)))),
         };
@@ -646,7 +645,7 @@ impl GitHub {
             planned.push(Planned { kind: spec.kind, branch, follows_default, url });
         }
 
-        let (folder_id, proxy_mode, proxy_id) = (req.folder_id, req.proxy_mode, req.proxy_id);
+        let (folder_id, proxy) = (req.folder_id, req.proxy);
         let m = meta.clone();
         let created = self
             .store
@@ -658,7 +657,7 @@ impl GitHub {
                 {
                     return Ok(Err(AddError::Invalid("invalid_folder", "no such folder".into())));
                 }
-                if let (ProxyMode::Proxy, Some(id)) = (proxy_mode, proxy_id)
+                if let ProxyRoute::Proxy(id) = proxy
                     && !store::proxies::exists(tx, id)?
                 {
                     return Ok(Err(AddError::Invalid("invalid_proxy", "no such proxy".into())));
@@ -700,12 +699,11 @@ impl GitHub {
                         title: source_title(&m.owner, &m.name, p.kind, p.branch.as_deref()),
                         url: p.url,
                         folder_id,
-                        proxy_mode,
-                        proxy_id,
+                        proxy,
                     };
                     let feed_id = feeds::insert_kind(tx, "github", &feed, now)?;
                     // The first fetch below belongs to this request (it rolls everything back on a failure).
-                    feeds::hold_for_first_fetch(tx, feed_id, now)?;
+                    let key = feeds::hold_for_first_fetch(tx, feed_id, now)?;
                     let source = Source {
                         feed_id,
                         repo_id,
@@ -714,7 +712,7 @@ impl GitHub {
                         follows_default: p.follows_default,
                     };
                     gh::add_source(tx, &source)?;
-                    created.push((feed_id, p.kind, p.branch));
+                    created.push((key, p.kind, p.branch));
                 }
                 Ok(Ok(created))
             })
@@ -724,25 +722,22 @@ impl GitHub {
             Err(e) => return Ok(Err(e)),
         };
 
-        let ids: Vec<i64> = created.iter().map(|c| c.0).collect();
-        let remove = |ids: Vec<i64>| {
-            move |tx: &rusqlite::Transaction<'_>| {
-                for id in ids {
-                    feeds::delete(tx, id)?;
-                }
-                gh::purge_orphans(tx)
+        let remove = |tx: &rusqlite::Transaction<'_>, created: Vec<(feeds::FeedKey, SourceKind, Option<String>)>| {
+            for (key, _, _) in created {
+                key.delete_if_unchanged(tx)?;
             }
+            Ok(())
         };
         let mut failures = Vec::new();
-        for (id, kind, _) in &created {
+        for (key, kind, _) in &created {
             // Only a feed that answered counts: a fetch that was skipped or taken by someone else proved nothing.
-            let why = match self.fetcher.refresh(*id).await {
+            let why = match self.fetcher.refresh(key.id).await {
                 Ok(Outcome::Updated(_) | Outcome::NotModified) => continue,
                 Ok(Outcome::Failed(msg)) => msg,
                 Ok(Outcome::Busy) => "already being fetched; try again".to_owned(),
                 Ok(Outcome::Skipped) => "changed during its first fetch; try again".to_owned(),
                 Err(e) => {
-                    if let Err(cleanup) = self.store.write(remove(ids.clone())).await {
+                    if let Err(cleanup) = self.store.write(move |tx| remove(tx, created)).await {
                         tracing::warn!(error = %format!("{cleanup:#}"), "removing sources after a failed first fetch");
                     }
                     return Err(e);
@@ -751,21 +746,21 @@ impl GitHub {
             failures.push(format!("{}: {why}", kind.as_str()));
         }
         if !failures.is_empty() {
-            self.store.write(remove(ids.clone())).await?;
+            self.store.write(move |tx| remove(tx, created)).await?;
             return Ok(Err(AddError::Failed(failures.join("; "))));
         }
 
         if checked {
-            for (id, kind, branch) in &created {
-                if let Err(e) = self.backfill(*id, &meta, *kind, branch.as_deref()).await {
-                    tracing::warn!(feed = id, error = %format!("{e:#}"), "GitHub backfill failed");
+            for (key, kind, branch) in &created {
+                if let Err(e) = self.backfill(key.clone(), &meta, *kind, branch.as_deref()).await {
+                    tracing::warn!(feed = key.id, error = %format!("{e:#}"), "GitHub backfill failed");
                 }
             }
         }
         let infos = self
             .store
             .read(move |c| {
-                ids.iter().filter_map(|&id| feeds::get(c, id).transpose()).collect::<anyhow::Result<Vec<_>>>()
+                created.iter().filter_map(|(key, _, _)| key.info(c).transpose()).collect::<anyhow::Result<Vec<_>>>()
             })
             .await?;
         Ok(Ok(infos))
@@ -776,17 +771,13 @@ impl GitHub {
     /// list carries no dates.
     async fn backfill(
         &self,
-        feed_id: i64,
+        key: feeds::FeedKey,
         repo: &RepoMeta,
         kind: SourceKind,
         branch: Option<&str>,
     ) -> anyhow::Result<()> {
-        // The feed as it is before the (slow) REST call. Deleted or replaced by the time the call returns (its id
-        // reused by another feed, or moved to a renamed repository's URL): the history belongs to nothing that
-        // exists, and is dropped.
-        let Some(identity) = self.store.read(move |c| feeds::fetch_state(c, feed_id)).await? else {
-            return Ok(());
-        };
+        // The id may already have been reused while another source was fetching.
+        let feed_id = key.id;
         let base = format!("repos/{}/{}", repo.owner, repo.name);
         let found: Result<Vec<NewEntry>, RestError> = match kind {
             SourceKind::Releases => self
@@ -811,7 +802,7 @@ impl GitHub {
         let stats = self
             .store
             .write(move |tx| {
-                if !feeds::is_current(tx, &identity)? {
+                if !key.is_current(tx)? {
                     return Ok(None);
                 }
                 let now = store::now();
@@ -827,7 +818,6 @@ impl GitHub {
                     }
                 }
                 let stats = entries::upsert(tx, feed_id, &fresh, now, oldest_allowed)?;
-                gh::set_backfilled(tx, feed_id, now)?;
                 Ok(Some(stats))
             })
             .await?;
@@ -888,7 +878,7 @@ impl GitHub {
         let endpoints = self.endpoints.clone();
         self.store
             .write(move |tx| {
-                gh::update_repo(tx, old.id, &meta, now)?;
+                let applied = gh::update_repo(tx, old.id, &meta, now)?;
                 if meta.is_private && !old.is_private {
                     let removed = gh::unpublish_repo(tx, old.id)?;
                     tracing::warn!(
@@ -897,24 +887,32 @@ impl GitHub {
                         "repository is not public any more; unpublished its sources"
                     );
                 }
-                let renamed = meta.owner != old.owner || meta.name != old.name;
-                let branch_changed = meta.default_branch.is_some() && meta.default_branch != old.default_branch;
-                if !renamed && !branch_changed {
+                if !applied {
                     return Ok(());
                 }
-                for s in gh::sources(tx, old.id)? {
+                // A previous move may have collided even when the repository metadata is unchanged.
+                let sources = gh::sources(tx, old.id)?;
+                for s in &sources {
                     let branch = if s.kind == SourceKind::Commits && s.follows_default {
                         meta.default_branch.clone().or_else(|| s.branch.clone())
                     } else {
                         s.branch.clone()
                     };
+                    // On a simultaneous rename the new URL may be free while a pinned source owns the branch.
+                    if branch != s.branch && sources.iter().any(|other| other.kind == s.kind && other.branch == branch)
+                    {
+                        continue;
+                    }
                     let url = endpoints.atom(&meta.owner, &meta.name, s.kind, branch.as_deref())?;
                     let title = source_title(&meta.owner, &meta.name, s.kind, branch.as_deref());
+                    let Some(feed) = feeds::get(tx, s.feed_id)? else { continue };
+                    if feed.url == url.as_str() && feed.source_title == title && branch == s.branch {
+                        continue;
+                    }
                     if gh::move_feed(tx, s.feed_id, url.as_str(), &title, now)? && branch != s.branch {
                         gh::set_branch(tx, s.feed_id, branch.as_deref())?;
                     }
                 }
-                tracing::info!(repo = old.id, renamed, branch_changed, "GitHub repository metadata changed");
                 Ok(())
             })
             .await

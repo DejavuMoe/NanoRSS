@@ -9,6 +9,7 @@
     id,
     options,
     value = $bindable(''),
+    controlled = false,
     onchange,
     menuLabel,
     cls = '',
@@ -17,6 +18,8 @@
     id: string;
     options: Opt[];
     value?: string;
+    /** Parent owns `value`: picking an option calls `onchange` without mutating `value` locally. */
+    controlled?: boolean;
     onchange?: (v: string) => void;
     /** The list is a set of actions: the button keeps this label, holds no value, and every pick fires onchange. */
     menuLabel?: string;
@@ -30,13 +33,19 @@
   let btn: HTMLButtonElement;
   let menu = $state<HTMLDivElement>();
   let openedAt = 0;
-  const idx = $derived(menuLabel != null ? 0 : Math.max(0, options.findIndex((o) => o[0] === value)));
-  const cur = $derived(options[idx] ?? (['', ''] as Opt));
+  const foundIdx = $derived(menuLabel != null ? 0 : options.findIndex((o) => o[0] === value));
+  const idx = $derived(foundIdx >= 0 ? foundIdx : 0);
+  // Do not pretend options[0] is selected when `value` is missing from `options`.
+  const cur = $derived(menuLabel != null ? (['', ''] as Opt) : foundIdx >= 0 ? options[foundIdx]! : (['', ''] as Opt));
+
+  $effect(() => {
+    if ((disabled || !options.length) && open) hide(false);
+  });
 
   async function show(at: number): Promise<void> {
-    if (disabled) return;
+    if (disabled || !options.length) return;
     tipHide();
-    active = at;
+    active = Math.max(0, Math.min(at, options.length - 1));
     open = true;
     openedAt = Date.now();
     await tick();
@@ -58,11 +67,12 @@
     if (!o) return;
     if (menuLabel != null) onchange?.(o[0]);
     else if (o[0] !== value) {
-      value = o[0];
+      if (!controlled) value = o[0];
       onchange?.(o[0]);
     }
   }
   function move(i: number): void {
+    if (!options.length) return;
     active = (i + options.length) % options.length;
     void tick().then(reveal);
   }
@@ -82,7 +92,7 @@
   }
   function onkeydown(ev: KeyboardEvent): void {
     const k = ev.key;
-    if (ev.isComposing || disabled) return;
+    if (ev.isComposing || disabled || !options.length) return;
     const printable = k.length === 1 && /\S/.test(k) && !ev.ctrlKey && !ev.metaKey && !ev.altKey;
     if (open) {
       if (k === 'ArrowDown' || k === 'ArrowUp') move(active + (k === 'ArrowDown' ? 1 : -1));

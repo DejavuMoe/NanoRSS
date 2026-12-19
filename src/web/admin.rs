@@ -1,14 +1,15 @@
 //! Proxies, settings and system endpoints (docs/design.md §9).
 
+use super::ApiId;
 use super::{ApiError, ApiJson, AppState};
 use crate::safehttp::{self, ProxyScheme};
 use crate::secret::{KekSource, Keyring};
 use crate::store;
-use crate::store::feeds::{self as store_feeds, ProxyMode};
+use crate::store::feeds::{self as store_feeds, ProxyRoute};
 use crate::store::proxies::{self, Deleted, Fields, ProxyInfo};
 use crate::store::settings::{Patch, Settings};
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -46,6 +47,32 @@ fn invalid_proxy(msg: impl Into<std::borrow::Cow<'static, str>>) -> ApiError {
     ApiError::invalid("invalid_proxy", msg)
 }
 
+fn proxy_host(raw: &str) -> Option<String> {
+    if raw.contains(':') {
+        let literal = raw.strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or(raw);
+        let ip = literal.parse::<std::net::Ipv6Addr>().ok()?;
+        return Some(url::Host::<String>::Ipv6(ip).to_string().trim_matches(['[', ']']).to_owned());
+    }
+    if raw.contains('%') || raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    match url::Host::parse(raw).ok()? {
+        url::Host::Ipv4(ip) if raw.parse::<std::net::Ipv4Addr>().is_ok() => Some(ip.to_string()),
+        url::Host::Domain(name)
+            if name.len() <= 253
+                && name.strip_suffix('.').unwrap_or(&name).split('.').all(|label| {
+                    (1..=63).contains(&label.len())
+                        && !label.starts_with('-')
+                        && !label.ends_with('-')
+                        && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                }) =>
+        {
+            Some(name)
+        }
+        _ => None,
+    }
+}
+
 /// Merge `body` over `base` (an existing proxy) and validate the result.
 fn proxy_fields(body: &ProxyBody, base: Option<Fields>) -> Result<Fields, ApiError> {
     let required = |v: &Option<String>, old: Option<&String>, what: &str| -> Result<String, ApiError> {
@@ -62,13 +89,7 @@ fn proxy_fields(body: &ProxyBody, base: Option<Fields>) -> Result<Fields, ApiErr
     let scheme = required(&body.scheme, base.as_ref().map(|b| &b.scheme), "scheme")?.to_ascii_lowercase();
     scheme.parse::<ProxyScheme>().map_err(invalid_proxy)?;
     let host = required(&body.host, base.as_ref().map(|b| &b.host), "host")?;
-    let host = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(&host).to_owned();
-    let host_ok = !host.is_empty()
-        && host.len() <= 253
-        && !host.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '/' | '@' | '?' | '#' | '\\'));
-    if !host_ok {
-        return Err(invalid_proxy("host must be a host name or IP address"));
-    }
+    let host = proxy_host(&host).ok_or_else(|| invalid_proxy("host must be a host name or IP address"))?;
     let port = match (body.port, base.as_ref().map(|b| b.port)) {
         (Some(p), _) | (None, Some(p)) if p > 0 => p,
         _ => return Err(invalid_proxy("port must be between 1 and 65535")),
@@ -79,9 +100,6 @@ fn proxy_fields(body: &ProxyBody, base: Option<Fields>) -> Result<Fields, ApiErr
     };
     if username.as_ref().is_some_and(|u| u.len() > MAX_CREDENTIAL || u.chars().any(char::is_control)) {
         return Err(invalid_proxy(format!("username must be at most {MAX_CREDENTIAL} bytes")));
-    }
-    if body.password.as_ref().and_then(Option::as_ref).is_some_and(|p| p.len() > MAX_CREDENTIAL) {
-        return Err(invalid_proxy(format!("password must be at most {MAX_CREDENTIAL} bytes")));
     }
     Ok(Fields { name, scheme, host, port, username })
 }
@@ -136,8 +154,8 @@ pub async fn create_proxy(
     State(state): State<AppState>,
     ApiJson(mut body): ApiJson<ProxyBody>,
 ) -> Result<(StatusCode, Json<ProxyInfo>), ApiError> {
-    let fields = proxy_fields(&body, None)?;
     let password = password_change(&mut body)?;
+    let fields = proxy_fields(&body, None)?;
     let keyring = Arc::clone(state.inner.fetcher.keyring());
     let info = state
         .inner
@@ -155,7 +173,7 @@ pub async fn create_proxy(
 
 pub async fn update_proxy(
     State(state): State<AppState>,
-    Path(id): Path<i64>,
+    ApiId(id): ApiId,
     ApiJson(mut body): ApiJson<ProxyBody>,
 ) -> Result<Json<ProxyInfo>, ApiError> {
     let password = password_change(&mut body)?;
@@ -185,7 +203,7 @@ pub async fn update_proxy(
     Ok(Json(info))
 }
 
-pub async fn delete_proxy(State(state): State<AppState>, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
+pub async fn delete_proxy(State(state): State<AppState>, ApiId(id): ApiId) -> Result<StatusCode, ApiError> {
     let s = &state.inner;
     let deleted = s.store.write(move |tx| proxies::delete(tx, id, Settings::load(tx)?.default_proxy_id)).await?;
     match deleted {
@@ -210,14 +228,14 @@ pub struct ProxyTest {
 }
 
 /// Fetch a small well-known resource through the proxy.
-pub async fn test_proxy(State(state): State<AppState>, Path(id): Path<i64>) -> Result<Json<ProxyTest>, ApiError> {
+pub async fn test_proxy(State(state): State<AppState>, ApiId(id): ApiId) -> Result<Json<ProxyTest>, ApiError> {
     let s = &state.inner;
     if !s.store.read(move |c| proxies::exists(c, id)).await? {
         return Err(ApiError::not_found());
     }
     let url = url::Url::parse(PROXY_TEST_URL).map_err(anyhow::Error::from)?;
     let started = Instant::now();
-    let result = s.fetcher.get_via(safehttp::Request::get(url), ProxyMode::Proxy, Some(id)).await?;
+    let result = s.fetcher.get_via(safehttp::Request::get(url), ProxyRoute::Proxy(id)).await?;
     let elapsed_ms = started.elapsed().as_millis() as u64;
     Ok(Json(proxy_test(result.map(|f| f.status.as_u16()), elapsed_ms)))
 }
@@ -352,29 +370,29 @@ pub async fn backup(State(state): State<AppState>) -> Result<(StatusCode, Json<B
     std::fs::create_dir_all(&dir).map_err(anyhow::Error::from)?;
     let file = format!("nanorss-{now}.db");
     let path = dir.join(&file);
-    // Claimed empty and private before SQLite writes a byte: `VACUUM INTO` accepts an empty file, and the copy is
-    // never readable by others, not even for a moment.
-    match private_file(&path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            return Err(ApiError::rate_limited("too_soon", "a backup was taken moments ago", 1));
-        }
-        Err(e) => return Err(anyhow::Error::from(e).into()),
-    }
     let target = path.clone();
-    let written = state
+    let claimed = state
         .inner
         .store
         .write_untransacted(move |c| {
-            c.execute("VACUUM INTO ?1", [target.to_string_lossy().into_owned()])?;
-            // Here, on the writer, rather than after the await: a client that goes away cannot skip it.
-            restrict(&target)?;
-            Ok(())
+            // Claim privately on the writer. A cancelled request cannot interrupt permission changes or cleanup.
+            match private_file(&target) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+                Err(e) => return Err(e.into()),
+            }
+            let result = c
+                .execute("VACUUM INTO ?1", [target.to_string_lossy().into_owned()])
+                .map_err(anyhow::Error::from)
+                .and_then(|_| restrict(&target));
+            if result.is_err() {
+                let _ = std::fs::remove_file(&target);
+            }
+            result.map(|_| true)
         })
-        .await;
-    if let Err(e) = written {
-        let _ = std::fs::remove_file(&path);
-        return Err(e.into());
+        .await?;
+    if !claimed {
+        return Err(ApiError::rate_limited("too_soon", "a backup was taken moments ago", 1));
     }
     let size_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
     tracing::info!(file = %file, size_bytes, "backup written");

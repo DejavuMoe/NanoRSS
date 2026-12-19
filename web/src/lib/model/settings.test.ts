@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Settings } from '../api/types';
-import { settingsForm, settingsPatch } from './settings.ts';
+import { mergeSettings, settingsForm, settingsPatch } from './settings.ts';
 
 const stored: Settings = {
   default_interval: 3600,
@@ -47,4 +47,18 @@ test('saving sends seconds, the proxy id and null for an empty User-Agent; never
   // unchanged settings go back as they came
   const { default_user_agent: _, ...same } = stored;
   assert.deepEqual(settingsPatch(settingsForm(stored)), same);
+});
+
+test('F-10: mergeSettings keeps edits made while a save was in flight instead of clobbering them', () => {
+  const base = settingsForm(stored);
+  const sent = { ...base, page_size: 30, user_agent: '  Custom/1.0 ' };
+  const saved = settingsForm({ ...stored, page_size: 30, user_agent: 'Custom/1.0' });
+  // No concurrent edit: saved server-trimmed values win cleanly
+  assert.deepEqual(mergeSettings(sent, sent, saved), saved);
+  // User edited retain_read_days while save was in flight: preserved while saved fields take server values
+  const concurrent = { ...sent, retain_read_days: 90 };
+  const merged = mergeSettings(concurrent, sent, saved);
+  assert.equal(merged.retain_read_days, 90);
+  assert.equal(merged.page_size, 30);
+  assert.equal(merged.user_agent, 'Custom/1.0');
 });

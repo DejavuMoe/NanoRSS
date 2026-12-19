@@ -34,12 +34,13 @@
       // the file's own bytes: the server reads their encoding, and refuses one that is not UTF-8
       const stats = await apiRaw<ImportStats>('/opml/import', file, 'text/x-opml');
       if (epoch !== sessionEpoch) return;
-      job = { is: 'done', stats };
-      // The import succeeded whatever happens next. It only queues the new feeds: show them and follow their
-      // first fetch. The list read now is newer than every unsubscribe, and may hold a feed under a reused id.
+      // The import succeeded whatever happens next. Reload shared lists before marking done so a second import
+      // cannot start mid-reload. The list read now is newer than every unsubscribe, and may hold a reused id.
       data.clearGone();
       await data.loadAll().catch(() => {});
-      if (epoch === sessionEpoch && stats.imported) data.watchFetches();
+      if (epoch !== sessionEpoch) return;
+      job = { is: 'done', stats };
+      if (stats.imported) data.watchFetches();
     } catch (e) {
       if (epoch === sessionEpoch) job = { is: 'failed', error: errorText(e) };
     }

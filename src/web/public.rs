@@ -167,7 +167,8 @@ async fn entry(state: &AppState, slug: String, at: i64, ident: String, headers: 
             if col.settings.show_content == ShowContent::Title {
                 return Ok(None);
             }
-            Ok(collections::locate(c, col.id, col.settings.show_content, at, &ident)?.map(|l| (col, l)))
+            Ok(collections::locate(c, col.id, col.settings.show_content, at, &ident, col.settings.max_items)?
+                .map(|l| (col, l)))
         })
         .await;
     let (col, l) = match loaded {
@@ -207,7 +208,7 @@ async fn render(
             let (entries, feeds) = match format {
                 Format::Html => {
                     let before = before.as_ref().map(|(at, id)| (*at, id.as_str()));
-                    (html_page(c, &col, before)?, Vec::new())
+                    (collections::html_page(c, &col, before, public::HTML_PAGE + 1)?, Vec::new())
                 }
                 Format::Opml if !col.settings.publish_opml => return Ok(None),
                 Format::Opml => (Vec::new(), collections::feeds(c, col.id)?),
@@ -248,45 +249,10 @@ async fn render(
     cached(body, format.content_type(), col.settings.noindex, format == Format::Html, headers)
 }
 
-/// The page's entries (one more than [`public::HTML_PAGE`] when an older page follows). The pages together show
-/// the newest `max_items` entries, as the feeds do: the last page stops there.
-fn html_page(
-    c: &rusqlite::Connection,
-    col: &Collection,
-    before: Option<(i64, &str)>,
-) -> anyhow::Result<Vec<PublicEntry>> {
-    let (show, max) = (col.settings.show_content, usize::try_from(col.settings.max_items).unwrap_or(0));
-    let shown = match before {
-        None => 0,
-        Some((at, ident)) => {
-            // How many entries the pages up to the cursor showed: its position in the newest `max` (titles only, so
-            // this stays cheap). A cursor whose entry is gone stands before its whole `sort_at` group, as in
-            // `collections::entries`.
-            let window = collections::entries(c, col.id, ShowContent::Title, None, max)?;
-            match window.iter().position(|e| e.sort_at == at && e.identity == ident) {
-                Some(i) => i + 1,
-                None => window.iter().take_while(|e| e.sort_at > at).count(),
-            }
-        }
-    };
-    let left = max.saturating_sub(shown);
-    if left == 0 {
-        return Ok(Vec::new());
-    }
-    // The look-ahead entry tells that a next page exists, and is only asked for while one can.
-    collections::entries(c, col.id, show, before, left.min(public::HTML_PAGE + 1))
-}
-
 /// The slug as stored (slugs are lowercase; addresses are not case-sensitive), if it can name a collection at all.
 fn lookup_slug(slug: String) -> Option<String> {
     let slug = slug.to_ascii_lowercase();
-    (public::slug_problem(&slug).is_none() || is_generated(&slug)).then_some(slug)
-}
-
-/// Slugs from [`public::random_slug`] are always valid; this only keeps
-/// lookups for any other shape away from the database.
-fn is_generated(slug: &str) -> bool {
-    slug.len() == 26 && slug.bytes().all(|b| matches!(b, b'a'..=b'z' | b'2'..=b'7'))
+    public::slug_problem(&slug).is_none().then_some(slug)
 }
 
 /// 200 with an ETag over the body, or 304 when the client already has it.

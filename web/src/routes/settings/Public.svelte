@@ -2,16 +2,16 @@
   // One public page per instance: the owner picks feeds and folders; their entries are merged into
   // /p/{slug} with RSS, Atom and JSON Feed. Every row is always rendered; switching things off dims
   // rows instead of removing them, so nothing jumps. Changes are committed with the save bar.
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { api, ApiError, sessionEpoch } from '../../lib/api/client';
   import type { Collection, Feed } from '../../lib/api/types';
   import { errorDetail, errorText } from '../../lib/errors';
   import { tr } from '../../lib/i18n.svelte';
-  import { createLoad } from '../../lib/model/load.ts';
-  import { NEW_PAGE, publicForm, revivedPage, samePage, type PublicForm } from '../../lib/model/public.ts';
+  import { latest } from '../../lib/model/async.ts';
+  import { begin, busy, IDLE, type PublicOp } from '../../lib/model/ops.ts';
+  import { mergePublic, NEW_PAGE, publicForm, revivedPage, samePage, type PublicForm } from '../../lib/model/public.ts';
   import { data } from '../../lib/stores/data.svelte';
   import { drafts } from '../../lib/stores/drafts.svelte';
-  import { Task } from '../../lib/task.svelte';
   import { announce, toast } from '../../lib/ui.svelte';
   import { Validator } from '../../lib/validate.svelte';
   import Confirm from '../../ui/Confirm.svelte';
@@ -36,19 +36,24 @@
   let c = $state<PublicForm>(publicForm(NEW_PAGE));
   // Until the page's settings have arrived there is no form: an editable form of defaults would look like
   // "nothing is published" and would be overwritten when the answer comes.
-  const read = $state(createLoad(() => api<Collection[]>('GET', '/collections')));
-  const saving = new Task();
+  const loads = latest();
+  let op = $state<PublicOp>(IDLE);
   let copied = $state<string | null>(null);
+  let copyTimer = 0;
+  onDestroy(() => {
+    loads.cancel();
+    clearTimeout(copyTimer);
+  });
   const dirty = $derived(!samePage(c, base));
   /**
    * What the section shows: its settings on their way, a failure to read them (until a retry is answered), or the
    * form. Only once the form is on screen does the section say whether it has unsaved changes: until its settings
    * arrive it has nothing to compare, and changes that wait from an earlier visit must not be dropped.
    */
-  type View = { is: 'loading' } | { is: 'failed'; error: unknown } | { is: 'editing' };
+  type View = { is: 'loading' } | { is: 'failed'; error: unknown } | { is: 'ready' };
   let view = $state<View>({ is: 'loading' });
   $effect(() => {
-    if (view.is === 'editing') drafts.keep('public', dirty ? c : null);
+    if (view.is === 'ready') drafts.keep('public', dirty ? c : null, base, samePage);
   });
 
   function use(x: Collection | null): void {
@@ -57,19 +62,20 @@
     c = publicForm(base);
   }
   async function load(): Promise<void> {
+    const current = loads.begin();
     const epoch = sessionEpoch;
-    await read.load();
-    if (epoch !== sessionEpoch) return;
-    if (read.state.is === 'failed') {
-      if (view.is !== 'editing') view = { is: 'failed', error: read.state.error };
-      return;
+    try {
+      const list = await api<Collection[]>('GET', '/collections');
+      if (epoch !== sessionEpoch || !current()) return;
+      use(list[0] ?? null);
+      // changes that were left unsaved are on screen again (a copy: typing does not change what waits)
+      const kept = drafts.get('public');
+      if (kept) c = revivedPage(kept, data.feeds, data.folders);
+      view = { is: 'ready' };
+    } catch (error) {
+      if (epoch !== sessionEpoch || !current()) return;
+      if (view.is !== 'ready') view = { is: 'failed', error };
     }
-    if (read.state.is !== 'ready') return;
-    use(read.state.value[0] ?? null);
-    // changes that were left unsaved are on screen again (a copy: typing does not change what waits)
-    const kept = drafts.get('public');
-    if (kept) c = revivedPage(kept, data.feeds, data.folders);
-    view = { is: 'editing' };
   }
   onMount(load);
 
@@ -93,15 +99,25 @@
     c[list] = on ? [...c[list], id] : c[list].filter((x) => x !== id);
   }
   function save(): void {
-    if (!v.check(root)) return;
-    const body = { ...c, description: c.description?.trim() || null, slug: c.slug || undefined };
+    if (busy(op) || !v.check(root)) return;
+    const turn = begin(op, { is: 'saving' });
+    if (!turn) return;
+    op = turn;
+    const sent = publicForm(c);
+    const body = { ...sent, description: sent.description?.trim() || null, slug: sent.slug || undefined };
     if (col && body.slug === col.slug) delete body.slug;
+    const target = col;
     const epoch = sessionEpoch;
-    void saving.run(async () => {
+    void (async () => {
       try {
-        const saved = col ? await api<Collection>('PATCH', `/collections/${col.id}`, body) : await api<Collection>('POST', '/collections', body);
+        const saved = target
+          ? await api<Collection>('PATCH', `/collections/${target.id}`, body)
+          : await api<Collection>('POST', '/collections', body);
         if (epoch !== sessionEpoch) return;
-        use(saved);
+        col = saved;
+        const nextBase = publicForm(saved);
+        base = nextBase;
+        c = mergePublic(c, sent, nextBase);
         saveText?.focus();
       } catch (e) {
         if (epoch !== sessionEpoch) return;
@@ -109,10 +125,13 @@
         // what is wrong with the address is said under the address
         if (e instanceof ApiError && (e.code === 'slug_taken' || e.code === 'invalid_slug')) v.fail('slug', t);
         else toast(t);
+      } finally {
+        op = IDLE;
       }
-    });
+    })();
   }
   function discard(): void {
+    if (busy(op)) return;
     c = publicForm(base);
     v.reset();
     saveText?.focus();
@@ -120,16 +139,23 @@
   // The address rows change in place: that is the result.
   async function rotate(): Promise<void> {
     if (!col) return;
+    const turn = begin(op, { is: 'rotating' });
+    if (!turn) return;
+    op = turn;
+    const target = col;
+    const prevSlug = target.slug;
     const epoch = sessionEpoch;
     try {
-      const x = await api<Collection>('PATCH', `/collections/${col.id}`, { rotate_slug: true });
+      const x = await api<Collection>('PATCH', `/collections/${target.id}`, { rotate_slug: true });
       if (epoch !== sessionEpoch) return;
       col = x;
       base.slug = x.slug;
-      c.slug = x.slug;
+      if (c.slug === prevSlug) c.slug = x.slug;
       announce(tr('已更换地址，旧链接已失效'));
     } catch (e) {
       if (epoch === sessionEpoch) toast(errorText(e));
+    } finally {
+      op = IDLE;
     }
   }
   // "Uncategorised" is not a folder: its checkbox picks the feeds that are there now, one by one.
@@ -144,7 +170,10 @@
       await navigator.clipboard.writeText(text);
       copied = text;
       announce(tr('已复制'));
-      setTimeout(() => copied === text && (copied = null), 1600);
+      clearTimeout(copyTimer);
+      copyTimer = window.setTimeout(() => {
+        if (copied === text) copied = null;
+      }, 1600);
     } catch {
       toast(tr('无法复制，请手动选中地址复制'));
     }
@@ -211,7 +240,7 @@
             /></span
           >
           <!-- always there, so the address box has one width; before the page is created there is nothing to replace -->
-          <Confirm key="rotate" cls="btn" confirm={tr('确认更换')} note={tr('旧链接会立即失效')} big disabled={!col} run={rotate}
+          <Confirm key="rotate" cls="btn" confirm={tr('确认更换')} note={tr('旧链接会立即失效')} big disabled={!col || op.is === 'saving'} run={rotate}
             ><Icon id="refresh" /><span class="btn__label">{tr('随机地址')}</span></Confirm
           >
         </div>
@@ -314,5 +343,5 @@
   </Group>
 </div>
 <p class="page__note">{tr('不会公开阅读状态、星标、错误信息或代理配置')}</p>
-<Savebar {dirty} busy={saving.busy} ondiscard={discard} onsave={save} bind:text={saveText} />
+<Savebar {dirty} busy={op.is === 'saving'} disabled={op.is === 'rotating'} ondiscard={discard} onsave={save} bind:text={saveText} />
 {/if}

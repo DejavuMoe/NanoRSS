@@ -7,7 +7,7 @@
   import { i18n, tr, type LangPref } from '../../lib/i18n.svelte';
   import { known } from '../../lib/model/drafts.ts';
   import { createLoad } from '../../lib/model/load.ts';
-  import { settingsForm, settingsPatch, type SettingsForm } from '../../lib/model/settings.ts';
+  import { mergeSettings, settingsForm, settingsPatch, type SettingsForm } from '../../lib/model/settings.ts';
   import type { Opt } from '../../lib/options';
   import { data } from '../../lib/stores/data.svelte';
   import { drafts } from '../../lib/stores/drafts.svelte';
@@ -48,12 +48,11 @@
   const sys = $state(createLoad(() => api<SystemStatus>('GET', '/system/status')));
   const status = $derived(sys.state.is === 'ready' ? sys.state.value : null);
   const saving = new Task();
-  const backingUp = new Task();
-  let backedUp = $state<Backup | null>(null);
+  let backupState = $state<{ is: 'idle' } | { is: 'running' } | { is: 'done'; backup: Backup }>({ is: 'idle' });
   const REPO = 'https://github.com/DejavuMoe/NanoRSS';
   const dirty = $derived(JSON.stringify(s) !== JSON.stringify(base));
   // unsaved changes wait for this section while others are used, and the navigation says so
-  $effect(() => drafts.keep('general', dirty ? s : null));
+  $effect(() => drafts.keep('general', dirty ? s : null, base));
   const proxyOpts = $derived<Opt[]>([['', tr('直连')], ...data.proxies.map((p): Opt => [String(p.id), p.name])]);
   const WARN = {
     kek_in_data_dir: '加密主密钥与数据库存放在同一目录，建议通过 NANORSS_KEK 或单独挂载的文件提供。',
@@ -65,33 +64,38 @@
   function save(): void {
     if (!v.check(root)) return;
     const epoch = sessionEpoch;
+    const sent = { ...s };
+    const rerouted = sent.proxy !== base.proxy || sent.user_agent.trim() !== base.user_agent;
     void saving.run(async () => {
       try {
-        const rerouted = s.proxy !== base.proxy || s.user_agent.trim() !== base.user_agent;
-        const saved = await api<Settings>('PATCH', '/settings', settingsPatch(s));
+        const saved = await api<Settings>('PATCH', '/settings', settingsPatch(sent));
         if (epoch !== sessionEpoch) return;
         data.settings = saved;
         // a new default network or User-Agent makes the server retry the feeds that were failing
         if (rerouted) data.watchFetches();
-        s = settingsForm(data.settings);
+        s = mergeSettings(s, sent, settingsForm(saved));
         saveText?.focus();
       } catch (e) {
         if (epoch === sessionEpoch) toast(errorText(e));
       }
     });
   }
-  const backup = (): Promise<unknown> =>
-    backingUp.run(async () => {
-      const epoch = sessionEpoch;
-      try {
-        const done = await api<Backup>('POST', '/system/backup');
-        if (epoch !== sessionEpoch) return;
-        backedUp = done;
-        announce(tr('已备份'));
-      } catch (e) {
-        if (epoch === sessionEpoch) toast(errorText(e));
-      }
-    });
+  async function backup(): Promise<void> {
+    if (backupState.is === 'running') return;
+    const prev = backupState;
+    const epoch = sessionEpoch;
+    backupState = { is: 'running' };
+    try {
+      const done = await api<Backup>('POST', '/system/backup');
+      if (epoch !== sessionEpoch) return;
+      backupState = { is: 'done', backup: done };
+      announce(tr('已备份'));
+    } catch (e) {
+      if (epoch !== sessionEpoch) return;
+      backupState = prev;
+      toast(errorText(e));
+    }
+  }
 </script>
 
 <PageHead title={tr('通用')} />
@@ -122,6 +126,7 @@
   <Srow id="g-lang" label={tr('语言')} hint={tr('只影响这个浏览器')}>
     <Dropdown
       id="g-lang"
+      controlled
       options={[
         ['auto', tr('跟随浏览器')],
         ['zh-CN', '简体中文', 'zh-CN'],
@@ -212,14 +217,14 @@
     {/if}
     <Srow label={tr('备份数据库')}>
       {#snippet hint()}
-        {#if backedUp}
+        {#if backupState.is === 'done'}
           <!-- the result stays where the action is: which file, how large -->
-          <Rich text={tr('已备份到 {path}（{size}）', { size: bytes(backedUp.size_bytes) })}><code>{backedUp.file}</code></Rich>
+          <Rich text={tr('已备份到 {path}（{size}）', { size: bytes(backupState.backup.size_bytes) })}><code>{backupState.backup.file}</code></Rich>
         {:else}
           <Rich text={tr('写入数据目录下的 {path}')}><code>backups/</code></Rich>
         {/if}
       {/snippet}
-      <button type="button" class="btn" aria-busy={backingUp.busy || undefined} onclick={backup}
+      <button type="button" class="btn" aria-busy={backupState.is === 'running' || undefined} onclick={backup}
         ><Icon id="database" /><span class="btn__label">{tr('立即备份')}</span></button
       >
     </Srow>

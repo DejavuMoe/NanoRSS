@@ -14,6 +14,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0007_source_hash", include_str!("../../migrations/0007_source_hash.sql")),
     ("0008_unread_timeline", include_str!("../../migrations/0008_unread_timeline.sql")),
     ("0009_state_and_identity", include_str!("../../migrations/0009_state_and_identity.sql")),
+    ("0010_lifecycle", include_str!("../../migrations/0010_lifecycle.sql")),
 ];
 
 pub fn latest_version() -> i64 {
@@ -82,6 +83,31 @@ mod tests {
         run(&mut conn).unwrap();
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(version, latest_version());
+    }
+
+    #[test]
+    fn upgrading_v9_preserves_rows_and_invalidates_only_ambiguous_floors() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for (_, sql) in &MIGRATIONS[..9] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 9).unwrap();
+        conn.execute_batch(
+            "INSERT INTO feeds (id, kind, url, title, next_fetch_at, created_at, updated_at, body_hash, ttl_floor)
+               VALUES (1, 'feed', 'https://a.example/', 'A', 100, 10, 10, x'01', 3600),
+                      (2, 'feed', 'https://b.example/', 'B', 100, 10, 10, x'02', NULL);
+             INSERT INTO entries (id, feed_id, dedupe_key, title, content_hash, first_seen_at, sort_at)
+               VALUES (42, 1, 'id:1', 'One', x'01', 20, 20);",
+        )
+        .unwrap();
+        run(&mut conn).unwrap();
+        let check = |sql| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(check("PRAGMA user_version"), latest_version());
+        assert_eq!(check("SELECT count(*) FROM pragma_foreign_key_check"), 0);
+        assert_eq!(check("SELECT count(*) FROM feeds WHERE body_hash IS NULL AND ttl_floor = 3600"), 1);
+        assert_eq!(check("SELECT count(*) FROM feeds WHERE body_hash = x'02'"), 1);
+        assert_eq!(check("SELECT arrival FROM sequences"), 42);
+        assert_eq!(check("SELECT COALESCE(arrival_id, id) FROM entries"), 42);
     }
 
     /// A database written by the first release keeps every row when it is brought up to date, and the columns added
@@ -154,6 +180,17 @@ mod tests {
             .collect::<Result<_, _>>()
             .unwrap();
         assert!(fk.is_empty(), "{fk:?}");
+
+        // A watermark from before the upgrade still excludes arrivals after rowid reuse.
+        use crate::store::reading::{MarkBefore, Scope, mark_read_scope};
+        let before = MarkBefore::Arrived { first_seen_at: 22, id: 3 }.encode();
+        conn.execute_batch(
+            "DELETE FROM entries WHERE id >= 2;
+            INSERT INTO entries (feed_id, dedupe_key, title, content_hash, first_seen_at, sort_at)
+              VALUES (1, 'id:new', 'New', x'04', 22, 22);",
+        )
+        .unwrap();
+        assert_eq!(mark_read_scope(&conn, &Scope::default(), MarkBefore::decode(&before), 23).unwrap(), 0);
     }
 
     /// No binary writes a negative version: such a database is refused, not migrated from scratch over its rows.

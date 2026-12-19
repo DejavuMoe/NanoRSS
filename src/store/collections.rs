@@ -353,6 +353,38 @@ fn find_tie(conn: &Connection, collection_id: i64, at: i64, ident: &str) -> anyh
     Ok(None)
 }
 
+/// Count only the visible rows up to the cursor, including ties in rowid order.
+fn remaining(conn: &Connection, collection_id: i64, (at, id): (i64, i64), max: i64) -> anyhow::Result<i64> {
+    let shown: i64 = conn.query_row(
+        &format!(
+            "{MEMBERS}
+             SELECT COUNT(*) FROM (
+                 SELECT 1 FROM entries e JOIN visible v ON v.feed_id = e.feed_id
+                 WHERE (e.sort_at, e.id) >= (?2, ?3) LIMIT ?4
+             )"
+        ),
+        params![collection_id, at, id, max],
+        |r| r.get(0),
+    )?;
+    Ok(max - shown)
+}
+
+/// Up to one page including look-ahead, bounded by the collection window even inside a timestamp tie.
+pub fn html_page(
+    conn: &Connection,
+    col: &Collection,
+    before: Option<(i64, &str)>,
+    limit: usize,
+) -> anyhow::Result<Vec<PublicEntry>> {
+    let max = col.settings.max_items;
+    let Some((at, ident)) = before else {
+        return entries(conn, col.id, col.settings.show_content, None, limit.min(max as usize));
+    };
+    let position = (at, find_tie(conn, col.id, at, ident)?.unwrap_or(i64::MAX));
+    let left = remaining(conn, col.id, position, max)?;
+    select(conn, col.id, col.settings.show_content, Side::Older, position, left.min(limit as i64))
+}
+
 /// Newest entries of the collection's visible members. `before` is the
 /// `(sort_at, identity)` of the last entry already shown.
 pub fn entries(
@@ -391,10 +423,15 @@ pub fn locate(
     show: ShowContent,
     at: i64,
     ident: &str,
+    max: i64,
 ) -> anyhow::Result<Option<Located>> {
     let Some(id) = find_tie(conn, collection_id, at, ident)? else { return Ok(None) };
     let Some(entry) = select(conn, collection_id, show, Side::At, (at, id), 1)?.pop() else { return Ok(None) };
-    let older = select(conn, collection_id, show, Side::Older, (at, id), 1)?.pop();
+    let older = if remaining(conn, collection_id, (at, id), max)? > 0 {
+        select(conn, collection_id, show, Side::Older, (at, id), 1)?.pop()
+    } else {
+        None
+    };
     let newer = select(conn, collection_id, show, Side::Newer, (at, id), 1)?.pop();
     Ok(Some(Located { newer, entry, older }))
 }
@@ -424,7 +461,7 @@ mod tests {
     use super::*;
     use crate::store::Store;
     use crate::store::entries::{self, NewEntry};
-    use crate::store::feeds::{self, Changes, NewFeed, ProxyMode};
+    use crate::store::feeds::{self, Changes, NewFeed, ProxyRoute};
 
     /// A collection of feeds 1 and 2 (feed 3 is not a member) whose entries take their `sort_at` from `times`, so
     /// equal values make groups of ties.
@@ -487,7 +524,7 @@ mod tests {
             proptest::prop_assert_eq!(&paged, &all);
 
             for (i, e) in all.iter().enumerate() {
-                let found = locate(&conn, 1, ShowContent::Full, e.sort_at, &e.identity).unwrap().unwrap();
+                let found = locate(&conn, 1, ShowContent::Full, e.sort_at, &e.identity,500).unwrap().unwrap();
                 proptest::prop_assert_eq!(&found.entry, e);
                 proptest::prop_assert_eq!(found.newer.as_ref(), i.checked_sub(1).map(|j| &all[j]));
                 proptest::prop_assert_eq!(found.older.as_ref(), all.get(i + 1));
@@ -501,10 +538,10 @@ mod tests {
     fn unknown_identities() {
         let conn = seeded(&[5, 5, 4, 4, 3]);
         let unknown = "0".repeat(32);
-        assert!(locate(&conn, 1, ShowContent::Full, 5, &unknown).unwrap().is_none());
+        assert!(locate(&conn, 1, ShowContent::Full, 5, &unknown, 500).unwrap().is_none());
         // Entry k2 belongs to feed 3, outside the collection: its identity is not visible here.
         let hidden = identity("https://c.example/rss", "k2");
-        assert!(locate(&conn, 1, ShowContent::Full, 4, &hidden).unwrap().is_none());
+        assert!(locate(&conn, 1, ShowContent::Full, 4, &hidden, 500).unwrap().is_none());
         let after = entries(&conn, 1, ShowContent::Full, Some((5, &unknown)), 10).unwrap();
         assert_eq!(after, everything(&conn), "{after:?}");
         assert_eq!(after.len(), 4);
@@ -542,8 +579,7 @@ mod tests {
                     title: "t".into(),
                     url: "https://a.test/feed".into(),
                     folder_id: None,
-                    proxy_mode: ProxyMode::Inherit,
-                    proxy_id: None,
+                    proxy: ProxyRoute::Inherit,
                 };
                 let feed_id = feeds::insert(tx, &feed, AT)?;
                 let mut list: Vec<NewEntry> = (0..6).map(|i| entry(&format!("t{i}"), AT)).collect();
@@ -601,7 +637,7 @@ mod tests {
             for e in &all[3..] {
                 assert!(next.iter().any(|n| n.identity == e.identity), "{} skipped", e.title);
             }
-            assert!(locate(tx, id, ShowContent::Full, cursor.sort_at, &cursor.identity)?.is_none());
+            assert!(locate(tx, id, ShowContent::Full, cursor.sort_at, &cursor.identity, 500)?.is_none());
             Ok(())
         })
         .await;
@@ -611,13 +647,13 @@ mod tests {
     async fn located_entries_have_neighbours_across_groups() {
         with_collection(|tx, id, _| {
             let all = entries(tx, id, ShowContent::Full, None, 100)?;
-            let mid = locate(tx, id, ShowContent::Full, all[3].sort_at, &all[3].identity)?.unwrap();
+            let mid = locate(tx, id, ShowContent::Full, all[3].sort_at, &all[3].identity, 500)?.unwrap();
             assert_eq!(mid.entry, all[3]);
             assert_eq!(mid.newer.as_ref(), Some(&all[2]));
             assert_eq!(mid.older.as_ref(), Some(&all[4]));
-            let edge = locate(tx, id, ShowContent::Full, all[5].sort_at, &all[5].identity)?.unwrap();
+            let edge = locate(tx, id, ShowContent::Full, all[5].sort_at, &all[5].identity, 500)?.unwrap();
             assert_eq!(edge.older.as_ref(), Some(&all[6]), "the next older group");
-            let top = locate(tx, id, ShowContent::Full, all[0].sort_at, &all[0].identity)?.unwrap();
+            let top = locate(tx, id, ShowContent::Full, all[0].sort_at, &all[0].identity, 500)?.unwrap();
             assert_eq!(top.newer, None);
             Ok(())
         })

@@ -7,6 +7,7 @@
   import { tick, untrack, type Component } from 'svelte';
   import { errorDetail, errorText } from '../lib/errors';
   import { tr } from '../lib/i18n.svelte';
+  import { settingsRoute } from '../lib/model/route.ts';
   import { router } from '../lib/router.svelte';
   import { data, type Part } from '../lib/stores/data.svelte';
   import { drafts } from '../lib/stores/drafts.svelte';
@@ -32,7 +33,7 @@
     [
       '内容',
       [
-        ['feeds', '订阅', 'rss', Feeds, ['feeds', 'folders']],
+        ['feeds', '订阅', 'rss', Feeds, ['feeds', 'folders', 'proxies', 'settings']],
         ['folders', '文件夹', 'folder', Folders, ['folders', 'feeds']],
         ['github', 'GitHub', 'branch', Github, ['feeds']],
         ['opml', 'OPML', 'file-up', Opml, []],
@@ -49,15 +50,16 @@
     ],
   ];
   const ALL = SECTIONS.flatMap((g) => g[1]);
+  const SLUGS = ALL.map((s) => s[0]);
 
   const phone = $derived(media('(width < 48em)').current);
-  const slug = $derived(router.path.split('/')[2] ?? '');
-  const found = $derived(ALL.find((s) => s[0] === slug));
+  const route = $derived(settingsRoute(router.path, SLUGS));
+  const found = $derived(route.is === 'section' ? ALL.find((s) => s[0] === route.slug) : undefined);
   // /settings opens the first section on a wide screen; on a phone it is the index of the stack.
-  const section = $derived(found ?? (phone || slug ? undefined : ALL[0]));
+  const section = $derived(found ?? (route.is === 'index' && !phone ? ALL[0] : undefined));
 
   $effect(() => {
-    if (slug && !found) untrack(() => router.navigate('/settings', { replace: true }));
+    if (route.is === 'invalid') untrack(() => router.navigate('/settings', { replace: true }));
   });
   $effect(() => {
     document.title = `${section ? `${tr(section[1])} · ` : ''}${tr('设置')} · NanoRSS`;
@@ -85,7 +87,7 @@
         to.startsWith('/settings/') && !from.startsWith('/settings/')
           ? '.settings__main h1'
           : to === '/settings' && from.startsWith('/settings/')
-            ? `.settings__nav a[href="${from}"]`
+            ? `.settings__nav a[href="${CSS.escape(from)}"]`
             : to === '/settings'
               ? '.settings__title'
               : null;

@@ -22,10 +22,12 @@ export interface WatchIO {
  * status may be older than the fetch that was just asked for.
  */
 export function createWatch(io: WatchIO, every: number, max: number) {
+  let until = 0;
   return {
     is: 'idle' as WatchIs,
     start(): void {
       if (this.is !== 'idle') {
+        until = Math.max(until, io.now() + max);
         this.is = 'again';
         return;
       }
@@ -35,7 +37,7 @@ export function createWatch(io: WatchIO, every: number, max: number) {
     async run(): Promise<void> {
       const session = io.session();
       const alive = (): boolean => session === io.session();
-      let until = io.now() + max;
+      until = io.now() + max;
       try {
         for (;;) {
           await io.sleep(every);
@@ -46,10 +48,7 @@ export function createWatch(io: WatchIO, every: number, max: number) {
           await io.reload();
           if (!alive()) return;
           // asked again while this round was on its way: its status may predate that request
-          if ((this.is as WatchIs) === 'again') {
-            until = io.now() + max;
-            continue;
-          }
+          if ((this.is as WatchIs) === 'again') continue;
           if (st.fetching + st.queued === 0 || io.now() >= until) break;
         }
         await io.done();
@@ -67,6 +66,7 @@ export function createWatch(io: WatchIO, every: number, max: number) {
     /** Signed out: whatever was followed belongs to the old session. */
     reset(): void {
       this.is = 'idle';
+      until = 0;
     },
   };
 }

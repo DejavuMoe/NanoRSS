@@ -114,8 +114,7 @@ impl Env {
             url: format!("{}{path}", self.base),
             title: path.to_owned(),
             folder_id: None,
-            proxy_mode: ProxyMode::Inherit,
-            proxy_id: None,
+            proxy: ProxyRoute::Inherit,
         };
         self.store.write(move |tx| feeds::insert(tx, &feed, store::now())).await.unwrap()
     }
@@ -454,8 +453,7 @@ fn replace_during_fetch(env: &Env, path: &str, id: i64, url: String) {
     env.server.on_request(path, move || {
         let replace = db.write(move |tx| {
             assert!(feeds::delete(tx, id)?);
-            let feed =
-                NewFeed { url, title: "B".into(), folder_id: None, proxy_mode: ProxyMode::Inherit, proxy_id: None };
+            let feed = NewFeed { url, title: "B".into(), folder_id: None, proxy: ProxyRoute::Inherit };
             let b = feeds::insert(tx, &feed, store::now())?;
             assert_eq!(b, id, "the new subscription takes the deleted feed's id");
             tx.execute("UPDATE feeds SET etag = 'b-etag' WHERE id = ?1", [b])?;
@@ -577,4 +575,78 @@ fn work_queues_hold_each_feed_once_and_are_bounded() {
     }
     assert_eq!(q.len(), QUEUE_CAP);
     assert!(!q.push(-1), "full");
+}
+
+#[tokio::test]
+async fn unchanged_body_keeps_only_the_rss_floor() {
+    let env = Env::new().await;
+    let body = rss(&[("id", "text")]).replace("</channel>", "<ttl>120</ttl></channel>");
+    let id = env.add_feed("/ttl").await;
+    env.server.set("/ttl", ok_feed("Cache-Control: max-age=14400\r\n", &body));
+    updated(env.fetcher.fetch_one(id).await.unwrap());
+    env.server.set("/ttl", ok_feed("", &body));
+    assert_eq!(env.fetcher.fetch_one(id).await.unwrap(), Outcome::NotModified);
+    assert_eq!(env.feed_row::<Option<i64>>("ttl_floor", id).await, Some(7200));
+    assert_eq!(env.feed_row::<Option<i64>>("rss_ttl", id).await, Some(7200));
+    assert!(env.feed_row::<i64>("next_fetch_at-last_success_at", id).await >= 7200);
+    env.server.set("/ttl", ok_feed("", &rss(&[("id", "text")])));
+    updated(env.fetcher.fetch_one(id).await.unwrap());
+    assert_eq!(env.feed_row::<Option<i64>>("ttl_floor", id).await, None);
+    assert_eq!(env.feed_row::<Option<i64>>("rss_ttl", id).await, None);
+}
+
+#[tokio::test]
+async fn scheduling_starts_when_the_response_arrives() {
+    let env = Env::new().await;
+    let id = env.add_feed("/late").await;
+    env.server.set("/late", resp("503 Service Unavailable", "Retry-After: 3600\r\n", b""));
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    env.server.on_request("/late", move || {
+        let start = store::now();
+        while store::now() == start {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        tx.send(store::now()).unwrap();
+    });
+    failed(env.fetcher.fetch_one(id).await.unwrap());
+    let end = rx.await.unwrap();
+    assert!(env.feed_row::<i64>("last_fetched_at", id).await >= end);
+    assert!(env.feed_row::<i64>("next_fetch_at", id).await >= end + 3600);
+}
+
+#[tokio::test]
+async fn fulltext_ignores_a_replaced_or_retargeted_entry() {
+    for replace in [false, true] {
+        let env = Env::new().await;
+        let id = env.add_feed("/f").await;
+        let url = format!("{}/article", env.base);
+        let insert = "INSERT INTO entries (feed_id, dedupe_key, title, content_hash, first_seen_at, sort_at, url)
+                      VALUES (?1, 'k', 't', x'01', 10, 10, ?2)";
+        let c = env.store.connect().unwrap();
+        c.execute(insert, rusqlite::params![id, url]).unwrap();
+        let entry = c.last_insert_rowid();
+        if replace {
+            let page = format!(
+                "<article><p>{}</p></article>",
+                "Original text that should never reach the new entry. ".repeat(20)
+            );
+            env.server.set("/article", resp("200 OK", "Content-Type: text/html\r\n", page.as_bytes()));
+        }
+        env.server.on_request("/article", move || {
+            if replace {
+                c.execute("DELETE FROM entries", []).unwrap();
+                c.execute(insert, rusqlite::params![id, url]).unwrap();
+            } else {
+                c.execute("UPDATE entries SET url='https://other.test/'", []).unwrap();
+            }
+        });
+        assert_eq!(env.fetcher.fulltext(entry).await.unwrap(), Ok(false));
+        assert!(
+            env.store
+                .connect()
+                .unwrap()
+                .query_row("SELECT full_at IS NULL AND full_html IS NULL FROM entries", [], |r| r.get::<_, bool>(0))
+                .unwrap()
+        );
+    }
 }

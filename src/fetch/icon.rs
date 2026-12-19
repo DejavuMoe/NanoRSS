@@ -37,10 +37,9 @@ impl Fetcher {
         let Some(job) = self.store.read(move |c| icons::job(c, id, now)).await? else { return Ok(false) };
         let found = self.find_icon(&job).await;
         let stored = found.is_some();
-        let rev = job.config_rev;
         let written = self
             .store
-            .write(move |tx| icons::put(tx, id, rev, found.as_ref().map(|(mime, data)| (*mime, data.as_slice())), now))
+            .write(move |tx| icons::put(tx, &job.key, found.as_ref().map(|(mime, data)| (*mime, data.as_slice())), now))
             .await?;
         Ok(stored && written)
     }
@@ -49,9 +48,8 @@ impl Fetcher {
     async fn find_icon(&self, job: &icons::Job) -> Option<(&'static str, Vec<u8>)> {
         let http = |u: &Url| matches!(u.scheme(), "http" | "https");
         let site = job.site_url.as_deref().and_then(|s| Url::parse(s).ok()).filter(http);
-        let site = site.or_else(|| Url::parse(&job.url).ok().and_then(|u| u.join("/").ok()).filter(http))?;
-        let get =
-            |req: Request| self.get_via(req.with_user_agent(job.user_agent.as_deref()), job.proxy_mode, job.proxy_id);
+        let site = site.or_else(|| Url::parse(&job.key.url).ok().and_then(|u| u.join("/").ok()).filter(http))?;
+        let get = |req: Request| self.get_via(req.with_user_agent(job.user_agent.as_deref()), job.proxy);
 
         let mut candidates = Vec::new();
         // Where the site's page really is, after its redirects: the fallback lives on that host.

@@ -9,7 +9,7 @@ mod tests;
 
 use crate::safehttp::{self, ProxyScheme, ProxySpec, Request, Route, SafeHttp};
 use crate::secret::Keyring;
-use crate::store::feeds::{self, FetchState, ProxyMode};
+use crate::store::feeds::{self, FetchState, ProxyRoute};
 use crate::store::settings::Settings;
 use crate::store::{self, Store, entries, maintenance};
 use crate::{auth, feed, github};
@@ -116,9 +116,9 @@ fn store_parsed(
     now: i64,
     oldest_allowed: i64,
 ) -> anyhow::Result<Option<entries::UpsertStats>> {
-    let id = state.id;
+    let id = state.key.id;
     // Before any entry: a feed that went, whose id now names another, or that was reconfigured gets none.
-    if !feeds::is_current(tx, state)? {
+    if !state.key.is_current(tx)? {
         return Ok(None);
     }
     let mut stats = entries::upsert(tx, id, new_entries, now, oldest_allowed)?;
@@ -337,17 +337,12 @@ impl Fetcher {
     /// GET an arbitrary URL over the route a feed with these proxy settings
     /// would use (discovery, proxy test). A request that names no
     /// `User-Agent` gets the global one. `Ok(Err(_))` is a network failure.
-    pub async fn get_via(
-        &self,
-        req: Request,
-        mode: ProxyMode,
-        proxy_id: Option<i64>,
-    ) -> anyhow::Result<Result<safehttp::Fetched, String>> {
+    pub async fn get_via(&self, req: Request, route: ProxyRoute) -> anyhow::Result<Result<safehttp::Fetched, String>> {
         let (pid, row, global_ua) = self
             .store
             .read(move |c| {
                 let settings = Settings::load(c)?;
-                let (pid, row) = resolve_proxy(c, mode, proxy_id, &settings)?;
+                let (pid, row) = resolve_proxy(c, route, &settings)?;
                 Ok((pid, row, settings.user_agent))
             })
             .await?;
@@ -424,6 +419,7 @@ impl Fetcher {
             Err(f) => Err(f),
         };
 
+        let now = store::now();
         let fetched = match result {
             Ok(f) => f,
             Err(f) => return self.fail(&ctx, f, now).await,
@@ -488,7 +484,7 @@ impl Fetcher {
         };
         let Some(parsed) = parsed else {
             // A full response: its own caching headers are the floor now, not what an older one said.
-            let floor = cache_floor.min(schedule::MAX_WAIT);
+            let floor = cache_floor.max(state.rss_ttl.unwrap_or(0)).min(schedule::MAX_WAIT);
             let ok = feeds::Success {
                 result: feeds::FetchSuccess::Unchanged {
                     validators: feeds::Validators { etag, last_modified, ttl_floor: (floor > 0).then_some(floor) },
@@ -513,7 +509,7 @@ impl Fetcher {
         }
 
         // A full response re-learns the floor (the feed may have dropped its ttl).
-        let floor = cache_floor.max(parsed.ttl.unwrap_or(0)).min(schedule::MAX_WAIT);
+        let floor = cache_floor.max(parsed.meta.rss_ttl.unwrap_or(0)).min(schedule::MAX_WAIT);
         let ok = feeds::Success {
             result: feeds::FetchSuccess::Updated {
                 meta: parsed.meta,
@@ -532,7 +528,7 @@ impl Fetcher {
         let Some(stats) = stats else { return Ok(stale(id)) };
         tracing::info!(
             feed = id,
-            url = %Url::parse(&ctx.state.url).map(|u| safehttp::redact(&u)).unwrap_or_default(),
+            url = %Url::parse(&ctx.state.key.url).map(|u| safehttp::redact(&u)).unwrap_or_default(),
             inserted = stats.inserted,
             updated = stats.updated,
             "fetched"
@@ -543,7 +539,7 @@ impl Fetcher {
     /// Resolve the route and build the conditional request. Misconfiguration
     /// fails closed (never falls back to a direct connection).
     fn prepare(&self, ctx: &Context) -> Result<(Option<ProxySpec>, Request), Failure> {
-        let url = Url::parse(&ctx.state.url).map_err(|e| Failure::new(format!("invalid URL: {e}"), None))?;
+        let url = Url::parse(&ctx.state.key.url).map_err(|e| Failure::new(format!("invalid URL: {e}"), None))?;
         let spec = self.proxy_spec(ctx.proxy_id, ctx.proxy.as_ref()).map_err(|e| Failure::new(e, None))?;
         // The feed's own name, else the global one, else the built-in default.
         let ua = ctx.state.user_agent.as_deref().or(ctx.settings.user_agent.as_deref());
@@ -562,7 +558,7 @@ impl Fetcher {
     async fn fail(&self, ctx: &Context, f: Failure, now: i64) -> anyhow::Result<Outcome> {
         let state = &ctx.state;
         let errors = state.error_count + 1;
-        let healthy_since = state.last_success_at.unwrap_or(state.created_at);
+        let healthy_since = state.last_success_at.unwrap_or(state.key.created_at);
         let pause = (errors >= PAUSE_AFTER_ERRORS && healthy_since < now - PAUSE_AFTER_SECS)
             .then(|| format!("paused after {errors} consecutive failures"));
         let mut error: String = f.message.chars().take(MAX_ERROR_LEN).collect();
@@ -570,7 +566,7 @@ impl Fetcher {
             error = "unknown error".into();
         }
         let next = schedule::after_failure(now, errors, f.retry_at);
-        let id = state.id;
+        let id = state.key.id;
         let (err, pause_c, state_c) = (error.clone(), pause.clone(), state.clone());
         let recorded = self
             .store
@@ -623,21 +619,20 @@ fn load_context(c: &rusqlite::Connection, id: i64, now: i64) -> anyhow::Result<O
     let Some(state) = feeds::fetch_state(c, id)? else { return Ok(None) };
     let settings = Settings::load(c)?;
     let observed_gap = feeds::observed_gap(c, id, now)?;
-    let (proxy_id, proxy) = resolve_proxy(c, state.proxy_mode, state.proxy_id, &settings)?;
+    let (proxy_id, proxy) = resolve_proxy(c, state.proxy, &settings)?;
     Ok(Some(Context { state, settings, observed_gap, proxy_id, proxy }))
 }
 
 /// The proxy a feed with these settings uses (`inherit` resolved to the default), and its row if it still exists.
 fn resolve_proxy(
     c: &rusqlite::Connection,
-    mode: ProxyMode,
-    proxy_id: Option<i64>,
+    route: ProxyRoute,
     settings: &Settings,
 ) -> anyhow::Result<(Option<i64>, Option<feeds::ProxyRow>)> {
-    let id = match mode {
-        ProxyMode::Direct => None,
-        ProxyMode::Proxy => proxy_id,
-        ProxyMode::Inherit => settings.default_proxy_id,
+    let id = match route {
+        ProxyRoute::Direct => None,
+        ProxyRoute::Proxy(id) => Some(id),
+        ProxyRoute::Inherit => settings.default_proxy_id,
     };
     let row = id.map(|p| feeds::proxy(c, p)).transpose()?.flatten();
     Ok((id, row))
