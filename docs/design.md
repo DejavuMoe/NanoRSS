@@ -24,7 +24,7 @@
 - 网站图标与文章全文抽取（§5.6、§5.7，v0.2 起）。
 
 ### 1.2 非目标（当前不做）
-多用户、第三方客户端 API（GReader，规划中 / 未排期）、全文搜索（规划中 / 未排期）、媒体代理（规划中 / 未排期）、过滤规则（规划中 / 未排期）、WebSub、AI、插件、多级文件夹、PWA 离线、跨平台客户端与设备令牌认证（规划中，未排期，评估见 `docs/research/06-native-client.md`）。
+多用户、第三方客户端 API（GReader，规划中 / 未排期）、全文搜索（规划中 / 未排期）、媒体代理（规划中 / 未排期）、过滤规则（规划中 / 未排期）、WebSub、插件、多级文件夹、PWA 离线、跨平台客户端与设备令牌认证（规划中，未排期，评估见 `docs/research/06-native-client.md`）。
 
 ### 1.3 预算（CI 校验）
 | 指标 | 上限 |
@@ -238,6 +238,7 @@ CREATE TABLE feeds (
   last_error       TEXT,                      -- 已脱敏
   paused_reason    TEXT,                      -- 自动暂停原因
   -- user_agent    TEXT（0006 迁移）：该订阅自己的 User-Agent；NULL = 跟随全局，见 §5.4
+  -- zh_convert    TEXT（0011 迁移）：该订阅自己的简繁转换（CHECK 限定取值）；NULL = 跟随全局，'off' = 不转换，见 §5.8
   -- rss_ttl       INTEGER（0010 迁移）：单存 RSS 声明的秒数，正文相同的 200 仍按新 HTTP 头重算 ttl_floor
   -- generation    INTEGER NOT NULL DEFAULT 0（0010 迁移）：每次新增订阅时分配，防止同秒删建后误写、误删
   -- config_rev    INTEGER NOT NULL DEFAULT 0（0009 迁移）：修改 URL/路由/UA/启停时递增，防在途抓取覆盖并发编辑
@@ -445,6 +446,15 @@ safehttp.get(url, proxy, {If-None-Match, If-Modified-Since})
 - 清洗：提取结果与 Feed 正文走同一个 `sanitize::html`（§5.5），相对地址按最终网页地址解析；超过 1 MiB 退回纯文本。SPA 只把 `content_html` 和 `full_html` 当作 HTML 渲染。
 - 后来的一次失败不会清掉已经取得的全文。公开页面和公开订阅源只使用 `content_html`，不输出 `full_html`。
 
+### 5.8 简繁转换（阅读时）
+- 目的：订阅的是简体内容、读者习惯繁体（或反过来）时，阅读器显示转换后的文字。这是 Issue #65 翻译功能的第一阶段，整体方案和后续阶段（手动触发的机器翻译 / AI 翻译、公开页开关）见 `docs/research/07-issue-65-translation-feasibility.md`。
+- 取值：`off`、`s2t`、`s2tw`、`s2twp`、`s2hk`、`t2s`、`tw2sp`（OpenCC 的同名配置；`*p` 含词汇转换，如 软件 ↔ 軟體）。全局设置 `settings.zh_convert`（默认 `off`）；订阅 `feeds.zh_convert` 可覆盖，NULL = 跟随全局，`off` = 该订阅不转换。批量接口不接受该字段。
+- **只在读取时转换，存储的原文永不改变**：`GET /entries` 转换标题和 `summary_text`，`GET /entries/{id}` 与 `POST /entries/{id}/fulltext` 另外转换 `content_html` 和 `full_html`。改设置不触发抓取、不改动条目，也就没有迁移或回填。
+- HTML 只转换标签之间的文字：标签名和属性（链接、图片地址）逐字节保留；`code`、`pre`、`kbd`、`samp` 内的文字不转换。输入是 §5.5 清洗后的 HTML，扫描器只需处理带引号的属性值和注释。被行内标签拆开的词按各段分别转换（`数<b>据</b>库` 不会变成「資料庫」）。纯 ASCII 文本直接跳过。
+- 实现：`ferrous-opencc`（纯 Rust，Apache-2.0，OpenCC 词典编译为 FST 嵌入二进制，只含简繁两个方向）。每种转换的词典链在**第一次被设置用到时**才构建（约 3–4 ms、约 1 MiB 堆）并常驻；没有开启转换的实例不构建任何词典，只多二进制体积（release 约 +2.2 MB，gzip 约 +0.7 MB）。选型实测见研究报告 §12.6（`zhhz` 初始化即占 37 MiB，不采用）。
+- 转换在读连接的 blocking 线程上执行；典型文章 1–4 ms，1 MiB 的极端正文约 80 ms。
+- 公开页面和公开订阅源目前一律输出原文；按集合细粒度开关是后续阶段的工作。
+
 ---
 
 ## 6. GitHub 源
@@ -571,9 +581,9 @@ Cache-Control: no-store                        (/api/v1/*)
 | DELETE | `/folders/{id}` | 其下 feed 变为未分类 |
 | GET | `/feeds` | 列表（含 `status: {is, ...}` 结构化健康状态、错误、下次抓取时间；GitHub 子源附 `github: {owner,name,kind,branch,private}`） |
 | POST | `/feeds/discover` | `{ url, proxy_mode?, proxy_id? }` → `{ candidates: [{url,title}] }`；本身是 feed 则返回自身，HTML 页面则解析 `<link rel=alternate>` |
-| POST | `/feeds` | `{ url, folder_id?, proxy_mode?, proxy_id?, title?, user_agent?, fulltext?, interval?, enabled? }`；默认同步抓取一次（使用所传 UA/代理），失败则不保留并返回 422 `fetch_failed`；`enabled: false` 时跳过首抓直接暂停保存；重复 URL → 409 |
+| POST | `/feeds` | `{ url, folder_id?, proxy_mode?, proxy_id?, title?, user_agent?, zh_convert?, fulltext?, interval?, enabled? }`；默认同步抓取一次（使用所传 UA/代理），失败则不保留并返回 422 `fetch_failed`；`enabled: false` 时跳过首抓直接暂停保存；重复 URL → 409 |
 | GET | `/feeds/{id}` | |
-| PATCH | `/feeds/{id}` | `{ title?, folder_id?, proxy_mode?, proxy_id?, enabled?, interval?, url?, fulltext?, user_agent? }`（`null` 清除）；仅在值实际变化时触发立即抓取，并在响应中返回 `refetch_scheduled`；`user_agent` 为 `null` 或空串表示跟随全局，不合格 → 422 `invalid_user_agent`；恢复启用会清除自动暂停与旧错误并立即抓取。`url` 只适用于普通订阅（GitHub 子源 → 422 `url_fixed`）：经 `safehttp` 校验（422 `invalid_url`），已被其他订阅使用 → 409 `duplicate`；改动后锁定 `public_salt`、丢弃旧地址的 ETag / Last-Modified / body hash / 图标 / 待确认重定向并立即抓取，已有文章保留 |
+| PATCH | `/feeds/{id}` | `{ title?, folder_id?, proxy_mode?, proxy_id?, enabled?, interval?, url?, fulltext?, user_agent?, zh_convert? }`（`null` 清除）；`zh_convert` 为 `null` 表示跟随全局（§5.8），不触发抓取；仅在值实际变化时触发立即抓取，并在响应中返回 `refetch_scheduled`；`user_agent` 为 `null` 或空串表示跟随全局，不合格 → 422 `invalid_user_agent`；恢复启用会清除自动暂停与旧错误并立即抓取。`url` 只适用于普通订阅（GitHub 子源 → 422 `url_fixed`）：经 `safehttp` 校验（422 `invalid_url`），已被其他订阅使用 → 409 `duplicate`；改动后锁定 `public_salt`、丢弃旧地址的 ETag / Last-Modified / body hash / 图标 / 待确认重定向并立即抓取，已有文章保留 |
 | DELETE | `/feeds/{id}` | |
 | POST | `/feeds/{id}/refresh` | 立即抓取；距上次抓取 < 30 s → 429，正在抓取 → 409 |
 | POST | `/feeds/{id}/test` | `{ url?, proxy_mode?, proxy_id?, user_agent? }`，缺省的项取订阅已保存的值；按这组设置抓取一次并尝试解析，**不修改订阅，也不影响调度**，用于保存前验证。返回 `{ ok, status, elapsed_ms, error, user_agent }`：`ok` 表示拿到了可解析的 Feed；`status` 为 HTTP 状态（网络错误时为 `null`）；`error` 为网络错误或解析失败的原因（仅 HTTP 状态非 2xx 时为 `null`）；`user_agent` 为实际发送的值 |
@@ -583,7 +593,7 @@ Cache-Control: no-store                        (/api/v1/*)
 | POST | `/feeds/bulk/delete` | `{ ids: [] }` → `{ deleted }`；已不存在的 id 跳过 |
 | POST | `/feeds/bulk/refresh` | `{ ids: [] }` → 202 `{ scheduled }`；只对启用的订阅生效 |
 | GET | `/entries` | `?view=all\|unread\|starred&feed_id&folder_id&cursor&limit(≤100，默认 page_size)&order=desc\|asc` → `{ items, next_cursor, newest_cursor }`（`newest_cursor` 为到达水位令牌，与 `order` 无关） |
-| GET | `/entries/{id}` | 含 `content_html`、`full_html` 与 `fulltext_tried` |
+| GET | `/entries/{id}` | 含 `content_html`、`full_html` 与 `fulltext_tried`；标题与正文按 §5.8 转换后返回 |
 | POST | `/entries/{id}/fulltext` | 抓取文章网页并提取正文（§5.7），返回带 `full_html` 的条目；没有可用正文 → 422 `no_fulltext` |
 | PATCH | `/entries/{id}` | `{ read?, starred? }` → 204 |
 | POST | `/entries/mark-read` | `{ ids: [] }`（≤ 1000）或 `{ scope: {view,feed_id?,folder_id?}, before?: cursor }`；`before` 传列表的 `newest_cursor`（到达水位，兼容旧游标），之后到达的新条目（即使发布时间较早）一律保持未读 |
@@ -594,7 +604,7 @@ Cache-Control: no-store                        (/api/v1/*)
 | GET/POST | `/proxies` | `{ name, scheme, host, port, username?, password? }`；密码只写不读（响应仅含 `has_password`） |
 | PATCH/DELETE | `/proxies/{id}` | 删除被 feed 引用或为默认代理 → 409 `in_use` |
 | POST | `/proxies/{id}/test` | 经代理 GET `https://github.com/robots.txt`，返回 `{ ok, status, elapsed_ms, error }` |
-| GET/PATCH | `/settings` | 全局默认代理、默认间隔、保留天数、快捷键开关、每页条数、是否获取网站图标（`fetch_favicons`）、全局 User-Agent（`user_agent`，`null` 或空串 = 内置默认，不合格 → 422 `invalid_user_agent`）。响应里另带只读的 `default_user_agent`（内置默认值，供界面显示），PATCH 不接受它 |
+| GET/PATCH | `/settings` | 全局默认代理、默认间隔、保留天数、快捷键开关、每页条数、是否获取网站图标（`fetch_favicons`）、全局 User-Agent（`user_agent`，`null` 或空串 = 内置默认，不合格 → 422 `invalid_user_agent`）、简繁转换（`zh_convert`，§5.8）。响应里另带只读的 `default_user_agent`（内置默认值，供界面显示），PATCH 不接受它 |
 | GET/POST | `/collections` | |
 | GET/PATCH/DELETE | `/collections/{id}` | 含成员 `feed_ids`、`folder_ids`（整体替换）与 `publish_feeds`；`slug` 自定义，`rotate_slug: true` 换成新的随机地址；非公开仓库的子源拒绝加入（`private_feed`） |
 | GET | `/opml/export` | `text/x-opml` 下载 |
@@ -729,7 +739,7 @@ NanoRSS/
   build.rs                 确保 web/dist 存在（rust-embed 需要）
   migrations/              按编号的 SQL 迁移（`PRAGMA user_version`），登记在 src/store/migrate.rs
   src/
-    main.rs  cli.rs  config.rs  secret.rs  opml.rs  testutil.rs
+    main.rs  cli.rs  config.rs  secret.rs  opml.rs  zh.rs  testutil.rs   （zh.rs：阅读时简繁转换，§5.8）
     store/                 mod.rs  migrate.rs  settings.rs  folders.rs  feeds.rs  entries.rs  reading.rs
                            collections.rs  proxies.rs  github.rs  icons.rs  maintenance.rs  scale_tests.rs
     safehttp/              mod.rs  addr.rs  resolver.rs  ua.rs  tests.rs   （代理在 mod.rs 内）

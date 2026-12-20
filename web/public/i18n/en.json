@@ -551,5 +551,15 @@
   "other": "Subscribed again to {n} feeds; {skipped} GitHub repository feeds have to be added again with “Add feed”"
  },
  "无法加载英文界面，请稍后再试": "Couldn’t load the English interface. Please try again later.",
- "测试失败": "Test failed"
+ "测试失败": "Test failed",
+ "简繁转换": "Chinese conversion",
+ "阅读时转换，不改动保存的原文": "Converted as you read; the stored text stays as it is",
+ "阅读时转换标题和正文，不改动保存的原文；订阅可以单独设置": "Converts titles and text as you read; the stored text stays as it is. A subscription can choose its own.",
+ "不转换": "Off",
+ "简体 → 繁体": "Simplified → Traditional",
+ "简体 → 繁体（台湾）": "Simplified → Traditional (Taiwan)",
+ "简体 → 繁体（台湾，含惯用词）": "Simplified → Traditional (Taiwan, local terms)",
+ "简体 → 繁体（香港）": "Simplified → Traditional (Hong Kong)",
+ "繁体 → 简体": "Traditional → Simplified",
+ "繁体（台湾）→ 简体（含惯用词）": "Traditional (Taiwan) → Simplified (mainland terms)"
 }

@@ -9,6 +9,7 @@ use crate::safehttp::{self, SafeHttp, ua};
 use crate::store::feeds::{self as store_feeds, Changes, FeedInfo, NewFeed, ProxyMode, ProxyRoute};
 use crate::store::folders::{self, Folder};
 use crate::store::{self, Store, proxies, settings};
+use crate::zh::Zh;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -226,6 +227,9 @@ pub struct CreateFeed {
     /// Fetch the full text of every new entry from the article's own page.
     #[serde(default)]
     fulltext: bool,
+    /// This subscription's own Chinese conversion at read time; `null` follows the global setting.
+    #[serde(default)]
+    zh_convert: Option<Zh>,
     /// Fixed polling interval in seconds; `null` = adaptive.
     #[serde(default)]
     interval: Option<i64>,
@@ -267,6 +271,7 @@ pub async fn create_feed(
         user_title: user_title.map(Some),
         user_agent: user_agent.map(Some),
         fulltext: body.fulltext.then_some(true),
+        zh_convert: body.zh_convert.map(Some),
         interval_override: body.interval.map(Some),
         enabled: (!enabled).then_some(false),
         ..Default::default()
@@ -350,6 +355,9 @@ pub struct UpdateFeed {
     /// This subscription's own `User-Agent`; `null` or `""` follows the global setting.
     #[serde(default, deserialize_with = "store::double_option")]
     user_agent: Option<Option<String>>,
+    /// This subscription's own Chinese conversion at read time; `null` follows the global setting.
+    #[serde(default, deserialize_with = "store::double_option")]
+    zh_convert: Option<Option<Zh>>,
 }
 
 /// How many subscriptions one bulk request may name.
@@ -515,6 +523,7 @@ pub async fn update_feed(
         url,
         fulltext: body.fulltext,
         user_agent,
+        zh_convert: body.zh_convert,
     };
     let wake = changes.enabled == Some(true)
         || changes.proxy.is_some()

@@ -15,6 +15,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0008_unread_timeline", include_str!("../../migrations/0008_unread_timeline.sql")),
     ("0009_state_and_identity", include_str!("../../migrations/0009_state_and_identity.sql")),
     ("0010_lifecycle", include_str!("../../migrations/0010_lifecycle.sql")),
+    ("0011_zh_convert", include_str!("../../migrations/0011_zh_convert.sql")),
 ];
 
 pub fn latest_version() -> i64 {

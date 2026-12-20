@@ -6,6 +6,16 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 ## [Unreleased]
 
+### English
+
+**Added**
+- Simplified/Traditional Chinese conversion as you read (first step of #65). Settings › General › Reading has a "Chinese conversion" choice (Simplified → Traditional, Taiwan or Hong Kong variants, Taiwanese phrasing, or Traditional → Simplified), and each subscription can follow it, choose its own, or turn it off. Titles, summaries and article text are converted when the reader shows them; what is stored never changes, so switching it back is instant and nothing is fetched again. In articles only text is converted: links, image addresses and code stay as they are. It uses OpenCC's tables (`ferrous-opencc`, pure Rust); a table is built the first time a setting uses it. Public pages keep showing the original text. Migration `0011_zh_convert.sql` adds `feeds.zh_convert`.
+
+### 中文
+
+**新增**
+- 阅读时简繁转换（#65 的第一步）。设置 › 通用 › 阅读里新增「简繁转换」（简体 → 繁体，可选台湾、香港用字或台湾惯用词；也可繁体 → 简体），每个订阅可以跟随它、单独选择或关闭。标题、摘要和正文在阅读器显示时转换，保存的原文永不改变，所以改回去立即生效，也不会重新抓取。正文只转换文字，链接、图片地址和代码保持原样。使用 OpenCC 词典（`ferrous-opencc`，纯 Rust），每种转换在第一次被设置用到时才加载。公开页面仍显示原文。迁移 `0011_zh_convert.sql` 新增 `feeds.zh_convert`。
+
 ## [0.2.9] - 2026-12-19
 
 ### English

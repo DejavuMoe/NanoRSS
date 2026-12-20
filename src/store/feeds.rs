@@ -1,5 +1,6 @@
 //! Feed rows: scheduling state and fetch bookkeeping.
 
+use crate::zh::Zh;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -138,6 +139,8 @@ pub struct FeedInfo {
     pub fulltext: bool,
     /// This feed's own `User-Agent`; `None` follows the global setting.
     pub user_agent: Option<String>,
+    /// This feed's own Chinese conversion at read time; `None` follows the global setting.
+    pub zh_convert: Option<Zh>,
     /// Where the feed stands, derived from the fields above: one value for the UI to switch on.
     pub status: FeedStatus,
     /// Set by an update: whether it made the feed due right away (a new address, route or name, a resume).
@@ -195,7 +198,7 @@ const INFO_SELECT: &str = "SELECT id, kind, url, site_url, COALESCE(user_title, 
                             'private', json(CASE r.is_private WHEN 0 THEN 'false' ELSE 'true' END))
          FROM github_sources s JOIN github_repos r ON r.id = s.repo_id WHERE s.feed_id = feeds.id),
         (SELECT i.checked_at FROM feed_icons i WHERE i.feed_id = feeds.id AND i.data IS NOT NULL), fulltext,
-        user_agent
+        user_agent, zh_convert
      FROM feeds";
 
 fn info(r: &rusqlite::Row<'_>) -> rusqlite::Result<FeedInfo> {
@@ -225,6 +228,7 @@ fn info(r: &rusqlite::Row<'_>) -> rusqlite::Result<FeedInfo> {
         icon: r.get(22)?,
         fulltext: r.get(23)?,
         user_agent: r.get(24)?,
+        zh_convert: r.get::<_, Option<String>>(25)?.as_deref().and_then(Zh::parse),
         status: FeedStatus::Pending,
         refetch_scheduled: None,
     };
@@ -266,6 +270,8 @@ pub struct Changes {
     pub fulltext: Option<bool>,
     /// Already checked; `Some(None)` goes back to following the global setting.
     pub user_agent: Option<Option<String>>,
+    /// `Some(None)` goes back to following the global setting.
+    pub zh_convert: Option<Option<Zh>>,
 }
 
 /// What [`update`] did.
@@ -325,6 +331,10 @@ pub fn update(conn: &Connection, id: i64, changes: &Changes, now: i64) -> anyhow
              WHERE id = ?1 AND user_agent IS NOT ?2",
             params![id, ua, now],
         )? == 1;
+    }
+    if let Some(zh) = changes.zh_convert {
+        // Read time only: nothing stored changes and nothing is fetched again.
+        conn.execute("UPDATE feeds SET zh_convert = ?2 WHERE id = ?1", params![id, zh.map(Zh::as_str)])?;
     }
     if let Some(on) = changes.fulltext {
         conn.execute("UPDATE feeds SET fulltext = ?2 WHERE id = ?1", params![id, on])?;

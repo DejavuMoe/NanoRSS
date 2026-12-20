@@ -33,6 +33,7 @@ Dark theme, the phone layout, and a public page.
 - **Named proxies.** HTTP, HTTPS, SOCKS5 and SOCKS5h. Set one global default and override it per feed. If a proxy is down, the fetch fails; it **never falls back to a direct connection**.
 - **GitHub repositories as feeds.** Type `owner/repo` to follow its Releases, Commits or Tags. An optional read-only token backfills history and tracks renames.
 - **Full-text extraction.** Many feeds only carry a summary. Fetch the full article from its own page with one click, or turn on automatic extraction per feed. The text is sanitised like any feed HTML and kept next to the feed's own content. It goes through `safehttp` and the feed's own network route.
+- **Simplified/Traditional Chinese conversion.** Read Simplified Chinese feeds in Traditional characters (Taiwan or Hong Kong variants, optionally with Taiwanese phrasing) or the other way round, globally or per feed. It uses OpenCC's tables and converts what the reader shows; the stored text never changes.
 - **Public page.** Pick feeds or folders and publish them at `/p/<slug>`:
   - a read-only web page with no JavaScript, where each article opens on a page of its own with previous / next links;
   - RSS, Atom and JSON Feed, plus optional OPML.

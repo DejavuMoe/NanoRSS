@@ -11,6 +11,24 @@ export type Opt = [value: string, label: string, lang?: string];
 
 export const folderOptions = (): Opt[] => [['', tr('未分类')], ...data.folders.map((f): Opt => [String(f.id), f.name])];
 
+/** The Chinese conversions, `off` first (the General page's choices). */
+export const zhOptions = (): Opt[] => [
+  ['off', tr('不转换')],
+  ['s2t', tr('简体 → 繁体')],
+  ['s2tw', tr('简体 → 繁体（台湾）')],
+  ['s2twp', tr('简体 → 繁体（台湾，含惯用词）')],
+  ['s2hk', tr('简体 → 繁体（香港）')],
+  ['t2s', tr('繁体 → 简体')],
+  ['tw2sp', tr('繁体（台湾）→ 简体（含惯用词）')],
+];
+
+/** A feed's choices: follow the General page ('', named with what it is now), or one of its own. */
+export function feedZhOptions(): Opt[] {
+  const all = zhOptions();
+  const def = all.find(([value]) => value === (data.settings?.zh_convert ?? 'off'));
+  return [['', tr('跟随默认设置（{name}）', { name: def ? def[1] : tr('不转换') })], ...all];
+}
+
 /** inherit / direct / one entry per proxy ('p' + id). */
 export function networkOptions(): Opt[] {
   const def = data.proxies.find((p) => p.id === data.settings?.default_proxy_id);
