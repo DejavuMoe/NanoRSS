@@ -11,6 +11,7 @@ mod public;
 mod reading;
 mod security;
 mod static_files;
+mod translate;
 
 use crate::config::Config;
 use crate::fetch::Fetcher;
@@ -20,7 +21,7 @@ use axum::extract::{DefaultBodyLimit, FromRequest, FromRequestParts, Query, Requ
 use axum::http::request::Parts;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router, middleware};
 use serde::de::DeserializeOwned;
 use std::borrow::Cow;
@@ -40,6 +41,7 @@ struct Inner {
     store: Store,
     fetcher: Arc<Fetcher>,
     github: Arc<crate::github::GitHub>,
+    translator: Arc<crate::translate::Translator>,
     hasher: crate::auth::Hasher,
     kek_source: KekSource,
     /// One-time token printed at startup while no user exists.
@@ -55,24 +57,32 @@ struct Inner {
     public_limit: public::Limiter,
 }
 
+/// The background services the API hands work to.
+pub struct Services {
+    pub fetcher: Arc<Fetcher>,
+    pub github: Arc<crate::github::GitHub>,
+    pub translator: Arc<crate::translate::Translator>,
+}
+
 impl AppState {
     pub fn new(
         config: Config,
         store: Store,
-        fetcher: Arc<Fetcher>,
-        github: Arc<crate::github::GitHub>,
+        services: Services,
         hasher: crate::auth::Hasher,
         kek_source: KekSource,
         setup_token: Option<String>,
     ) -> Self {
         let started_at = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let origin = config.origin();
+        let Services { fetcher, github, translator } = services;
         Self {
             inner: Arc::new(Inner {
                 config,
                 store,
                 fetcher,
                 github,
+                translator,
                 hasher,
                 kek_source,
                 setup_token: Mutex::new(setup_token),
@@ -105,14 +115,30 @@ impl AppState {
         setup_token: Option<String>,
         github: crate::github::Endpoints,
     ) -> Self {
+        Self::for_tests_services(dir, vars, http, setup_token, github, crate::translate::Endpoints::default()).await
+    }
+
+    /// [`Self::for_tests`] with GitHub and the translation services served from the given endpoints (one client for
+    /// fetching and translating).
+    #[cfg(test)]
+    pub async fn for_tests_services(
+        dir: &std::path::Path,
+        vars: &[(&str, &str)],
+        http: crate::safehttp::SafeHttp,
+        setup_token: Option<String>,
+        github: crate::github::Endpoints,
+        translate: crate::translate::Endpoints,
+    ) -> Self {
         let store = Store::open(dir).unwrap();
         let kek = crate::secret::Kek::from_bytes(&[7u8; 32]).unwrap();
         let keyring = store.write(move |tx| crate::secret::Keyring::init(tx, &kek, 1)).await.unwrap();
-        let fetcher = Fetcher::new(store.clone(), Arc::new(http), Arc::new(keyring), 4, 2);
+        let http = Arc::new(http);
+        let fetcher = Fetcher::new(store.clone(), http.clone(), Arc::new(keyring), 4, 2);
         let github = crate::github::GitHub::new(store.clone(), fetcher.clone(), github);
+        let translator = crate::translate::Translator::new(store.clone(), http, fetcher.clone(), translate);
         let config = Config::for_tests_with(dir, vars);
         let hasher = crate::auth::Hasher::for_tests();
-        Self::new(config, store, fetcher, github, hasher, KekSource::External, setup_token)
+        Self::new(config, store, Services { fetcher, github, translator }, hasher, KekSource::External, setup_token)
     }
 
     fn setup_token(&self) -> Option<String> {
@@ -150,6 +176,7 @@ pub fn router(state: AppState) -> Router {
         .route("/entries/mark-read", post(reading::mark_read))
         .route("/entries/{id}", get(reading::get_entry).patch(reading::update_entry))
         .route("/entries/{id}/fulltext", post(reading::fetch_fulltext))
+        .route("/entries/{id}/translation", post(translate::translate).delete(translate::discard))
         .route("/proxies", get(admin::list_proxies).post(admin::create_proxy))
         .route("/proxies/{id}", patch(admin::update_proxy).delete(admin::delete_proxy))
         .route("/proxies/{id}/test", post(admin::test_proxy))
@@ -158,6 +185,10 @@ pub fn router(state: AppState) -> Router {
         .route("/collections", get(collections::list).post(collections::create))
         .route("/collections/{id}", get(collections::get).patch(collections::update).delete(collections::delete))
         .route("/settings", get(admin::get_settings).patch(admin::update_settings))
+        .route("/translation", get(translate::status))
+        .route("/translation/keys/{provider}", put(translate::put_key).delete(translate::delete_key))
+        .route("/translation/test", post(translate::test))
+        .route("/translation/cache", delete(translate::clear))
         .route("/opml/export", get(feeds::export_opml))
         .route("/opml/import", post(feeds::import_opml).layer(DefaultBodyLimit::max(crate::opml::MAX_BYTES)))
         .route("/system/status", get(admin::system_status))

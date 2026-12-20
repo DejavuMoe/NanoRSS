@@ -6,10 +6,24 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+/// The request head, followed by its body when it declares a `Content-Length` (a POST): reading the body too
+/// means closing the connection never resets it under a client that is still sending.
 pub async fn read_head(s: &mut TcpStream) -> String {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 1024];
-    while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+    let end = loop {
+        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break i + 4;
+        }
+        let n = s.read(&mut chunk).await.unwrap();
+        if n == 0 {
+            return String::from_utf8_lossy(&buf).into_owned();
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    };
+    let head = String::from_utf8_lossy(&buf[..end]).into_owned();
+    let length = header(&head, "content-length").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    while buf.len() < end + length {
         let n = s.read(&mut chunk).await.unwrap();
         if n == 0 {
             break;
@@ -17,6 +31,11 @@ pub async fn read_head(s: &mut TcpStream) -> String {
         buf.extend_from_slice(&chunk[..n]);
     }
     String::from_utf8_lossy(&buf).into_owned()
+}
+
+/// The body that [`read_head`] read after the head.
+pub fn body(request: &str) -> &str {
+    request.split_once("\r\n\r\n").map_or("", |(_, b)| b)
 }
 
 /// A complete HTTP/1.1 response; `extra` is zero or more `Name: value\r\n` lines.

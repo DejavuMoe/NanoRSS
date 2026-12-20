@@ -84,6 +84,11 @@ test('a deleted folder, proxy or feed is forgotten by the forms that waited, so 
     fetch_favicons: true,
     user_agent: null,
     zh_convert: 'off',
+    translate_provider: 'off',
+    translate_target: 'zh-Hans',
+    translate_region: null,
+    translate_titles: true,
+    translate_max_chars: 20000,
     default_user_agent: 'NanoRSS',
   });
   drafts.keep('general', { ...saved, proxy: '4', page_size: 20 });
@@ -114,6 +119,11 @@ test('F-07: revising a draft back to its saved baseline clears the section so no
     fetch_favicons: true,
     user_agent: null,
     zh_convert: 'off',
+    translate_provider: 'off',
+    translate_target: 'zh-Hans',
+    translate_region: null,
+    translate_titles: true,
+    translate_max_chars: 20000,
     default_user_agent: 'NanoRSS',
   });
   // Only proxy changed; deleting that proxy reverts the draft to match savedSettings

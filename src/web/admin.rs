@@ -280,6 +280,19 @@ pub async fn update_settings(
     if let Some(Some(raw)) = &patch.user_agent {
         patch.user_agent = Some(super::feeds::clean_user_agent(raw)?);
     }
+    if let Some(target) = &patch.translate_target
+        && !crate::translate::is_target(target)
+    {
+        return Err(ApiError::invalid("invalid_target", "no such target language"));
+    }
+    if let Some(Some(region)) = &patch.translate_region {
+        // Blank is the global resource.
+        let region = region.trim().to_ascii_lowercase();
+        if !region.is_empty() && !crate::translate::is_region(&region) {
+            return Err(ApiError::invalid("invalid_region", "an Azure region is a name like eastasia"));
+        }
+        patch.translate_region = Some((!region.is_empty()).then_some(region));
+    }
     if let Some((field, (lo, hi))) = patch.out_of_range() {
         return Err(ApiError::invalid("out_of_range", format!("{field} must be between {lo} and {hi}")));
     }

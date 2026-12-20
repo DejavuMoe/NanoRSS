@@ -146,6 +146,9 @@ pub struct EntrySummary {
     pub read: bool,
     pub starred: bool,
     pub enclosures: Option<serde_json::Value>,
+    /// The kept translation of the title, when the list shows them (docs/design.md §5.9).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title_translated: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -160,6 +163,9 @@ pub struct EntryDetail {
     pub full_html: Option<String>,
     /// Its full text was asked for at least once (`full_html` stays empty when that failed).
     pub fulltext_tried: bool,
+    /// The kept translation for the configured target and provider (docs/design.md §5.9).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub translation: Option<crate::translate::View>,
 }
 
 const SUMMARY_COLUMNS: &str = "e.id, e.feed_id, e.title, e.url, e.author, e.summary_text, e.published_at, e.sort_at,
@@ -179,6 +185,7 @@ fn summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<EntrySummary> {
         read: r.get(8)?,
         starred: r.get(9)?,
         enclosures: enclosures.and_then(|e| serde_json::from_str(&e).ok()),
+        title_translated: None,
     })
 }
 
@@ -265,6 +272,7 @@ pub fn get(conn: &Connection, id: i64) -> anyhow::Result<Option<EntryDetail>> {
                 content_html: r.get(13)?,
                 full_html: r.get(14)?,
                 fulltext_tried: r.get(15)?,
+                translation: None,
             })
         })
         .optional()?)

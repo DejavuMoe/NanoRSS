@@ -158,3 +158,22 @@ test('at phone width an article scrolls between two bars and the page itself doe
   });
   expect(where).toEqual({ list: 'none', scrolled: true, barTop: 0, actionsFromBottom: 0, pageWider: false, pageScrolls: false });
 });
+
+test('translation: the button shows once a service is set, a missing key is said in place, and t presses it', async ({ page, app }) => {
+  await app.subscribe('a');
+  await page.goto('/all');
+  await page.locator('.entry__link').first().click();
+  await expect(page.locator('.article__title')).toBeVisible();
+  // not set up: no button, and the key does nothing
+  const button = page.locator('.artbar__acts [data-tip-key="t"]');
+  await expect(button).toHaveCount(0);
+  await app.api.patch('/settings', { translate_provider: 'azure' });
+  await page.goto('/all');
+  await page.locator('.entry__link').first().click();
+  await expect(button).toBeVisible();
+  await page.keyboard.press('t');
+  // no key saved: nothing is sent anywhere, the reason sits above the text, and the button is not pressed
+  await expect(page.locator('.pane--article .failure')).toContainText('还没有保存翻译服务的密钥');
+  await expect(button).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.locator('.pane--article .prose')).toContainText('first paragraph');
+});

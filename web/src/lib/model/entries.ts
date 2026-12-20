@@ -3,7 +3,7 @@
 // The store (../stores/entries.svelte.ts) wraps the object in $state; errors are kept as thrown and worded by
 // the view (errorText), so they follow the interface language.
 
-import type { EntryDetail, EntryPage, EntrySummary, View } from '../api/types';
+import type { EntryDetail, EntryPage, EntrySummary, Translation, View } from '../api/types';
 import { latest } from './async.ts';
 
 export interface Scope {
@@ -29,6 +29,9 @@ export type DetailState =
 
 /** Fetching the open entry's own page. Which text is shown once it exists is `showFull`. */
 export type FullState = { is: 'idle' } | { is: 'fetching' } | { is: 'failed'; error: unknown };
+
+/** Translating the open entry. Whether a translation is shown once it exists is `showTr`. */
+export type TrState = { is: 'idle' } | { is: 'translating' } | { is: 'failed'; error: unknown };
 
 export interface EntriesIO {
   api: <T>(method: 'GET' | 'POST' | 'PATCH', path: string, body?: unknown) => Promise<T>;
@@ -76,6 +79,7 @@ export function createEntries(io: EntriesIO) {
   const lists = latest();
   const details = latest();
   const fulltext = latest();
+  const translating = latest();
   let listRevision = 0;
   let epoch = 0;
   /** Per entry and field (`read12`), the changes that are on their way. */
@@ -115,6 +119,8 @@ export function createEntries(io: EntriesIO) {
     detail: { is: 'none' } as DetailState,
     full: { is: 'idle' } as FullState,
     showFull: true,
+    tr: { is: 'idle' } as TrState,
+    showTr: true,
 
     /** Load the first page of a scope; `keep` leaves the current list visible until the new one arrives. */
     async load(scope: Scope, keep = false): Promise<void> {
@@ -193,6 +199,9 @@ export function createEntries(io: EntriesIO) {
       fulltext.cancel();
       this.full = { is: 'idle' };
       this.showFull = true;
+      translating.cancel();
+      this.tr = { is: 'idle' };
+      this.showTr = true;
       const changes = reading();
       try {
         const entry = await io.api<EntryDetail>('GET', `/entries/${id}`);
@@ -214,6 +223,8 @@ export function createEntries(io: EntriesIO) {
       fulltext.cancel();
       this.detail = { is: 'none' };
       this.full = { is: 'idle' };
+      translating.cancel();
+      this.tr = { is: 'idle' };
     },
 
     reset(): void {
@@ -247,6 +258,46 @@ export function createEntries(io: EntriesIO) {
       } catch (error) {
         if (!mine()) return false;
         this.full = { is: 'failed', error };
+      }
+      return true;
+    },
+
+    /** The body the reader shows: the full text while it is on, else what the feed sent. */
+    shownBody(d: EntryDetail): 'full' | 'content' {
+      return d.full_html && this.showFull ? 'full' : 'content';
+    },
+
+    /** The kept translation of the body that is shown, if there is one. */
+    translationOf(d: EntryDetail | null): Translation | null {
+      const t = d?.translation;
+      return d && t && t.body === this.shownBody(d) ? t : null;
+    },
+
+    /**
+     * The translate button: translate what is shown, or switch between a kept translation and the original (no
+     * request). `again`: ask for a new one (the kept one is stale).
+     */
+    async toggleTranslation(again = false): Promise<boolean> {
+      const d = this.detail.is === 'ready' ? this.detail.entry : null;
+      if (!d || this.tr.is === 'translating') return false;
+      if (!again && this.translationOf(d)) {
+        this.showTr = !this.showTr;
+        this.tr = { is: 'idle' };
+        return true;
+      }
+      this.tr = { is: 'translating' };
+      const mine = translating.begin();
+      try {
+        const got = await io.api<EntryDetail>('POST', `/entries/${d.id}/translation`, { body: this.shownBody(d) });
+        if (!mine()) return false;
+        d.translation = got.translation;
+        const item = this.find(d.id);
+        if (item && got.translation) item.title_translated = got.translation.title;
+        this.showTr = true;
+        this.tr = { is: 'idle' };
+      } catch (error) {
+        if (!mine()) return false;
+        this.tr = { is: 'failed', error };
       }
       return true;
     },

@@ -4,7 +4,7 @@ use super::*;
 use crate::safehttp::{Options, Policy, SafeHttp};
 use crate::secret::Keyring;
 use crate::store::feeds::ProxyRoute;
-use crate::testutil::{header as head_header, http_server, path, resp};
+use crate::testutil::{body as request_body, header as head_header, http_server, path, resp};
 use axum::body::Body;
 use axum::http::{HeaderMap, Method};
 use serde_json::{Value, json};
@@ -100,14 +100,22 @@ impl Api {
             max_body: 256 * 1024,
             ..Default::default()
         };
-        let hosts = [("feeds.test", "127.0.0.1"), ("api.github.test", "127.0.0.1"), ("github.test", "127.0.0.1")];
+        let hosts = [
+            ("feeds.test", "127.0.0.1"),
+            ("api.github.test", "127.0.0.1"),
+            ("github.test", "127.0.0.1"),
+            ("translator.test", "127.0.0.1"),
+        ];
         let http = SafeHttp::for_tests(policy, opts, &hosts);
         let dir = tempfile::tempdir().unwrap();
         let github = crate::github::Endpoints {
             api: format!("http://api.github.test:{}/", addr.port()).parse().unwrap(),
             web: format!("http://github.test:{}/", addr.port()).parse().unwrap(),
         };
-        let state = AppState::for_tests_github(dir.path(), &[], http, Some(SETUP_TOKEN.into()), github).await;
+        let translate =
+            crate::translate::Endpoints { azure: format!("http://translator.test:{}/", addr.port()).parse().unwrap() };
+        let state =
+            AppState::for_tests_services(dir.path(), &[], http, Some(SETUP_TOKEN.into()), github, translate).await;
         let mut api = Self {
             _dir: dir,
             router: router(state.clone()),
@@ -1952,4 +1960,99 @@ async fn chinese_is_converted_as_it_is_read() {
     assert_eq!(api.sql_count("SELECT count(*) FROM entries WHERE title IN ('软件', '数据库')").await, 2);
     assert_eq!(api.patch("/settings", json!({"zh_convert": "jp2t"})).await.code(), "bad_request");
     assert_eq!(api.patch(&format!("/feeds/{id}"), json!({"zh_convert": "x"})).await.code(), "bad_request");
+}
+
+#[tokio::test]
+async fn entries_are_translated_on_request() {
+    let api = Api::new().await;
+    let feed = api.subscribe("/tr", &["Hello"]).await;
+    let entry = api.get(&format!("/entries?view=all&feed_id={feed}")).await.body["items"][0]["id"].as_i64().unwrap();
+    let translate = format!("/entries/{entry}/translation");
+    const AZURE: &str = "/translate?api-version=3.0&to=zh-Hans&textType=html";
+    let azure_calls = || api.heads.lock().unwrap().iter().filter(|h| path(h) == AZURE).count();
+    let answer = |items: &[&str]| {
+        let items: Vec<Value> = items.iter().map(|t| json!({"translations": [{"text": t, "to": "zh-Hans"}]})).collect();
+        resp("200 OK", "Content-Type: application/json\r\n", json!(items).to_string().as_bytes())
+    };
+
+    // Nothing is set up: no button, no request.
+    assert_eq!(api.get("/settings").await.body["translate_provider"], "off");
+    let r = api.post(&translate, json!({})).await;
+    assert_eq!((r.status, r.code()), (StatusCode::CONFLICT, "translation_off"));
+    assert_eq!(api.patch("/settings", json!({"translate_target": "xx"})).await.code(), "invalid_target");
+    assert_eq!(api.patch("/settings", json!({"translate_region": "east asia"})).await.code(), "invalid_region");
+    let r = api.patch("/settings", json!({"translate_provider": "azure", "translate_region": "EastAsia"})).await;
+    assert_eq!((&r.body["translate_provider"], &r.body["translate_region"]), (&json!("azure"), &json!("eastasia")));
+    assert_eq!(api.post(&translate, json!({})).await.code(), "no_key");
+
+    // The key is kept sealed and shown by its last four characters.
+    assert_eq!(api.put("/translation/keys/azure", json!({"key": "  "})).await.code(), "invalid_key");
+    assert_eq!(api.put("/translation/keys/deepl", json!({"key": "k"})).await.status, StatusCode::NOT_FOUND);
+    let r = api.put("/translation/keys/azure", json!({"key": "secret-key-1234"})).await;
+    assert_eq!((r.status, &r.body["keys"][0]["last4"]), (StatusCode::OK, &json!("1234")));
+    assert_eq!(
+        api.sql_count("SELECT count(*) FROM translate_keys WHERE instr(key_enc, CAST('secret' AS BLOB))").await,
+        0
+    );
+
+    // One request with the title and the body; the answer is sanitised like feed content.
+    api.serve(AZURE, answer(&["<b>你好</b>", "<p>你好正文</p><script>alert(1)</script>"]));
+    let r = api.post(&translate, json!({"body": "content"})).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let t = &r.body["translation"];
+    assert_eq!((&t["title"], &t["html"]), (&json!("你好"), &json!("<p>你好正文</p>")));
+    assert_eq!(
+        (&t["stale"], &t["partial"], &t["provider"], &t["target"]),
+        (&json!(false), &json!(false), &json!("azure"), &json!("zh-Hans"))
+    );
+    assert_eq!(r.body["title"], "Hello", "the original stays");
+    let sent = api.heads.lock().unwrap().iter().rfind(|h| path(h) == AZURE).cloned().unwrap();
+    assert_eq!(head_header(&sent, "ocp-apim-subscription-key"), Some("secret-key-1234"));
+    assert_eq!(head_header(&sent, "ocp-apim-subscription-region"), Some("eastasia"));
+    let body: Value = serde_json::from_str(request_body(&sent)).unwrap();
+    assert_eq!(body, json!([{"Text": "Hello"}, {"Text": "<p>Hello body</p>"}]));
+
+    // Asked again, the kept one is returned without a request; the list shows the translated title.
+    assert_eq!(api.post(&translate, json!({})).await.body["translation"]["title"], "你好");
+    assert_eq!(azure_calls(), 1);
+    assert_eq!(api.get(&format!("/entries/{entry}")).await.body["translation"]["title"], "你好");
+    let list = format!("/entries?view=all&feed_id={feed}");
+    assert_eq!(api.get(&list).await.body["items"][0]["title_translated"], "你好");
+    api.patch("/settings", json!({"translate_titles": false})).await;
+    assert!(api.get(&list).await.body["items"][0].get("title_translated").is_none());
+    let status = api.get("/translation").await.body;
+    assert_eq!((&status["month_chars"], &status["cached"]), (&json!(22), &json!(1)), "title and body characters");
+
+    // When the entry changes, the kept translation is stale until it is asked for again.
+    api.sql("UPDATE entries SET content_html = '<p>Changed</p>'").await;
+    assert_eq!(api.get(&format!("/entries/{entry}")).await.body["translation"]["stale"], true);
+    let r = api.post(&translate, json!({})).await;
+    assert_eq!((&r.body["translation"]["stale"], azure_calls()), (&json!(false), 2));
+
+    // Failures say why and keep nothing new.
+    assert_eq!(api.delete(&translate).await.status, StatusCode::NO_CONTENT);
+    assert!(api.get(&format!("/entries/{entry}")).await.body.get("translation").is_none());
+    let limited = json!({"error": {"code": 429000, "message": "too many requests"}}).to_string();
+    api.serve(AZURE, resp("429 Too Many Requests", "", limited.as_bytes()));
+    let r = api.post(&translate, json!({})).await;
+    assert_eq!((r.status, r.code()), (StatusCode::UNPROCESSABLE_ENTITY, "translation_failed"));
+    assert!(r.body["error"]["message"].as_str().unwrap().contains("429000"), "{:?}", r.body);
+    api.serve(AZURE, resp("302 Found", "Location: http://feeds.test/elsewhere\r\n", b""));
+    let r = api.post(&translate, json!({})).await;
+    assert_eq!(
+        (r.status, r.code()),
+        (StatusCode::BAD_GATEWAY, "translation_unreachable"),
+        "a POST follows no redirect"
+    );
+    assert_eq!(api.get("/translation").await.body["cached"], 0);
+
+    // The connection test, then clearing and forgetting.
+    api.serve(AZURE, answer(&["你好，世界。"]));
+    let r = api.post("/translation/test", json!({})).await;
+    assert_eq!((r.status, &r.body["text"]), (StatusCode::OK, &json!("你好，世界。")));
+    api.serve(AZURE, answer(&["你好", "<p>改了</p>"]));
+    api.post(&translate, json!({})).await;
+    assert_eq!(api.delete("/translation/cache").await.body["cleared"], 1);
+    assert_eq!(api.delete("/translation/keys/azure").await.body["keys"], json!([]));
+    assert_eq!(api.post(&translate, json!({})).await.code(), "no_key");
 }

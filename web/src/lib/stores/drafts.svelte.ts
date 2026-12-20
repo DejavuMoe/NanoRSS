@@ -2,9 +2,9 @@
 // open. A section stores a copy of the form it has on screen, so what waits here is exactly what was typed last.
 import { createDrafts } from '../model/drafts.ts';
 import { withoutFolder, type PublicForm } from '../model/public.ts';
-import { withoutProxy, type SettingsForm } from '../model/settings.ts';
+import { withoutProxy, type SettingsForm, type TranslateForm } from '../model/settings.ts';
 
-export const drafts = $state(createDrafts<{ general: SettingsForm; public: PublicForm }>());
+export const drafts = $state(createDrafts<{ general: SettingsForm; public: PublicForm; translation: TranslateForm }>());
 
 /** A folder was deleted: an unsaved public page form no longer ticks it (its id may be handed out again). */
 export const pruneFolder = (id: number): void => drafts.revise('public', (f) => withoutFolder(f, id));

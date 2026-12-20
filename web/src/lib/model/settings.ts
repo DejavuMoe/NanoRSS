@@ -1,13 +1,17 @@
-// The General page's form, and its way to and from what the server stores.
+// The General and Translation pages' forms, and their way to and from what the server stores.
 
-import type { Settings, ZhConvert } from '../api/types';
+import type { Settings, TranslateProvider, ZhConvert } from '../api/types';
+
+/** The fields the Translation page edits; the General page leaves them alone. */
+const TRANSLATE = ['translate_provider', 'translate_target', 'translate_region', 'translate_titles', 'translate_max_chars'] as const;
+type TranslateKey = (typeof TRANSLATE)[number];
 
 /**
  * Minutes instead of seconds, the default proxy as the dropdown's value ('' is a direct connection), '' for a
  * User-Agent that is not set. It has no `default_proxy_id` on purpose: a form is not `Settings`, so it cannot be
  * turned into a form a second time (that divided the interval by 60 again when a change was discarded).
  */
-export type SettingsForm = Omit<Settings, 'default_proxy_id' | 'default_user_agent' | 'user_agent' | 'zh_convert'> & {
+export type SettingsForm = Omit<Settings, 'default_proxy_id' | 'default_user_agent' | 'user_agent' | 'zh_convert' | TranslateKey> & {
   proxy: string;
   user_agent: string;
   /** the dropdown's value: one of `ZhConvert` */
@@ -16,12 +20,14 @@ export type SettingsForm = Omit<Settings, 'default_proxy_id' | 'default_user_age
 
 export function settingsForm(s: Settings): SettingsForm {
   // `default_user_agent` is the server's to say: it is shown, never sent
-  const { default_proxy_id, default_user_agent: _, ...rest } = s;
-  return { ...rest, default_interval: s.default_interval / 60, proxy: default_proxy_id ? String(default_proxy_id) : '', user_agent: s.user_agent ?? '' };
+  const { default_proxy_id, default_user_agent: _, ...all } = s;
+  const rest: Partial<Settings> = { ...all };
+  for (const k of TRANSLATE) delete rest[k];
+  return { ...(rest as Omit<SettingsForm, 'proxy' | 'user_agent'>), default_interval: s.default_interval / 60, proxy: default_proxy_id ? String(default_proxy_id) : '', user_agent: s.user_agent ?? '' };
 }
 
 /** The body of `PATCH /settings`. */
-export function settingsPatch(f: SettingsForm): Omit<Settings, 'default_user_agent'> {
+export function settingsPatch(f: SettingsForm): Omit<Settings, 'default_user_agent' | TranslateKey> {
   const { proxy, ...rest } = f;
   return {
     ...rest,
@@ -39,8 +45,33 @@ export const withoutProxy = (f: SettingsForm, id: number, saved: string): Settin
  * Apply a completed save onto the form on screen without clobbering fields the user edited while the save was in
  * flight: unchanged fields take `saved`, fields edited since `sent` keep `current`.
  */
-export function mergeSettings(current: SettingsForm, sent: SettingsForm, saved: SettingsForm): SettingsForm {
+export function mergeSettings<T extends object>(current: T, sent: T, saved: T): T {
   // Keep the saved key order for the form and draft JSON comparisons.
-  const edits = Object.entries(current).filter(([key, value]) => value !== sent[key as keyof SettingsForm]);
+  const edits = Object.entries(current).filter(([key, value]) => value !== sent[key as keyof T]);
   return { ...saved, ...Object.fromEntries(edits) };
 }
+
+/** The Translation page's form: dropdown values as strings, '' for the global Azure resource. */
+export interface TranslateForm {
+  translate_provider: string;
+  translate_target: string;
+  translate_region: string;
+  translate_titles: boolean;
+  translate_max_chars: number;
+}
+
+export const translateForm = (s: Settings): TranslateForm => ({
+  translate_provider: s.translate_provider,
+  translate_target: s.translate_target,
+  translate_region: s.translate_region ?? '',
+  translate_titles: s.translate_titles,
+  translate_max_chars: s.translate_max_chars,
+});
+
+/** The body of `PATCH /settings` for the Translation page. */
+export const translatePatch = (f: TranslateForm): Pick<Settings, TranslateKey> => ({
+  ...f,
+  translate_provider: f.translate_provider as TranslateProvider,
+  translate_region: f.translate_region.trim() || null,
+  translate_max_chars: Number(f.translate_max_chars),
+});

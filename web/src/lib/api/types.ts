@@ -101,6 +101,8 @@ export interface EntrySummary {
   read: boolean;
   starred: boolean;
   enclosures: Enclosure[] | null;
+  /** The kept translation of the title, when the list shows them. */
+  title_translated?: string;
 }
 
 export interface EntryDetail extends EntrySummary {
@@ -112,6 +114,33 @@ export interface EntryDetail extends EntrySummary {
   full_html: string | null;
   /** Fetching the full text was already tried for this entry (and found nothing better than what the feed sent). */
   fulltext_tried?: boolean;
+  /** The kept translation for the configured language and service. */
+  translation?: Translation;
+}
+
+export type TranslateProvider = 'off' | 'azure';
+
+/** A translation the reader asked for; `html` is sanitised by the server. */
+export interface Translation {
+  title: string;
+  html: string | null;
+  target: string;
+  provider: TranslateProvider;
+  /** which body was translated: what the feed sent, or the full text */
+  body: 'content' | 'full';
+  /** the body was longer than the limit: its end is the original */
+  partial: boolean;
+  /** the entry changed after it was translated */
+  stale: boolean;
+  created_at: number;
+}
+
+/** The translation service's state: saved keys, this month's characters, kept translations. */
+export interface TranslationStatus {
+  keys: { provider: TranslateProvider; last4: string; updated_at: number }[];
+  month: string;
+  month_chars: number;
+  cached: number;
 }
 
 export interface EntryPage {
@@ -166,6 +195,13 @@ export interface Settings {
   user_agent: string | null;
   /** Chinese conversion of titles and text at read time; a feed may name its own. */
   zh_convert: ZhConvert;
+  /** Translation on request: the service (`off` hides the button), the language, Azure's region (null: global). */
+  translate_provider: TranslateProvider;
+  translate_target: string;
+  translate_region: string | null;
+  /** the list shows translated titles */
+  translate_titles: boolean;
+  translate_max_chars: number;
   /** What is sent while `user_agent` is null. Read-only: a PATCH must not name it. */
   default_user_agent: string;
 }
