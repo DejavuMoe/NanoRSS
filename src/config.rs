@@ -28,6 +28,9 @@ pub struct Config {
     /// Private ranges explicitly re-opened for translation requests only (`NANORSS_TRANSLATE_ALLOW_CIDRS`): a
     /// self-hosted translator on the LAN without opening the LAN to feed fetching.
     pub translate_allow_cidrs: Vec<safehttp::Cidr>,
+    /// Ports translation requests may use besides 80 and 443 (`NANORSS_TRANSLATE_ALLOW_PORTS`): a local model
+    /// server such as Ollama on 11434.
+    pub translate_extra_ports: Vec<u16>,
     pub kek_file: PathBuf,
     /// `NANORSS_KEK_FILE` was set explicitly (then it must exist).
     pub kek_file_explicit: bool,
@@ -120,6 +123,10 @@ impl Config {
             .map(|c| c.parse().map_err(anyhow::Error::msg))
             .collect::<anyhow::Result<_>>()
             .context("NANORSS_TRANSLATE_ALLOW_CIDRS")?;
+        let translate_extra_ports = list(var("TRANSLATE_ALLOW_PORTS"))
+            .map(|p| p.parse::<u16>().ok().filter(|p| *p != 0).with_context(|| format!("invalid port `{p}`")))
+            .collect::<anyhow::Result<_>>()
+            .context("NANORSS_TRANSLATE_ALLOW_PORTS")?;
 
         let kek_raw = var("KEK_FILE");
         let kek_file_explicit = kek_raw.is_some();
@@ -146,6 +153,7 @@ impl Config {
             log_format,
             fetch,
             translate_allow_cidrs,
+            translate_extra_ports,
             kek_file,
             kek_file_explicit,
             trusted_proxies,
@@ -170,13 +178,12 @@ impl Config {
         self.base_url.starts_with("https://")
     }
 
-    /// Translation requests (docs/design.md §5.9): the same address rules as fetching, their own allowlist, and
-    /// only the default ports.
+    /// Translation requests (docs/design.md §5.9): the same address rules as fetching, with their own allowlists of
+    /// private ranges and extra ports.
     pub fn translate_policy(&self) -> safehttp::Policy {
-        safehttp::Policy {
-            allow_cidrs: self.translate_allow_cidrs.clone(),
-            allow_ports: safehttp::DEFAULT_PORTS.to_vec(),
-        }
+        let mut allow_ports = safehttp::DEFAULT_PORTS.to_vec();
+        allow_ports.extend(self.translate_extra_ports.iter().filter(|p| !safehttp::DEFAULT_PORTS.contains(p)));
+        safehttp::Policy { allow_cidrs: self.translate_allow_cidrs.clone(), allow_ports }
     }
 
     /// `scheme://host[:port]` of `BASE_URL`, as browsers send it in `Origin`.
@@ -334,6 +341,12 @@ mod tests {
         // Translation has its own allowlist and never the extra fetch ports; fetching does not get the translation range.
         assert_eq!((t.translate_policy().allow_cidrs.len(), t.translate_policy().allow_ports), (1, vec![80, 443]));
         assert!(t.fetch.policy().allow_cidrs.is_empty());
+        let p = cfg(&[("NANORSS_TRANSLATE_ALLOW_PORTS", "11434,443")]).unwrap();
+        assert_eq!(
+            (p.translate_policy().allow_ports, p.fetch.policy().allow_ports),
+            (vec![80, 443, 11434], vec![80, 443])
+        );
+        assert!(cfg(&[("NANORSS_TRANSLATE_ALLOW_PORTS", "0")]).is_err());
 
         let c = cfg(&[
             ("NANORSS_FETCH_TIMEOUT", "1500ms"),

@@ -20,6 +20,10 @@ const stored: Settings = {
   translate_region: null,
   translate_titles: true,
   translate_max_chars: 20000,
+  translate_openai_base: 'https://api.openai.com/v1',
+  translate_openai_model: '',
+  translate_anthropic_base: 'https://api.anthropic.com',
+  translate_anthropic_model: '',
   default_user_agent: 'NanoRSS/0.1',
 };
 
@@ -51,7 +55,7 @@ test('saving sends seconds, the proxy id and null for an empty User-Agent; never
   assert.equal('default_user_agent' in sent, false);
   assert.equal('proxy' in sent, false);
   // unchanged settings go back as they came
-  const { default_user_agent: _, translate_provider: _p, translate_target: _t, translate_region: _r, translate_titles: _l, translate_max_chars: _m, ...same } = stored;
+  const same = Object.fromEntries(Object.entries(stored).filter(([k]) => k !== 'default_user_agent' && !k.startsWith('translate_')));
   assert.deepEqual(settingsPatch(settingsForm(stored)), same);
 });
 
@@ -84,6 +88,11 @@ test('the Translation form shows a global Azure resource as an empty region, and
     translate_region: null,
     translate_titles: true,
     translate_max_chars: 20000,
+    translate_openai_base: 'https://api.openai.com/v1',
+    translate_openai_model: '',
+    translate_anthropic_base: 'https://api.anthropic.com',
+    translate_anthropic_model: '',
   });
   assert.equal(translatePatch({ ...f, translate_region: ' eastasia ' }).translate_region, 'eastasia');
+  assert.equal(translatePatch({ ...f, translate_openai_model: ' gpt-x ' }).translate_openai_model, 'gpt-x');
 });

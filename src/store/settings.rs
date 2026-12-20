@@ -34,6 +34,12 @@ pub struct Settings {
     /// The list shows the translated title of entries that have one.
     pub translate_titles: bool,
     pub translate_max_chars: i64,
+    /// The AI services: where each is reached (checked again on every use) and which model it runs; an empty model
+    /// is not set up yet.
+    pub translate_openai_base: String,
+    pub translate_openai_model: String,
+    pub translate_anthropic_base: String,
+    pub translate_anthropic_model: String,
 }
 
 impl Default for Settings {
@@ -55,6 +61,10 @@ impl Default for Settings {
             translate_region: None,
             translate_titles: true,
             translate_max_chars: 20_000,
+            translate_openai_base: translate::OPENAI_DEFAULT.to_owned(),
+            translate_openai_model: String::new(),
+            translate_anthropic_base: translate::ANTHROPIC_DEFAULT.to_owned(),
+            translate_anthropic_model: String::new(),
         }
     }
 }
@@ -73,6 +83,21 @@ impl Settings {
         fn set_from<T: DeserializeOwned>(field: &mut T, raw: &str) {
             if let Ok(v) = serde_json::from_str(raw) {
                 *field = v;
+            }
+        }
+        fn set_base(field: &mut String, raw: &str) {
+            if let Ok(b) = serde_json::from_str::<String>(raw)
+                && b.len() <= translate::MAX_ENDPOINT_LEN
+                && (b.starts_with("https://") || b.starts_with("http://"))
+            {
+                *field = b;
+            }
+        }
+        fn set_model(field: &mut String, raw: &str) {
+            if let Ok(m) = serde_json::from_str::<String>(raw)
+                && (m.is_empty() || translate::is_model(&m))
+            {
+                *field = m;
             }
         }
         let mut s = Self::default();
@@ -102,6 +127,10 @@ impl Settings {
                         s.translate_target = t;
                     }
                 }
+                "translate_openai_base" => set_base(&mut s.translate_openai_base, &raw),
+                "translate_anthropic_base" => set_base(&mut s.translate_anthropic_base, &raw),
+                "translate_openai_model" => set_model(&mut s.translate_openai_model, &raw),
+                "translate_anthropic_model" => set_model(&mut s.translate_anthropic_model, &raw),
                 "translate_region" => {
                     s.translate_region =
                         serde_json::from_str::<Option<String>>(&raw).ok().flatten().filter(|r| translate::is_region(r));
@@ -151,6 +180,10 @@ pub struct Patch {
     pub translate_region: Option<Option<String>>,
     pub translate_titles: Option<bool>,
     pub translate_max_chars: Option<i64>,
+    pub translate_openai_base: Option<String>,
+    pub translate_openai_model: Option<String>,
+    pub translate_anthropic_base: Option<String>,
+    pub translate_anthropic_model: Option<String>,
 }
 
 impl Patch {
@@ -193,7 +226,11 @@ impl Patch {
             translate_target,
             translate_region,
             translate_titles,
-            translate_max_chars
+            translate_max_chars,
+            translate_openai_base,
+            translate_openai_model,
+            translate_anthropic_base,
+            translate_anthropic_model
         );
         Ok(())
     }
@@ -275,6 +312,8 @@ mod tests {
         raw("translate_target", "\"xx\"");
         raw("translate_region", "\"East Asia\"");
         raw("translate_max_chars", "5");
+        raw("translate_openai_base", "\"ftp://x\"");
+        raw("translate_anthropic_model", "\"has space\"");
         raw("unrelated", "1");
         let s = Settings::load(&c).unwrap();
         let d = Settings::default();
@@ -288,6 +327,8 @@ mod tests {
         assert_eq!(s.zh_convert, Zh::Off);
         assert_eq!((s.translate_provider, s.translate_target.as_str()), (Provider::Off, "zh-Hans"));
         assert_eq!((s.translate_region, s.translate_max_chars), (None, TRANSLATE_CHARS_RANGE.0));
+        assert_eq!(s.translate_openai_base, translate::OPENAI_DEFAULT);
+        assert_eq!(s.translate_anthropic_model, "");
         raw("default_proxy_id", "null");
         assert_eq!(Settings::load(&c).unwrap().default_proxy_id, None);
     }

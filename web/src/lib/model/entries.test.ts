@@ -644,6 +644,7 @@ const translation = (body: 'content' | 'full' = 'content') => ({
   body,
   partial: false,
   stale: false,
+  model_changed: false,
   created_at: 1,
 });
 
@@ -658,7 +659,7 @@ test('translate: the body that is shown is sent, the answer is kept and shown, t
   const done = entries.toggleTranslation();
   assert.equal(entries.tr.is, 'translating');
   const c = call('POST /entries/5/translation');
-  assert.deepEqual(c.body, { body: 'content' });
+  assert.deepEqual(c.body, { body: 'content', force: false });
   c.resolve(entry(5, { translation: translation() }));
   await done;
   assert.equal(entries.tr.is, 'idle');
@@ -670,6 +671,13 @@ test('translate: the body that is shown is sent, the answer is kept and shown, t
   assert.equal(entries.showTr, false);
   await entries.toggleTranslation();
   assert.equal(entries.showTr, true);
+  // asked again (stale, or another model): a new one is requested even though one is kept
+  const again = entries.toggleTranslation(true);
+  const c2 = call('POST /entries/5/translation');
+  assert.deepEqual(c2.body, { body: 'content', force: true });
+  c2.resolve(entry(5, { translation: { ...translation(), model: 'm-2', title: '标题二' } }));
+  await again;
+  assert.equal(entries.translationOf(entries.detailOf(5))?.model, 'm-2');
 });
 
 test('translate: a translation of the other body is not shown, and a failure is kept until the next attempt', async () => {

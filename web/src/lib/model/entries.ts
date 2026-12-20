@@ -275,7 +275,7 @@ export function createEntries(io: EntriesIO) {
 
     /**
      * The translate button: translate what is shown, or switch between a kept translation and the original (no
-     * request). `again`: ask for a new one (the kept one is stale).
+     * request). `again`: ask for a new one even if the kept one still fits (it is stale, or by another model).
      */
     async toggleTranslation(again = false): Promise<boolean> {
       const d = this.detail.is === 'ready' ? this.detail.entry : null;
@@ -288,7 +288,10 @@ export function createEntries(io: EntriesIO) {
       this.tr = { is: 'translating' };
       const mine = translating.begin();
       try {
-        const got = await io.api<EntryDetail>('POST', `/entries/${d.id}/translation`, { body: this.shownBody(d) });
+        const got = await io.api<EntryDetail>('POST', `/entries/${d.id}/translation`, {
+          body: this.shownBody(d),
+          force: again,
+        });
         if (!mine()) return false;
         d.translation = got.translation;
         const item = this.find(d.id);

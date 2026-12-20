@@ -611,9 +611,9 @@
  "测试": "Test",
  "连接正常（{ms} 毫秒）": "Connected ({ms} ms)",
  "用量与缓存": "Usage and cache",
- "本月已送出 {n} 字符": {
-  "one": "{n} character sent this month",
-  "other": "{n} characters sent this month"
+ "{service}：本月已送出 {n} 字符": {
+  "one": "{service}: {n} character sent this month",
+  "other": "{service}: {n} characters sent this month"
  },
  "NanoRSS 自己记的数，按服务商计费口径估算；Azure 免费层每月 2,000,000 字符": "Counted by NanoRSS as the service bills them; Azure’s free tier is 2,000,000 characters a month",
  "已缓存 {n} 篇译文": {
@@ -623,5 +623,29 @@
  "删除文章时译文一起删除；换目标语言后旧译文保留": "Deleted with their articles; changing the target language keeps the old ones",
  "确认清除": "Confirm clear",
  "清除全部译文": "Clear all translations",
- "已清除全部译文": "All translations cleared"
+ "已清除全部译文": "All translations cleared",
+ "翻译服务没有完成翻译（模型拒绝了这篇内容）": "The translation service didn’t translate it (the model declined this content)",
+ "翻译服务没有完成翻译（回答超出长度上限，可调小“每篇最多送出”）": "The translation service didn’t translate it (the answer hit its length limit; try a lower “Most sent per article”)",
+ "翻译服务没有完成翻译（模型的回答没有保持原文结构）": "The translation service didn’t translate it (the model’s answer didn’t keep the text’s structure)",
+ "还没有填写模型": "No model is set",
+ "模型名称不正确": "Not a valid model name",
+ "密钥是为另一个接口地址保存的，请重新填写": "The key was saved for another endpoint. Enter it again",
+ "接口地址不可用（{reason}）": "This endpoint can’t be used ({reason})",
+ "密钥只能发往 https 地址": "A key is only sent to an https endpoint",
+ "由 {model} 译为 {lang} · AI": "Translated into {lang} by {model} · AI",
+ "翻译模型已更换": "The translation model has changed",
+ "OpenAI 兼容接口": "OpenAI-compatible API",
+ "Anthropic 接口": "Anthropic API",
+ "OpenAI 兼容接口密钥": "OpenAI-compatible API key",
+ "Anthropic 密钥": "Anthropic key",
+ "接口地址": "Endpoint",
+ "公网地址须为 https；内网服务要在 NANORSS_TRANSLATE_ALLOW_CIDRS 中放行，非 80/443 端口用 NANORSS_TRANSLATE_ALLOW_PORTS": "Public endpoints must use https; a private one must be opened in NANORSS_TRANSLATE_ALLOW_CIDRS, and a port other than 80/443 in NANORSS_TRANSLATE_ALLOW_PORTS",
+ "模型": "Model",
+ "服务商的模型 ID，原样发送": "The service’s model ID, sent as written",
+ "密钥加密存储，保存后只显示末四位；只发往保存时的接口地址，并且只经 https 发送。": "The key is stored encrypted and shown only by its last four characters; it is sent only to the endpoint it was saved for, and only over https.",
+ "本机服务不需要密钥时可以不填。": "A local service that needs no key can do without.",
+ "用于 {origin}": "for {origin}",
+ "{model}，输入 {in} / 输出 {out} token": "{model}, {in} tokens in / {out} out",
+ "{service}：本月输入 {in} / 输出 {out} token": "{service}: {in} tokens in / {out} out this month",
+ "服务商在回答里报告的数，失败的请求也计入；费用以服务商账单为准": "As reported by the service, failed requests included; its bill is what counts"
 }

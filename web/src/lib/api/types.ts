@@ -118,7 +118,7 @@ export interface EntryDetail extends EntrySummary {
   translation?: Translation;
 }
 
-export type TranslateProvider = 'off' | 'azure';
+export type TranslateProvider = 'off' | 'azure' | 'openai' | 'anthropic';
 
 /** A translation the reader asked for; `html` is sanitised by the server. */
 export interface Translation {
@@ -126,21 +126,42 @@ export interface Translation {
   html: string | null;
   target: string;
   provider: TranslateProvider;
+  /** the model of an AI service */
+  model?: string;
   /** which body was translated: what the feed sent, or the full text */
   body: 'content' | 'full';
   /** the body was longer than the limit: its end is the original */
   partial: boolean;
   /** the entry changed after it was translated */
   stale: boolean;
+  /** another model is set now: the reader may ask for its translation */
+  model_changed: boolean;
   created_at: number;
 }
 
-/** The translation service's state: saved keys, this month's characters, kept translations. */
+/** What one service used this month: characters sent, and the tokens an AI service reported. */
+export interface TranslationUsage {
+  provider: TranslateProvider;
+  chars: number;
+  tokens_in: number;
+  tokens_out: number;
+}
+
+/** The translation services' state: saved keys (an AI service's bound to an endpoint origin), this month's use. */
 export interface TranslationStatus {
-  keys: { provider: TranslateProvider; last4: string; updated_at: number }[];
+  keys: { provider: TranslateProvider; last4: string; updated_at: number; origin: string | null }[];
   month: string;
-  month_chars: number;
+  usage: TranslationUsage[];
   cached: number;
+}
+
+/** A connection test's answer. */
+export interface TranslationTest {
+  text: string;
+  elapsed_ms: number;
+  model?: string;
+  tokens_in: number;
+  tokens_out: number;
 }
 
 export interface EntryPage {
@@ -202,6 +223,11 @@ export interface Settings {
   /** the list shows translated titles */
   translate_titles: boolean;
   translate_max_chars: number;
+  /** The AI services: endpoint (normalised by the server) and model ('' = not set up). */
+  translate_openai_base: string;
+  translate_openai_model: string;
+  translate_anthropic_base: string;
+  translate_anthropic_model: string;
   /** What is sent while `user_agent` is null. Read-only: a PATCH must not name it. */
   default_user_agent: string;
 }

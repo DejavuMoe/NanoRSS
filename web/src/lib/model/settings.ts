@@ -3,7 +3,17 @@
 import type { Settings, TranslateProvider, ZhConvert } from '../api/types';
 
 /** The fields the Translation page edits; the General page leaves them alone. */
-const TRANSLATE = ['translate_provider', 'translate_target', 'translate_region', 'translate_titles', 'translate_max_chars'] as const;
+const TRANSLATE = [
+  'translate_provider',
+  'translate_target',
+  'translate_region',
+  'translate_titles',
+  'translate_max_chars',
+  'translate_openai_base',
+  'translate_openai_model',
+  'translate_anthropic_base',
+  'translate_anthropic_model',
+] as const;
 type TranslateKey = (typeof TRANSLATE)[number];
 
 /**
@@ -58,6 +68,10 @@ export interface TranslateForm {
   translate_region: string;
   translate_titles: boolean;
   translate_max_chars: number;
+  translate_openai_base: string;
+  translate_openai_model: string;
+  translate_anthropic_base: string;
+  translate_anthropic_model: string;
 }
 
 export const translateForm = (s: Settings): TranslateForm => ({
@@ -66,6 +80,10 @@ export const translateForm = (s: Settings): TranslateForm => ({
   translate_region: s.translate_region ?? '',
   translate_titles: s.translate_titles,
   translate_max_chars: s.translate_max_chars,
+  translate_openai_base: s.translate_openai_base,
+  translate_openai_model: s.translate_openai_model,
+  translate_anthropic_base: s.translate_anthropic_base,
+  translate_anthropic_model: s.translate_anthropic_model,
 });
 
 /** The body of `PATCH /settings` for the Translation page. */
@@ -74,4 +92,8 @@ export const translatePatch = (f: TranslateForm): Pick<Settings, TranslateKey> =
   translate_provider: f.translate_provider as TranslateProvider,
   translate_region: f.translate_region.trim() || null,
   translate_max_chars: Number(f.translate_max_chars),
+  translate_openai_base: f.translate_openai_base.trim(),
+  translate_openai_model: f.translate_openai_model.trim(),
+  translate_anthropic_base: f.translate_anthropic_base.trim(),
+  translate_anthropic_model: f.translate_anthropic_model.trim(),
 });

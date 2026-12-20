@@ -26,6 +26,9 @@ pub struct TranslateBody {
     /// The body the reader shows.
     #[serde(default)]
     body: Body,
+    /// Translate again even when what is kept still fits (another model, a poor answer).
+    #[serde(default)]
+    force: bool,
 }
 
 /// Translate the entry (or return what is kept, when it still fits) and return the entry with it.
@@ -36,8 +39,9 @@ pub async fn translate(
 ) -> Result<Json<EntryDetail>, ApiError> {
     let translator = state.inner.translator.clone();
     // In a task of its own: a reader who moves on before the answer still gets it kept (it was paid for).
-    let done =
-        tokio::spawn(async move { translator.translate(id, req.body).await }).await.map_err(anyhow::Error::from)??;
+    let done = tokio::spawn(async move { translator.translate(id, req.body, req.force).await })
+        .await
+        .map_err(anyhow::Error::from)??;
     match done {
         None => return Err(ApiError::not_found()),
         Some(Err(f)) => return Err(failure(f)),
@@ -68,9 +72,9 @@ pub async fn status(State(state): State<AppState>) -> Result<Json<Status>, ApiEr
 }
 
 fn provider(raw: &str) -> Result<Provider, ApiError> {
-    match raw {
-        "azure" => Ok(Provider::Azure),
-        _ => Err(ApiError::not_found()),
+    match Provider::parse(raw) {
+        Provider::Off => Err(ApiError::not_found()),
+        p => Ok(p),
     }
 }
 

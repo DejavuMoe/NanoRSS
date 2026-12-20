@@ -246,7 +246,11 @@
           <time datetime={iso(entry.published_at ?? entry.sort_at)}>{dateTime(entry.published_at ?? entry.sort_at)}</time>
           {#if url && hostname(url)}<span>{tr('来自 {host}', { host: hostname(url) })}</span>{/if}
           {#if full}<span>{tr('已抓取全文')}</span>{/if}
-          {#if translation}<span>{tr('由 {service} 译为 {lang}', { service: SERVICE[translation.provider], lang: targetName(translation.target) })}</span>{/if}
+          {#if translation?.model}<span
+              >{tr('由 {model} 译为 {lang} · AI', { model: translation.model, lang: targetName(translation.target) })}</span
+            >{:else if translation}<span
+              >{tr('由 {service} 译为 {lang}', { service: SERVICE[translation.provider], lang: targetName(translation.target) })}</span
+            >{/if}
         </p>
       </header>
       <!-- What the list knows (source, title, time) is shown at once. The text is a skeleton while it loads; when
@@ -264,10 +268,11 @@
       {#if trError}
         <Failure title={tr('无法翻译')} body={trError} retry={ontranslate} />
       {/if}
-      {#if translation?.stale}
-        <!-- the original changed after it was translated: the old translation stays until asked again -->
+      {#if translation?.stale || translation?.model_changed}
+        <!-- the original changed after it was translated, or another model is set: the old translation stays until
+             asked again -->
         <div class="failure">
-          <Notice kind="warn" title={tr('原文在翻译之后更新过')} />
+          <Notice kind="warn" title={translation.stale ? tr('原文在翻译之后更新过') : tr('翻译模型已更换')} />
           <button type="button" class="btn btn--sm" aria-busy={trBusy || undefined} disabled={trBusy} onclick={onretranslate}
             ><Icon id="refresh" /><span class="btn__label">{tr('重新翻译')}</span></button
           >

@@ -88,6 +88,22 @@ export function words(e: unknown, api: ApiLike | null, tr: Tr, zh = true): Words
     case 'translation_failed':
       // the service's own code and words: what to fix (a key, a quota) is in them
       return own(tr('翻译服务没有完成翻译（{reason}）', { reason: m }));
+    case 'translation_refused':
+      return own(tr('翻译服务没有完成翻译（模型拒绝了这篇内容）'));
+    case 'translation_truncated':
+      return own(tr('翻译服务没有完成翻译（回答超出长度上限，可调小“每篇最多送出”）'));
+    case 'translation_mismatch':
+      return own(tr('翻译服务没有完成翻译（模型的回答没有保持原文结构）'));
+    case 'no_model':
+      return own(tr('还没有填写模型'));
+    case 'invalid_model':
+      return own(tr('模型名称不正确'));
+    case 'key_origin':
+      return own(tr('密钥是为另一个接口地址保存的，请重新填写'));
+    case 'invalid_endpoint':
+      return own(tr('接口地址不可用（{reason}）', { reason: m }));
+    case 'insecure_endpoint':
+      return own(tr('密钥只能发往 https 地址'));
     case 'translation_unreachable':
       return said(tr('无法连接到翻译服务，请稍后再试'));
     case 'invalid_opml':
