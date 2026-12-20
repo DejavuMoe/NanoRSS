@@ -293,6 +293,29 @@ pub async fn update_settings(
         }
         patch.translate_region = Some((!region.is_empty()).then_some(region));
     }
+    // The AI services: an endpoint is kept normalised, and only one the translation policy could reach.
+    use crate::translate::Provider;
+    for (provider, base) in [
+        (Provider::Openai, &mut patch.translate_openai_base),
+        (Provider::Anthropic, &mut patch.translate_anthropic_base),
+    ] {
+        if let Some(raw) = base.as_deref() {
+            let clean =
+                state.inner.translator.check_endpoint(provider, raw).map_err(|e| {
+                    ApiError::invalid("invalid_endpoint", format!("{} endpoint: {e}", provider.as_str()))
+                })?;
+            *base = Some(clean);
+        }
+    }
+    for model in [&mut patch.translate_openai_model, &mut patch.translate_anthropic_model] {
+        if let Some(m) = model.as_deref() {
+            let m = m.trim().to_owned();
+            if !m.is_empty() && !crate::translate::is_model(&m) {
+                return Err(ApiError::invalid("invalid_model", "a model name is up to 128 visible ASCII characters"));
+            }
+            *model = Some(m);
+        }
+    }
     if let Some((field, (lo, hi))) = patch.out_of_range() {
         return Err(ApiError::invalid("out_of_range", format!("{field} must be between {lo} and {hi}")));
     }

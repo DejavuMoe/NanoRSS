@@ -1,7 +1,8 @@
-//! Translations, provider keys and the monthly character count (docs/design.md §5.9).
+//! Translations, provider keys and the monthly usage (docs/design.md §5.9).
 
 use crate::translate::{Body, Provider};
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
 use std::collections::HashMap;
 
 /// One stored translation.
@@ -17,12 +18,14 @@ pub struct Row {
     pub partial: bool,
     pub chars: i64,
     pub created_at: i64,
+    /// The model of an AI service.
+    pub model: Option<String>,
 }
 
 pub fn get(conn: &Connection, entry_id: i64, target: &str, provider: Provider) -> anyhow::Result<Option<Row>> {
     Ok(conn
         .prepare_cached(
-            "SELECT body, source_key, title, html, partial, chars, created_at FROM entry_translations
+            "SELECT body, source_key, title, html, partial, chars, created_at, model FROM entry_translations
              WHERE entry_id = ?1 AND target = ?2 AND provider = ?3",
         )?
         .query_row(params![entry_id, target, provider.as_str()], |r| {
@@ -38,6 +41,7 @@ pub fn get(conn: &Connection, entry_id: i64, target: &str, provider: Provider) -
                 partial: r.get(4)?,
                 chars: r.get(5)?,
                 created_at: r.get(6)?,
+                model: r.get(7)?,
             })
         })
         .optional()?)
@@ -56,8 +60,8 @@ pub fn put(conn: &Connection, row: &Row) -> anyhow::Result<bool> {
     }
     conn.prepare_cached(
         "INSERT OR REPLACE INTO entry_translations
-         (entry_id, target, provider, body, source_key, title, html, partial, chars, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+         (entry_id, target, provider, body, source_key, title, html, partial, chars, created_at, model)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
     )?
     .execute(params![
         row.entry_id,
@@ -70,8 +74,9 @@ pub fn put(conn: &Connection, row: &Row) -> anyhow::Result<bool> {
         row.partial,
         row.chars,
         row.created_at,
+        row.model,
     ])?;
-    add_usage(conn, row.chars, row.created_at)?;
+    add_usage(conn, row.provider, row.created_at, row.chars, 0, 0)?;
     Ok(true)
 }
 
@@ -130,21 +135,43 @@ pub fn month(at: i64) -> String {
     format!("{y:04}-{m:02}")
 }
 
-fn add_usage(conn: &Connection, chars: i64, at: i64) -> anyhow::Result<()> {
+/// Count characters sent and tokens reported by `provider` in the month of `at`.
+pub fn add_usage(
+    conn: &Connection,
+    provider: Provider,
+    at: i64,
+    chars: i64,
+    tokens_in: i64,
+    tokens_out: i64,
+) -> anyhow::Result<()> {
     conn.prepare_cached(
-        "INSERT INTO translate_usage (month, chars) VALUES (?1, ?2)
-         ON CONFLICT(month) DO UPDATE SET chars = chars + excluded.chars",
+        "INSERT INTO translate_usage (month, provider, chars, tokens_in, tokens_out) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(month, provider) DO UPDATE SET chars = chars + excluded.chars,
+           tokens_in = tokens_in + excluded.tokens_in, tokens_out = tokens_out + excluded.tokens_out",
     )?
-    .execute(params![month(at), chars])?;
+    .execute(params![month(at), provider.as_str(), chars, tokens_in, tokens_out])?;
     Ok(())
 }
 
-/// Characters sent in the month of `at`.
-pub fn usage(conn: &Connection, at: i64) -> anyhow::Result<i64> {
-    Ok(conn
-        .query_row("SELECT chars FROM translate_usage WHERE month = ?1", [month(at)], |r| r.get(0))
-        .optional()?
-        .unwrap_or(0))
+/// What one service used in a month.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Usage {
+    pub provider: Provider,
+    pub chars: i64,
+    pub tokens_in: i64,
+    pub tokens_out: i64,
+}
+
+/// Usage of each service in the month of `at`.
+pub fn usage(conn: &Connection, at: i64) -> anyhow::Result<Vec<Usage>> {
+    let mut st = conn.prepare_cached(
+        "SELECT provider, chars, tokens_in, tokens_out FROM translate_usage WHERE month = ?1 ORDER BY provider",
+    )?;
+    let rows = st.query_map([month(at)], |r| {
+        let p: String = r.get(0)?;
+        Ok(Usage { provider: Provider::parse(&p), chars: r.get(1)?, tokens_in: r.get(2)?, tokens_out: r.get(3)? })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 /// A provider's key, still sealed.
@@ -153,20 +180,22 @@ pub struct Key {
     pub key_enc: Vec<u8>,
     pub last4: String,
     pub updated_at: i64,
+    /// The endpoint origin an AI service's key belongs to (also in its AAD).
+    pub origin: Option<String>,
 }
 
 pub fn key(conn: &Connection, id: i64) -> anyhow::Result<Option<Key>> {
     Ok(conn
-        .query_row("SELECT key_enc, last4, updated_at FROM translate_keys WHERE id = ?1", [id], |r| {
-            Ok(Key { key_enc: r.get(0)?, last4: r.get(1)?, updated_at: r.get(2)? })
+        .query_row("SELECT key_enc, last4, updated_at, origin FROM translate_keys WHERE id = ?1", [id], |r| {
+            Ok(Key { key_enc: r.get(0)?, last4: r.get(1)?, updated_at: r.get(2)?, origin: r.get(3)? })
         })
         .optional()?)
 }
 
 pub fn set_key(conn: &Connection, id: i64, key: &Key) -> anyhow::Result<()> {
     conn.execute(
-        "INSERT OR REPLACE INTO translate_keys (id, key_enc, last4, updated_at) VALUES (?1, ?2, ?3, ?4)",
-        params![id, key.key_enc, key.last4, key.updated_at],
+        "INSERT OR REPLACE INTO translate_keys (id, key_enc, last4, updated_at, origin) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![id, key.key_enc, key.last4, key.updated_at, key.origin],
     )?;
     Ok(())
 }
@@ -218,14 +247,18 @@ mod tests {
             partial: false,
             chars: 100,
             created_at: 1_798_761_599,
+            model: None,
         };
         assert!(put(&c, &row(1, "zh-Hans")).unwrap());
         assert!(put(&c, &row(1, "ja")).unwrap());
         assert!(put(&c, &row(2, "zh-Hans")).unwrap());
         assert!(!put(&c, &row(9, "zh-Hans")).unwrap(), "no such entry");
         assert_eq!(get(&c, 1, "zh-Hans", Provider::Azure).unwrap(), Some(row(1, "zh-Hans")));
-        assert_eq!(usage(&c, 1_798_761_599).unwrap(), 300);
-        assert_eq!(usage(&c, 1_798_761_600).unwrap(), 0);
+        add_usage(&c, Provider::Anthropic, 1_798_761_599, 40, 12, 30).unwrap();
+        let azure = Usage { provider: Provider::Azure, chars: 300, tokens_in: 0, tokens_out: 0 };
+        let claude = Usage { provider: Provider::Anthropic, chars: 40, tokens_in: 12, tokens_out: 30 };
+        assert_eq!(usage(&c, 1_798_761_599).unwrap(), vec![claude, azure]);
+        assert!(usage(&c, 1_798_761_600).unwrap().is_empty());
         let t = titles(&c, &[1, 2, 3], "zh-Hans", Provider::Azure).unwrap();
         assert_eq!((t.len(), t[&2].as_str()), (2, "标题2"));
         assert!(delete(&c, 2, "zh-Hans", Provider::Azure).unwrap());

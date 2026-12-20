@@ -884,7 +884,7 @@ Collection 级的建议字段：
 |---|---|---|---|
 | A | OpenCC 读取时转换：全局 + 订阅设置，管理端阅读器 | 只加配置列 | 需要（设置项） |
 | B | safehttp POST 和独立 Policy；`entry_translations`；`POST/DELETE /entries/{id}/translation`；Azure Translator；阅读器“翻译 / 原文”切换 | 新表 | 需要（阅读器按钮、provider 设置） |
-| C | AI provider：OpenAI 兼容 + Anthropic Messages，可配 base URL 和模型；本地 HTML 切分与回填 | 无 | 需要（provider 设置扩展） |
+| C | AI provider：OpenAI 兼容 + Anthropic Messages，可配 base URL 和模型；本地 HTML 切分与回填 | `0013`：译文 `model`、密钥 `origin`、按服务商记用量与 token | 需要（provider 设置扩展） |
 | D | 公开面开关：`zh_variant`、`tr_page`、`tr_feeds`、`tr_fields`、订阅级 `public_translation` | Collection 和订阅加列 | 需要（Collection 编辑页） |
 
 每个阶段一个 PR，从 master 分支，squash 合并，以 CI 通过为准。阶段 A 的 PR 同时修改 `docs/design.md`：删除 §1.2 中的“AI”，新增翻译章节，并调整体积预算。
@@ -897,6 +897,16 @@ Collection 级的建议字段：
 - 每篇最多送出的字符数可设（默认 20,000，范围 1,000–50,000），超出部分在块级元素之间截断、保留原文，并标记 `partial`。
 - 超时 60 s（Azure 足够；阶段 C 的 AI provider 再按需要调整）。翻译在独立任务里完成，客户端断开也会保存结果。
 - 体积：阶段 B 之后前端 JS+CSS gzip 约 101.7 KB，仍在 100 KiB 预算内，预算暂不调整。
+
+**阶段 C 实施时的修订**（设计稿经本机 agy / Gemini 4 Neon 评审有条件批准，必改项全部落实；现行规则以 `docs/design.md` §5.9 为准）：
+
+- 迁移并非“无”：`0013_translate_ai.sql` 给译文加 `model`、给密钥加 `origin`，`translate_usage` 改为按（月, 服务商）记字符和 token，失败的请求也记 token。
+- 缓存键仍是（条目, 目标语言, 服务商）；换模型不让旧译文失效，标记 `model_changed`，读者用 `force: true` 重新翻译（不复用 `stale`）。
+- AI 密钥绑定保存时的接口 origin，origin 进 AEAD 的 AAD；设置页在有未保存修改时禁用保存密钥。接口地址保存时做静态校验和路径规范化。
+- `http://` 只允许放行网段内的 IP（本机 Ollama 等），从不附带密钥，直连不走默认代理；公网 `http` 明确拒绝。新增 `NANORSS_TRANSLATE_ALLOW_PORTS`；safehttp 的拒绝提示在翻译路径上改写成 `NANORSS_TRANSLATE_ALLOW_*`。
+- 只发文字：行内标签换成编号标记，标记外的文字全部重新转义后再装回本地标签，最后 `sanitize::html`；每个标记必须恰好一次、成对、不交叉。
+- OpenAI 兼容接口不发 `max_tokens`；Anthropic 发按长度计算的有界 `max_tokens`；都不发温度、推理强度，不做自定义提示词。超时 180 s。
+- 前端体积预算调到 104 KiB（实测约 101 KiB）。
 
 ### 12.6 OpenCC 选型 spike 实测（2026-12-20）
 

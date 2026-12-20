@@ -112,8 +112,10 @@ impl Api {
             api: format!("http://api.github.test:{}/", addr.port()).parse().unwrap(),
             web: format!("http://github.test:{}/", addr.port()).parse().unwrap(),
         };
-        let translate =
-            crate::translate::Endpoints { azure: format!("http://translator.test:{}/", addr.port()).parse().unwrap() };
+        let translate = crate::translate::Endpoints {
+            azure: format!("http://translator.test:{}/", addr.port()).parse().unwrap(),
+            keys_over_http: true,
+        };
         let state =
             AppState::for_tests_services(dir.path(), &[], http, Some(SETUP_TOKEN.into()), github, translate).await;
         let mut api = Self {
@@ -2021,7 +2023,8 @@ async fn entries_are_translated_on_request() {
     api.patch("/settings", json!({"translate_titles": false})).await;
     assert!(api.get(&list).await.body["items"][0].get("title_translated").is_none());
     let status = api.get("/translation").await.body;
-    assert_eq!((&status["month_chars"], &status["cached"]), (&json!(22), &json!(1)), "title and body characters");
+    let azure = json!([{"provider": "azure", "chars": 22, "tokens_in": 0, "tokens_out": 0}]);
+    assert_eq!((&status["usage"], &status["cached"]), (&azure, &json!(1)), "title and body characters");
 
     // When the entry changes, the kept translation is stale until it is asked for again.
     api.sql("UPDATE entries SET content_html = '<p>Changed</p>'").await;
@@ -2055,4 +2058,130 @@ async fn entries_are_translated_on_request() {
     assert_eq!(api.delete("/translation/cache").await.body["cleared"], 1);
     assert_eq!(api.delete("/translation/keys/azure").await.body["keys"], json!([]));
     assert_eq!(api.post(&translate, json!({})).await.code(), "no_key");
+}
+
+#[tokio::test]
+async fn entries_are_translated_by_ai_services() {
+    let api = Api::new().await;
+    let feed = api.subscribe("/ai", &["Hello"]).await;
+    let entry = api.get(&format!("/entries?view=all&feed_id={feed}")).await.body["items"][0]["id"].as_i64().unwrap();
+    api.sql(r#"UPDATE entries SET content_html = '<p>Read <a href="https://example.com/x">the docs</a> now.</p><pre>code()</pre>'"#)
+        .await;
+    let translate = format!("/entries/{entry}/translation");
+    let port = api.port;
+    const CHAT: &str = "/v1/chat/completions";
+    const MESSAGES: &str = "/claude/v1/messages";
+    let json_resp = |v: Value| resp("200 OK", "Content-Type: application/json\r\n", v.to_string().as_bytes());
+    let chat = |texts: Value| {
+        json_resp(json!({"choices": [{"message": {"content": texts.to_string()}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 50, "completion_tokens": 20}}))
+    };
+    let last = |p: &str| api.heads.lock().unwrap().iter().rfind(|h| path(h) == p).cloned().unwrap();
+    let calls = |p: &str| api.heads.lock().unwrap().iter().filter(|h| path(h) == p).count();
+    let tokens = |status: &Value, provider: &str| {
+        let u = status["usage"].as_array().unwrap().iter().find(|u| u["provider"] == provider).cloned().unwrap();
+        (u["tokens_in"].as_i64().unwrap(), u["tokens_out"].as_i64().unwrap())
+    };
+
+    // An endpoint the translation policy could not reach, or a malformed model, is refused when saved.
+    let r = api.patch("/settings", json!({"translate_provider": "openai"})).await;
+    assert_eq!(r.body["translate_openai_base"], "https://api.openai.com/v1");
+    assert_eq!(api.post(&translate, json!({})).await.code(), "no_model");
+    for bad in ["http://example.com/v1", "https://api.example.com/v1?x=1", "ftp://example.com/"] {
+        let r = api.patch("/settings", json!({"translate_openai_base": bad})).await;
+        assert_eq!((r.status, r.code()), (StatusCode::UNPROCESSABLE_ENTITY, "invalid_endpoint"), "{bad}");
+    }
+    assert_eq!(api.patch("/settings", json!({"translate_openai_model": "a b"})).await.code(), "invalid_model");
+    let base = format!("http://127.0.0.1:{port}/v1/chat/completions/");
+    let r = api.patch("/settings", json!({"translate_openai_base": base, "translate_openai_model": " m-1 "})).await;
+    assert_eq!(
+        (&r.body["translate_openai_base"], &r.body["translate_openai_model"]),
+        (&json!(format!("http://127.0.0.1:{port}/v1")), &json!("m-1"))
+    );
+
+    // Only the text is sent, with numbered marks; what comes back cannot add markup.
+    api.serve(CHAT, chat(json!(["你好", "阅读<1>文档</1>，<script>alert(1)</script>"])));
+    let r = api.post(&translate, json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let t = &r.body["translation"];
+    let html = t["html"].as_str().unwrap();
+    assert_eq!((&t["title"], &t["provider"], &t["model"]), (&json!("你好"), &json!("openai"), &json!("m-1")));
+    assert!(html.contains("<a href=\"https://example.com/x\"") && html.contains(">文档</a>"), "{html}");
+    assert!(html.contains("&lt;script&gt;") && !html.contains("<script"), "{html}");
+    assert!(html.contains("<pre>code()</pre>"), "code is never sent: {html}");
+    assert_eq!(t["model_changed"], false);
+    let sent = last(CHAT);
+    assert_eq!(head_header(&sent, "authorization"), None, "no key, none sent");
+    let body: Value = serde_json::from_str(request_body(&sent)).unwrap();
+    assert_eq!(body["model"], "m-1");
+    assert!(body.get("max_tokens").is_none() && body.get("temperature").is_none());
+    assert_eq!(body["messages"][1]["content"], r#"["Hello","Read <1>the docs</1> now."]"#);
+    assert_eq!(tokens(&api.get("/translation").await.body, "openai"), (50, 20));
+
+    // Another model: the kept one says so, and is replaced only when asked.
+    api.patch("/settings", json!({"translate_openai_model": "m-2"})).await;
+    assert_eq!(api.get(&format!("/entries/{entry}")).await.body["translation"]["model_changed"], true);
+    api.post(&translate, json!({})).await;
+    assert_eq!(calls(CHAT), 1, "what is kept still fits");
+    api.serve(CHAT, chat(json!(["你好", "阅读文档"])));
+    let r = api.post(&translate, json!({"force": true})).await;
+    assert_eq!((r.status, r.code()), (StatusCode::UNPROCESSABLE_ENTITY, "translation_mismatch"), "a mark was dropped");
+    assert_eq!(tokens(&api.get("/translation").await.body, "openai"), (100, 40), "a failed answer still costs");
+    api.serve(CHAT, chat(json!(["你好二", "阅读<1>文档</1>。"])));
+    let r = api.post(&translate, json!({"force": true})).await;
+    assert_eq!(
+        (&r.body["translation"]["model"], &r.body["translation"]["model_changed"]),
+        (&json!("m-2"), &json!(false))
+    );
+
+    // A key is bound to the origin it was saved for.
+    let r = api.put("/translation/keys/openai", json!({"key": "sk-local-5678"})).await;
+    assert_eq!(r.body["keys"][0]["origin"], format!("http://127.0.0.1:{port}"));
+    api.post(&translate, json!({"force": true})).await;
+    assert_eq!(head_header(&last(CHAT), "authorization"), Some("Bearer sk-local-5678"));
+    api.patch("/settings", json!({"translate_openai_base": format!("http://127.0.0.2:{port}/v1")})).await;
+    let r = api.post(&translate, json!({"force": true})).await;
+    assert_eq!((r.status, r.code()), (StatusCode::CONFLICT, "key_origin"));
+    assert_eq!(api.post("/translation/test", json!({})).await.code(), "key_origin");
+
+    // Anthropic: a key is required; a refusal says so.
+    let base = format!("http://127.0.0.1:{port}/claude/v1");
+    let patch = json!({"translate_provider": "anthropic", "translate_anthropic_base": base,
+        "translate_anthropic_model": "claude-haiku-5-5"});
+    assert_eq!(
+        api.patch("/settings", patch).await.body["translate_anthropic_base"],
+        format!("http://127.0.0.1:{port}/claude")
+    );
+    assert_eq!(api.post(&translate, json!({})).await.code(), "no_key");
+    api.put("/translation/keys/anthropic", json!({"key": "sk-ant-9999"})).await;
+    let refused = json!({"content": [], "stop_reason": "refusal", "usage": {"input_tokens": 30, "output_tokens": 0}});
+    api.serve(MESSAGES, json_resp(refused));
+    assert_eq!(api.post(&translate, json!({})).await.code(), "translation_refused");
+    assert_eq!(tokens(&api.get("/translation").await.body, "anthropic"), (30, 0));
+    let text = json!(["你好", "阅读<1>文档</1>"]).to_string();
+    api.serve(
+        MESSAGES,
+        json_resp(json!({"content": [{"type": "text", "text": format!("```json\n{text}\n```")}],
+            "stop_reason": "end_turn", "usage": {"input_tokens": 30, "output_tokens": 10}})),
+    );
+    let r = api.post(&translate, json!({})).await;
+    assert_eq!(
+        (&r.body["translation"]["provider"], &r.body["translation"]["model"]),
+        (&json!("anthropic"), &json!("claude-haiku-5-5"))
+    );
+    let sent = last(MESSAGES);
+    assert_eq!(head_header(&sent, "x-api-key"), Some("sk-ant-9999"));
+    assert!(head_header(&sent, "anthropic-version").is_some());
+    let body: Value = serde_json::from_str(request_body(&sent)).unwrap();
+    assert_eq!(body["max_tokens"], 4096);
+    api.serve(
+        MESSAGES,
+        json_resp(json!({"content": [{"type": "text", "text": json!(["你好，世界。"]).to_string()}],
+            "stop_reason": "end_turn", "usage": {"input_tokens": 9, "output_tokens": 5}})),
+    );
+    let r = api.post("/translation/test", json!({})).await;
+    assert_eq!(
+        (&r.body["text"], &r.body["model"], &r.body["tokens_out"]),
+        (&json!("你好，世界。"), &json!("claude-haiku-5-5"), &json!(5))
+    );
 }

@@ -58,4 +58,8 @@ export const TARGETS: Opt[] = [
 ];
 export const targetName = (code: string): string => TARGETS.find((t) => t[0] === code)?.[1] ?? code;
 /** The translation services by their own names. */
-export const SERVICE: Record<string, string> = { azure: 'Azure Translator' };
+export const SERVICE: Record<string, string> = {
+  azure: 'Azure Translator',
+  openai: 'OpenAI-compatible',
+  anthropic: 'Anthropic',
+};

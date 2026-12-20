@@ -171,6 +171,12 @@ impl Request {
         Self { url, method: Method::POST, body: Some(body), headers, user_agent: None, cap: BodyCap::Default }
     }
 
+    /// What a POST sends.
+    #[cfg(test)]
+    pub fn body(&self) -> Option<&[u8]> {
+        self.body.as_deref()
+    }
+
     /// Use this `User-Agent`. `None`, or a value no header can carry, keeps
     /// what is already chosen.
     pub fn with_user_agent(mut self, ua: Option<&str>) -> Self {
@@ -272,6 +278,11 @@ impl SafeHttp {
 
     /// Static policy check (scheme, port, literal addresses); hostnames are
     /// checked again after DNS resolution on every request.
+    /// The address rules this client follows.
+    pub fn policy(&self) -> &Policy {
+        &self.policy
+    }
+
     pub fn check_url(&self, url: &Url) -> Result<(), Denied> {
         self.policy.check_url(url)
     }

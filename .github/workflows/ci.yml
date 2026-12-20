@@ -101,15 +101,15 @@ jobs:
       - run: pnpm check
       - run: pnpm test
       - run: pnpm build
-      - name: Bundle budget (JS+CSS gzip <= 100 KiB)
+      - name: Bundle budget (JS+CSS gzip <= 104 KiB)
         run: |
           total=0
           for f in dist/assets/*.js dist/assets/*.css; do
             [ -e "$f" ] || continue
             n=$(gzip -9c "$f" | wc -c); total=$((total + n)); echo "$f: $n"
           done
-          echo "Frontend JS+CSS: **${total} B** gzip (budget 102400)" | tee -a "$GITHUB_STEP_SUMMARY"
-          test "$total" -le 102400
+          echo "Frontend JS+CSS: **${total} B** gzip (budget 106496)" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$total" -le 106496
 
   # One job for every static check: fmt, compose, the release-tag agreement and
   # cargo-deny each need a checkout and a toolchain, so they share this one.
