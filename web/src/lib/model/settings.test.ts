@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Settings } from '../api/types';
-import { mergeSettings, settingsForm, settingsPatch } from './settings.ts';
+import { mergeSettings, settingsForm, settingsPatch, translateForm, translatePatch } from './settings.ts';
 
 const stored: Settings = {
   default_interval: 3600,
@@ -15,6 +15,11 @@ const stored: Settings = {
   fetch_favicons: true,
   user_agent: null,
   zh_convert: 'off',
+  translate_provider: 'azure',
+  translate_target: 'zh-Hans',
+  translate_region: null,
+  translate_titles: true,
+  translate_max_chars: 20000,
   default_user_agent: 'NanoRSS/0.1',
 };
 
@@ -46,7 +51,7 @@ test('saving sends seconds, the proxy id and null for an empty User-Agent; never
   assert.equal('default_user_agent' in sent, false);
   assert.equal('proxy' in sent, false);
   // unchanged settings go back as they came
-  const { default_user_agent: _, ...same } = stored;
+  const { default_user_agent: _, translate_provider: _p, translate_target: _t, translate_region: _r, translate_titles: _l, translate_max_chars: _m, ...same } = stored;
   assert.deepEqual(settingsPatch(settingsForm(stored)), same);
 });
 
@@ -62,4 +67,23 @@ test('F-10: mergeSettings keeps edits made while a save was in flight instead of
   assert.equal(merged.retain_read_days, 90);
   assert.equal(merged.page_size, 30);
   assert.equal(merged.user_agent, 'Custom/1.0');
+});
+
+test('translation has a page of its own: the General form neither shows nor sends it', () => {
+  const f = settingsForm(stored);
+  assert.equal('translate_provider' in f, false);
+  assert.equal('translate_target' in settingsPatch(f), false);
+});
+
+test('the Translation form shows a global Azure resource as an empty region, and sends it back as null', () => {
+  const f = translateForm(stored);
+  assert.equal(f.translate_region, '');
+  assert.deepEqual(translatePatch(f), {
+    translate_provider: 'azure',
+    translate_target: 'zh-Hans',
+    translate_region: null,
+    translate_titles: true,
+    translate_max_chars: 20000,
+  });
+  assert.equal(translatePatch({ ...f, translate_region: ' eastasia ' }).translate_region, 'eastasia');
 });

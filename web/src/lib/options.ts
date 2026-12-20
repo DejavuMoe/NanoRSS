@@ -38,3 +38,24 @@ export function networkOptions(): Opt[] {
     ...data.proxies.map((p): Opt => [`p${p.id}`, tr('代理 {name}', { name: p.name })]),
   ];
 }
+
+/** Languages to translate into, each named in itself (like the interface languages). */
+export const TARGETS: Opt[] = [
+  ['zh-Hans', '简体中文', 'zh-Hans'],
+  ['zh-Hant', '繁體中文', 'zh-Hant'],
+  ['en', 'English', 'en'],
+  ['ja', '日本語', 'ja'],
+  ['ko', '한국어', 'ko'],
+  ['fr', 'Français', 'fr'],
+  ['de', 'Deutsch', 'de'],
+  ['es', 'Español', 'es'],
+  ['pt', 'Português', 'pt'],
+  ['it', 'Italiano', 'it'],
+  ['ru', 'Русский', 'ru'],
+  ['vi', 'Tiếng Việt', 'vi'],
+  ['th', 'ไทย', 'th'],
+  ['id', 'Bahasa Indonesia', 'id'],
+];
+export const targetName = (code: string): string => TARGETS.find((t) => t[0] === code)?.[1] ?? code;
+/** The translation services by their own names. */
+export const SERVICE: Record<string, string> = { azure: 'Azure Translator' };

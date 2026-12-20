@@ -637,6 +637,7 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .entry__feed { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--fw-medium); }
 .entry__star { width: var(--icon-sm); height: var(--icon-sm); fill: currentColor; color: var(--ink-2); }
 .entry .entry__star.is-off { visibility: hidden; }
+.entry__tr { width: var(--icon-sm); height: var(--icon-sm); color: var(--ink-3); }
 .entry__time { flex: none; }
 .entry__text {
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere;
@@ -656,8 +657,8 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .entry__quick .icon { width: var(--icon-sm); height: var(--icon-sm); }
 .entry:hover .entry__quick, .entry:focus-within .entry__quick { opacity: 1; pointer-events: auto; }
 .entry:focus-within:not(:hover) .entry__quick { background: transparent; }
-.entry:hover .entry__time, .entry:hover .entry__star, .entry:focus-within .entry__time, .entry:focus-within .entry__star { visibility: hidden; }
-@media (hover: none) { .entry__quick { display: none; } .entry .entry__time, .entry .entry__star { visibility: visible; } }
+.entry:hover :is(.entry__time, .entry__star, .entry__tr), .entry:focus-within :is(.entry__time, .entry__star, .entry__tr) { visibility: hidden; }
+@media (hover: none) { .entry__quick { display: none; } .entry :is(.entry__time, .entry__star, .entry__tr) { visibility: visible; } }
 /* one box of fixed height whatever it says, and never the scroll anchor: loading the next page moves nothing on screen */
 .listend { display: flex; justify-content: center; align-items: center; gap: var(--s2); min-height: 5.5rem; padding: 0 var(--s4) var(--s8); overflow-anchor: none; color: var(--ink-3); font-size: var(--fs-sm); }
 
@@ -673,6 +674,7 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .failure > .notice { justify-self: stretch; }
 .pane--list .failure { padding: var(--s4); }
 .article .failure { margin-bottom: var(--s5); }
+.article__note { margin-top: var(--s4); font-size: var(--fs-xs); }
 .skeletons { display: grid; padding: var(--s1) var(--s2) var(--s2); }
 /* the first day label, then rows as tall as the real ones, so nothing moves when the list arrives */
 .skeleton-day { height: calc(var(--s3) + var(--fs-xs) * var(--lh-ui) + var(--s1)); }
@@ -918,6 +920,8 @@ html:has(.savebar.is-dirty) { scroll-padding-bottom: calc(var(--control-h) + var
 .srow__label { display: inline-flex; align-items: center; gap: var(--s2); min-width: 0; font-weight: var(--fw-medium); color: var(--ink); }
 .srow__label .icon { color: var(--ink-3); }
 .srow__hint { color: var(--ink-3); font-size: var(--fs-sm); }
+.meter { display: block; height: var(--s1); margin-top: var(--s1); border-radius: 999px; background: var(--sunken); overflow: hidden; }
+.meter > i { display: block; height: 100%; background: var(--ink-3); border-radius: inherit; }
 .srow__control { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--s2); flex: none; max-width: 100%; }
 /* every value control in a settings row has the same width, so labels and controls form two clean columns */
 .srow__control > :is(.dd, .input, .num, .pw, .affix, .search) { flex: none; width: var(--control-w); }
@@ -1107,8 +1111,8 @@ a.table__name:hover { text-decoration: underline; text-underline-offset: 0.2em; 
   .back-btn { display: inline-flex; }
   .reader.is-zen .back-btn { display: none; }
   .artbar { padding-inline: var(--s2); }
-  .artbar__nav, .artbar__sep, .artbar__acts > :not(.zen-btn, .full-btn) { display: none; }
-  .full-btn .act__label { display: none; }
+  .artbar__nav, .artbar__sep, .artbar__acts > :not(.zen-btn, .full-btn, .tr-btn) { display: none; }
+  :is(.full-btn, .tr-btn) .act__label { display: none; }
   .article { padding: var(--s6) var(--s5) var(--s12); }
   .pager { display: none; }
   .mobile-actions {
@@ -1438,8 +1442,8 @@ html:has(.bulkbar) { scroll-padding-bottom: calc(2 * var(--control-h) + var(--s1
 
 /* article: full text is a pressed button, not a filled icon */
 .act .spinner { width: var(--icon); height: var(--icon); }
-.full-btn.is-on .icon { fill: none; }
-.full-btn[aria-pressed="true"] { background: var(--selected); color: var(--ink); }
+:is(.full-btn, .tr-btn).is-on .icon { fill: none; }
+:is(.full-btn, .tr-btn)[aria-pressed="true"] { background: var(--selected); color: var(--ink); }
 
 .listend p { display: inline-flex; align-items: center; gap: var(--s2); }
 .listend__error { color: var(--danger); }

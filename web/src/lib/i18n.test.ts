@@ -56,7 +56,7 @@ const unquote = (s: string): string => s.replace(/\\(.)/g, '$1');
 const CJK = /[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/;
 
 /** Chinese string literals that are not messages: text rules and the name of a language in that language. */
-const NOT_MESSAGES = new Set(['日 $1', '一丨丶丿乀乁乙乚亅二十卜', '简体中文']);
+const NOT_MESSAGES = new Set(['日 $1', '一丨丶丿乀乁乙乚亅二十卜', '简体中文', '繁體中文', '日本語']);
 
 /** Every Chinese string literal of the source: the msgids, the direct ones and those picked from a table. */
 const literals = new Map<string, string>();

@@ -1,7 +1,9 @@
 <script lang="ts">
   // The open article: toolbar (one tab stop, arrow keys move), header, sanitised content,
   // enclosures, prev/next pager and the phone action bar. Nothing open: a quiet placeholder.
-  import type { EntryDetail, EntrySummary } from '../lib/api/types';
+  import type { EntryDetail, EntrySummary, Translation } from '../lib/api/types';
+  import { SERVICE, targetName } from '../lib/options';
+  import Notice from '../ui/Notice.svelte';
   import { bytes, dateTime, hostname, iso } from '../lib/format';
   import { fileName, isLongTitle } from '../lib/model/text.ts';
   import { tr } from '../lib/i18n.svelte';
@@ -35,6 +37,12 @@
     fullBusy,
     fullError,
     onfull,
+    canTranslate,
+    translation,
+    trBusy,
+    trError,
+    ontranslate,
+    onretranslate,
   }: {
     /** What the list knows about the open entry, or the entry itself once it is loaded. */
     entry: EntrySummary | null;
@@ -61,7 +69,17 @@
     fullBusy: boolean;
     fullError: string | null;
     onfull: () => void;
+    /** A translation service is set up: the button is there. */
+    canTranslate: boolean;
+    /** The translation shown instead of the original (title and body), if it is on. */
+    translation: Translation | null;
+    trBusy: boolean;
+    trError: string | null;
+    ontranslate: () => void;
+    /** Translate again (the kept translation is stale). */
+    onretranslate: () => void;
   } = $props();
+  const title = $derived(translation?.title || entry?.title || '');
 
   const f = $derived(entry ? data.feedById.get(entry.feed_id) : undefined);
   const readLabel = $derived(entry?.read ? tr('标为未读') : tr('标为已读'));
@@ -188,6 +206,24 @@
             >{#if fullBusy}<span class="spinner" aria-hidden="true"></span>{:else}<Icon id="file-text" />{/if}<span class="act__label">{tr('全文')}</span
             ></button
           >
+        {/if}
+        {#if canTranslate}
+          <!-- translated on request (title and the body that is shown); pressed while the translation is shown -->
+          <button
+            type="button"
+            class="act tr-btn"
+            class:is-on={!!translation}
+            aria-pressed={!!translation}
+            aria-busy={trBusy || undefined}
+            data-tip={translation ? tr('显示原文') : tr('翻译')}
+            data-tip-key="t"
+            aria-keyshortcuts="t"
+            onclick={ontranslate}
+            >{#if trBusy}<span class="spinner" aria-hidden="true"></span>{:else}<Icon id="languages" />{/if}<span class="act__label">{tr('翻译')}</span
+            ></button
+          >
+        {/if}
+        {#if url}
           <a class="act" href={url} target="_blank" rel="noopener noreferrer" data-tip={tr('打开原文')} data-tip-key="v" aria-keyshortcuts="v"
             ><Icon id="external" /><span class="act__label">{tr('原文')}</span></a
           >
@@ -202,14 +238,15 @@
     <div class="article">
       <header class="article__head">
         {#if f}<a class="article__feed" href="/feed/{f.id}"><FeedIcon feed={f} /><span dir="auto">{f.title}</span></a>{/if}
-        <h1 class="article__title" class:article__title--long={isLongTitle(entry.title)} dir="auto">
-          {#if url}<a href={url} target="_blank" rel="noopener noreferrer">{entry.title || tr('（无标题）')}</a>{:else}{entry.title || tr('（无标题）')}{/if}
+        <h1 class="article__title" class:article__title--long={isLongTitle(title)} dir="auto">
+          {#if url}<a href={url} target="_blank" rel="noopener noreferrer">{title || tr('（无标题）')}</a>{:else}{title || tr('（无标题）')}{/if}
         </h1>
         <p class="article__meta">
           {#if author}<span dir="auto">{author}</span>{/if}
           <time datetime={iso(entry.published_at ?? entry.sort_at)}>{dateTime(entry.published_at ?? entry.sort_at)}</time>
           {#if url && hostname(url)}<span>{tr('来自 {host}', { host: hostname(url) })}</span>{/if}
           {#if full}<span>{tr('已抓取全文')}</span>{/if}
+          {#if translation}<span>{tr('由 {service} 译为 {lang}', { service: SERVICE[translation.provider], lang: targetName(translation.target) })}</span>{/if}
         </p>
       </header>
       <!-- What the list knows (source, title, time) is shown at once. The text is a skeleton while it loads; when
@@ -224,11 +261,26 @@
       {#if fullError}
         <Failure title={tr('无法抓取全文')} body={tr('{error}。下面显示的仍是订阅提供的内容。', { error: fullError })} retry={onfull} />
       {/if}
+      {#if trError}
+        <Failure title={tr('无法翻译')} body={trError} retry={ontranslate} />
+      {/if}
+      {#if translation?.stale}
+        <!-- the original changed after it was translated: the old translation stays until asked again -->
+        <div class="failure">
+          <Notice kind="warn" title={tr('原文在翻译之后更新过')} />
+          <button type="button" class="btn btn--sm" aria-busy={trBusy || undefined} disabled={trBusy} onclick={onretranslate}
+            ><Icon id="refresh" /><span class="btn__label">{tr('重新翻译')}</span></button
+          >
+        </div>
+      {/if}
       {#if loading}
         {@render skeleton()}
       {:else}
         <div class="prose" dir="auto">
-          {#if full && detail?.full_html}
+          {#if translation?.html}
+            <!-- sanitised by the server after the translation service answered -->
+            {@html translation.html}
+          {:else if full && detail?.full_html}
             <!-- both fields are sanitised by the server (ammonia) before storage -->
             {@html detail.full_html}
           {:else if detail?.content_html}
@@ -237,6 +289,7 @@
           {:else if detail}<p class="muted">{tr('（没有正文）')}</p>
           {/if}
         </div>
+        {#if translation?.partial}<p class="article__note muted">{tr('篇幅超过每篇上限，后半部分保留原文。')}</p>{/if}
       {/if}
       {#if entry.enclosures?.length}
         <section class="enclosures">

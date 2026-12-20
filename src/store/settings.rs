@@ -1,5 +1,6 @@
 //! Runtime settings (`settings` table, JSON values) with built-in defaults.
 
+use crate::translate::{self, Provider};
 use crate::zh::Zh;
 use rusqlite::Connection;
 use serde::de::DeserializeOwned;
@@ -24,6 +25,15 @@ pub struct Settings {
     pub user_agent: Option<String>,
     /// Chinese script conversion of what the reader shows (docs/design.md §5.8); a feed may name its own.
     pub zh_convert: Zh,
+    /// Translation on request (docs/design.md §5.9): who translates (`off` hides the reader's button), into what, and
+    /// how much of one entry is sent at most.
+    pub translate_provider: Provider,
+    pub translate_target: String,
+    /// Azure region of a regional resource; `None` for a global one.
+    pub translate_region: Option<String>,
+    /// The list shows the translated title of entries that have one.
+    pub translate_titles: bool,
+    pub translate_max_chars: i64,
 }
 
 impl Default for Settings {
@@ -40,6 +50,11 @@ impl Default for Settings {
             fetch_favicons: true,
             user_agent: None,
             zh_convert: Zh::Off,
+            translate_provider: Provider::Off,
+            translate_target: translate::DEFAULT_TARGET.to_owned(),
+            translate_region: None,
+            translate_titles: true,
+            translate_max_chars: 20_000,
         }
     }
 }
@@ -48,6 +63,8 @@ pub const INTERVAL_RANGE: (i64, i64) = (300, 86_400);
 pub const RETAIN_RANGE: (i64, i64) = (1, 3650);
 pub const TOMBSTONE_RANGE: (i64, i64) = (30, 3650);
 pub const PAGE_SIZE_RANGE: (i64, i64) = (10, 100);
+/// Azure takes at most 50,000 characters in one request, title and markup included.
+pub const TRANSLATE_CHARS_RANGE: (i64, i64) = (1_000, 50_000);
 
 impl Settings {
     /// One query over the whole (small) table: it runs on every fetch. A missing or malformed value keeps the
@@ -74,6 +91,21 @@ impl Settings {
                 "page_size" => set_from(&mut s.page_size, &raw),
                 "fetch_favicons" => set_from(&mut s.fetch_favicons, &raw),
                 "zh_convert" => set_from(&mut s.zh_convert, &raw),
+                "translate_provider" => set_from(&mut s.translate_provider, &raw),
+                "translate_titles" => set_from(&mut s.translate_titles, &raw),
+                "translate_max_chars" => set_from(&mut s.translate_max_chars, &raw),
+                // Kept only while they still pass the API's checks.
+                "translate_target" => {
+                    if let Ok(t) = serde_json::from_str::<String>(&raw)
+                        && translate::is_target(&t)
+                    {
+                        s.translate_target = t;
+                    }
+                }
+                "translate_region" => {
+                    s.translate_region =
+                        serde_json::from_str::<Option<String>>(&raw).ok().flatten().filter(|r| translate::is_region(r));
+                }
                 // Stored already checked; a value that no longer passes falls back to the built-in one.
                 "user_agent" => {
                     s.user_agent = serde_json::from_str::<Option<String>>(&raw)
@@ -90,6 +122,7 @@ impl Settings {
         clamp(&mut s.retain_unread_days, RETAIN_RANGE);
         clamp(&mut s.tombstone_days, TOMBSTONE_RANGE);
         clamp(&mut s.page_size, PAGE_SIZE_RANGE);
+        clamp(&mut s.translate_max_chars, TRANSLATE_CHARS_RANGE);
         Ok(s)
     }
 }
@@ -112,6 +145,12 @@ pub struct Patch {
     #[serde(default, deserialize_with = "crate::store::double_option")]
     pub user_agent: Option<Option<String>>,
     pub zh_convert: Option<Zh>,
+    pub translate_provider: Option<Provider>,
+    pub translate_target: Option<String>,
+    #[serde(default, deserialize_with = "crate::store::double_option")]
+    pub translate_region: Option<Option<String>>,
+    pub translate_titles: Option<bool>,
+    pub translate_max_chars: Option<i64>,
 }
 
 impl Patch {
@@ -123,6 +162,7 @@ impl Patch {
             ("retain_unread_days", self.retain_unread_days, RETAIN_RANGE),
             ("tombstone_days", self.tombstone_days, TOMBSTONE_RANGE),
             ("page_size", self.page_size, PAGE_SIZE_RANGE),
+            ("translate_max_chars", self.translate_max_chars, TRANSLATE_CHARS_RANGE),
         ];
         checks
             .into_iter()
@@ -148,7 +188,12 @@ impl Patch {
             page_size,
             fetch_favicons,
             user_agent,
-            zh_convert
+            zh_convert,
+            translate_provider,
+            translate_target,
+            translate_region,
+            translate_titles,
+            translate_max_chars
         );
         Ok(())
     }
@@ -226,6 +271,10 @@ mod tests {
         raw("default_proxy_id", "7");
         raw("user_agent", "42");
         raw("zh_convert", "\"jp2t\"");
+        raw("translate_provider", "\"deepl\"");
+        raw("translate_target", "\"xx\"");
+        raw("translate_region", "\"East Asia\"");
+        raw("translate_max_chars", "5");
         raw("unrelated", "1");
         let s = Settings::load(&c).unwrap();
         let d = Settings::default();
@@ -237,6 +286,8 @@ mod tests {
         assert_eq!(s.default_proxy_id, Some(7));
         assert_eq!(s.user_agent, None);
         assert_eq!(s.zh_convert, Zh::Off);
+        assert_eq!((s.translate_provider, s.translate_target.as_str()), (Provider::Off, "zh-Hans"));
+        assert_eq!((s.translate_region, s.translate_max_chars), (None, TRANSLATE_CHARS_RANGE.0));
         raw("default_proxy_id", "null");
         assert_eq!(Settings::load(&c).unwrap().default_proxy_id, None);
     }

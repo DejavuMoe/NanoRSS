@@ -7,6 +7,8 @@ use crate::store::reading::{
     self, Counters, Cursor, EntryDetail, EntrySummary, MarkBefore, Scope, ScopeFilter, View, ZhRules,
 };
 use crate::store::settings::Settings;
+use crate::store::translations;
+use crate::translate::{self, Provider};
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -63,6 +65,14 @@ pub async fn list_entries(
             let settings = Settings::load(c)?;
             let limit = q.limit.unwrap_or(settings.page_size);
             let (mut items, next, mark) = reading::list(c, &scope, after, limit, ascending)?;
+            if settings.translate_titles && settings.translate_provider != Provider::Off {
+                let ids: Vec<i64> = items.iter().map(|e| e.id).collect();
+                let mut titles =
+                    translations::titles(c, &ids, &settings.translate_target, settings.translate_provider)?;
+                for e in &mut items {
+                    e.title_translated = titles.remove(&e.id);
+                }
+            }
             let zh = ZhRules::load(c, settings.zh_convert)?;
             items.iter_mut().for_each(|e| zh.summary(e));
             Ok((items, next, mark))
@@ -71,10 +81,13 @@ pub async fn list_entries(
     Ok(Json(Page { items, next_cursor: next.map(Cursor::encode), newest_cursor: mark.map(MarkBefore::encode) }))
 }
 
-/// One entry as the reader shows it: with the Chinese conversion that applies to its feed.
-fn detail(c: &rusqlite::Connection, id: i64) -> anyhow::Result<Option<EntryDetail>> {
+/// One entry as the reader shows it: with its kept translation, and the Chinese conversion that applies to its feed
+/// (on the original text only: the translation is checked against what is stored, and is in its own language).
+pub(super) fn detail(c: &rusqlite::Connection, id: i64) -> anyhow::Result<Option<EntryDetail>> {
     let Some(mut entry) = reading::get(c, id)? else { return Ok(None) };
-    ZhRules::load(c, Settings::load(c)?.zh_convert)?.detail(&mut entry);
+    let settings = Settings::load(c)?;
+    entry.translation = translate::view(c, &entry, &settings)?;
+    ZhRules::load(c, settings.zh_convert)?.detail(&mut entry);
     Ok(Some(entry))
 }
 

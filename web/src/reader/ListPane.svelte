@@ -255,18 +255,20 @@
         {#if i === 0 || day !== dayLabel(entries.items[i - 1]!.sort_at)}<li class="daygroup" aria-hidden="true">{day}</li>{/if}
         {@const f = data.feedById.get(e.feed_id)}
         {@const summary = e.summary_text && !repeatsTitle(e.title, e.summary_text) ? e.summary_text : ''}
+        <!-- the kept translation's title, when the list is set to show it -->
+        {@const tt = data.settings?.translate_titles ? e.title_translated : undefined}
         <li class="entry" class:is-read={e.read} class:is-selected={activeId === e.id} id="entry-{e.id}">
           <a class="entry__link" href={entryHref(e.id)} aria-current={entryId === e.id ? 'true' : undefined}>
             <span class="entry__dot" aria-hidden="true"></span>
             <span class="entry__top"
-              ><span class="entry__feed" dir="auto">{f?.title ?? ''}</span><Icon id="star" cls="entry__star{e.starred ? '' : ' is-off'}" />{#if e.starred}<span
+              ><span class="entry__feed" dir="auto">{f?.title ?? ''}</span>{#if tt}<Icon id="languages" cls="entry__tr" /><span class="sr">{tr('已翻译')}</span>{/if}<Icon id="star" cls="entry__star{e.starred ? '' : ' is-off'}" />{#if e.starred}<span
                   class="sr">{tr('已加星标')}</span
                 >{/if}<time class="entry__time" datetime={iso(e.sort_at)}>{listTime(e.sort_at)}</time></span
             >
             <!-- title and summary share three lines, clamped as one block -->
             <span class="entry__text"
               ><span class="entry__title" dir="auto"
-                >{#if !e.read}<span class="sr">{tr('未读：')}</span>{/if}{#if e.title}{e.title}{:else}<span class="entry__untitled">{tr('（无标题）')}</span
+                >{#if !e.read}<span class="sr">{tr('未读：')}</span>{/if}{#if tt || e.title}{tt || e.title}{:else}<span class="entry__untitled">{tr('（无标题）')}</span
                   >{/if}</span
               >{#if summary}<span class="entry__summary" dir="auto">{summary}</span>{/if}</span
             >

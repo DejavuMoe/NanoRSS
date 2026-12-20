@@ -635,3 +635,53 @@ test('F-03 & F-13: activeEntryId picks a single cursor highlight and refreshKey 
   assert.equal(refreshKey({ view: 'unread', feedId: 9 }), 'feed:9');
   assert.notEqual(refreshKey({ view: 'unread', folderId: 2 }), refreshKey({ view: 'all', folderId: 2 }));
 });
+
+const translation = (body: 'content' | 'full' = 'content') => ({
+  title: '标题',
+  html: '<p>正文</p>',
+  target: 'zh-Hans',
+  provider: 'azure' as const,
+  body,
+  partial: false,
+  stale: false,
+  created_at: 1,
+});
+
+test('translate: the body that is shown is sent, the answer is kept and shown, then the button switches back', async () => {
+  const { entries, call } = harness();
+  const first = entries.load({ view: 'all' });
+  call('GET /entries').resolve(page([5]));
+  await first;
+  const opened = entries.open(5);
+  call('GET /entries/5').resolve(entry(5));
+  await opened;
+  const done = entries.toggleTranslation();
+  assert.equal(entries.tr.is, 'translating');
+  const c = call('POST /entries/5/translation');
+  assert.deepEqual(c.body, { body: 'content' });
+  c.resolve(entry(5, { translation: translation() }));
+  await done;
+  assert.equal(entries.tr.is, 'idle');
+  assert.equal(entries.translationOf(entries.detailOf(5))?.title, '标题');
+  assert.equal(entries.find(5)?.title_translated, '标题');
+  assert.equal(entries.showTr, true);
+  // kept: switching needs no request
+  await entries.toggleTranslation();
+  assert.equal(entries.showTr, false);
+  await entries.toggleTranslation();
+  assert.equal(entries.showTr, true);
+});
+
+test('translate: a translation of the other body is not shown, and a failure is kept until the next attempt', async () => {
+  const { entries, call } = harness();
+  const opened = entries.open(5);
+  call('GET /entries/5').resolve(entry(5, { translation: translation('full') }));
+  await opened;
+  // the feed's text is shown: the kept translation of the full text does not apply to it
+  assert.equal(entries.translationOf(entries.detailOf(5)), null);
+  const done = entries.toggleTranslation();
+  const err = new Error('HTTP 429');
+  call('POST /entries/5/translation').reject(err);
+  await done;
+  assert.deepEqual(entries.tr, { is: 'failed', error: err });
+});

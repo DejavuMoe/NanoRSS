@@ -25,6 +25,9 @@ pub struct Config {
     pub log: String,
     pub log_format: LogFormat,
     pub fetch: FetchConfig,
+    /// Private ranges explicitly re-opened for translation requests only (`NANORSS_TRANSLATE_ALLOW_CIDRS`): a
+    /// self-hosted translator on the LAN without opening the LAN to feed fetching.
+    pub translate_allow_cidrs: Vec<safehttp::Cidr>,
     pub kek_file: PathBuf,
     /// `NANORSS_KEK_FILE` was set explicitly (then it must exist).
     pub kek_file_explicit: bool,
@@ -113,6 +116,10 @@ impl Config {
         let concurrency = count("FETCH_CONCURRENCY", 4, 64)?;
         let per_host = count("FETCH_PER_HOST", 2, 16)?;
         let fetch = FetchConfig { timeout, max_body, allow_cidrs, extra_ports, concurrency, per_host };
+        let translate_allow_cidrs = list(var("TRANSLATE_ALLOW_CIDRS"))
+            .map(|c| c.parse().map_err(anyhow::Error::msg))
+            .collect::<anyhow::Result<_>>()
+            .context("NANORSS_TRANSLATE_ALLOW_CIDRS")?;
 
         let kek_raw = var("KEK_FILE");
         let kek_file_explicit = kek_raw.is_some();
@@ -138,6 +145,7 @@ impl Config {
             log,
             log_format,
             fetch,
+            translate_allow_cidrs,
             kek_file,
             kek_file_explicit,
             trusted_proxies,
@@ -160,6 +168,15 @@ impl Config {
 
     pub fn is_https(&self) -> bool {
         self.base_url.starts_with("https://")
+    }
+
+    /// Translation requests (docs/design.md §5.9): the same address rules as fetching, their own allowlist, and
+    /// only the default ports.
+    pub fn translate_policy(&self) -> safehttp::Policy {
+        safehttp::Policy {
+            allow_cidrs: self.translate_allow_cidrs.clone(),
+            allow_ports: safehttp::DEFAULT_PORTS.to_vec(),
+        }
     }
 
     /// `scheme://host[:port]` of `BASE_URL`, as browsers send it in `Origin`.
@@ -294,6 +311,7 @@ mod tests {
         assert!(cfg(&[("NANORSS_FETCH_TIMEOUT", "20h")]).is_err());
         assert!(cfg(&[("NANORSS_FETCH_MAX_BODY", "1GiB")]).is_err());
         assert!(cfg(&[("NANORSS_FETCH_ALLOW_CIDRS", "10.0.0.0/40")]).is_err());
+        assert!(cfg(&[("NANORSS_TRANSLATE_ALLOW_CIDRS", "lan")]).is_err());
         assert!(cfg(&[("NANORSS_FETCH_ALLOW_PORTS", "0")]).is_err());
         assert!(cfg(&[("NANORSS_FETCH_ALLOW_PORTS", "70000")]).is_err());
         assert!(cfg(&[("NANORSS_FETCH_CONCURRENCY", "0")]).is_err());
@@ -311,6 +329,11 @@ mod tests {
         assert!(c.fetch.policy().allow_cidrs.is_empty());
         assert_eq!((c.fetch.concurrency, c.fetch.per_host), (4, 2));
         assert!(!c.kek_file_explicit && c.trusted_proxies.is_empty());
+        assert!(c.translate_policy().allow_cidrs.is_empty());
+        let t = cfg(&[("NANORSS_TRANSLATE_ALLOW_CIDRS", "10.0.0.0/8"), ("NANORSS_FETCH_ALLOW_PORTS", "8080")]).unwrap();
+        // Translation has its own allowlist and never the extra fetch ports; fetching does not get the translation range.
+        assert_eq!((t.translate_policy().allow_cidrs.len(), t.translate_policy().allow_ports), (1, vec![80, 443]));
+        assert!(t.fetch.policy().allow_cidrs.is_empty());
 
         let c = cfg(&[
             ("NANORSS_FETCH_TIMEOUT", "1500ms"),

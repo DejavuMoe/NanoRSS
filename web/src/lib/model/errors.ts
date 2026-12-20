@@ -74,7 +74,22 @@ export function words(e: unknown, api: ApiLike | null, tr: Tr, zh = true): Words
     case 'too_soon':
       return own(tr('刚刚已执行过，请稍后再试'));
     case 'busy':
-      return own(tr('这个订阅正在抓取'));
+      return own(/translat/.test(m) ? tr('这篇文章正在翻译') : tr('这个订阅正在抓取'));
+    case 'translation_off':
+      return own(tr('还没有启用翻译'));
+    case 'no_key':
+      return own(tr('还没有保存翻译服务的密钥'));
+    case 'invalid_key':
+      return own(tr('密钥格式不正确'));
+    case 'invalid_target':
+      return own(tr('不支持这种目标语言'));
+    case 'invalid_region':
+      return own(tr('区域名称不正确，例如 eastasia'));
+    case 'translation_failed':
+      // the service's own code and words: what to fix (a key, a quota) is in them
+      return own(tr('翻译服务没有完成翻译（{reason}）', { reason: m }));
+    case 'translation_unreachable':
+      return said(tr('无法连接到翻译服务，请稍后再试'));
     case 'invalid_opml':
       return said(tr('不是有效的 OPML 文件'));
     case 'no_fulltext': {

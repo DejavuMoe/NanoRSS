@@ -22,6 +22,7 @@
 - Svelte 5 SPA：三栏（桌面）/ 单栏（移动）、快捷键、暗色。
 - Docker：distroless static-debian13 nonroot、只读根文件系统。
 - 网站图标与文章全文抽取（§5.6、§5.7，v0.2 起）。
+- 阅读时简繁转换（§5.8）与手动触发的翻译（§5.9）。
 
 ### 1.2 非目标（当前不做）
 多用户、第三方客户端 API（GReader，规划中 / 未排期）、全文搜索（规划中 / 未排期）、媒体代理（规划中 / 未排期）、过滤规则（规划中 / 未排期）、WebSub、插件、多级文件夹、PWA 离线、跨平台客户端与设备令牌认证（规划中，未排期，评估见 `docs/research/06-native-client.md`）。
@@ -119,6 +120,7 @@
 | `FETCH_MAX_BODY` | `15MiB` | 解压后最大响应体 |
 | `FETCH_ALLOW_CIDRS` | 空 | 允许访问的私网 CIDR，逗号分隔（默认一律拒绝私网目标） |
 | `FETCH_ALLOW_PORTS` | 空 | 在 80/443 之外额外允许的目标端口，逗号分隔 |
+| `TRANSLATE_ALLOW_CIDRS` | 空 | 翻译服务允许访问的私网 CIDR，逗号分隔（默认拒绝私网；自建的兼容接口在内网时才需要，§5.9）。与 `FETCH_ALLOW_CIDRS` 互不影响，端口固定为 80/443 |
 | `LOG` | `info` | tracing 过滤表达式；未写到 `html5ever` 时自动追加 `html5ever=error`（它的 WARN 都是过时的解析提示，如每个错位表格一条 `foster parenting not implemented`） |
 | `LOG_FORMAT` | `text` | `text` / `json` |
 | `ALLOW_NETWORK_FS` | `0` | 见 3.1（**尚未实现**，见 §13） |
@@ -349,6 +351,28 @@ CREATE TABLE collection_folders (
   folder_id     INTEGER NOT NULL REFERENCES folders(id)     ON DELETE CASCADE,
   PRIMARY KEY (collection_id, folder_id)
 ) STRICT, WITHOUT ROWID;
+
+-- 翻译（0012_translations.sql，§5.9）
+CREATE TABLE entry_translations (
+  entry_id   INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+  target     TEXT    NOT NULL,
+  provider   TEXT    NOT NULL CHECK (provider IN ('azure','openai','anthropic')),
+  body       TEXT    NOT NULL CHECK (body IN ('content','full')),
+  source_key BLOB    NOT NULL,             -- 送出内容的指纹，不一致 = 过时
+  title      TEXT    NOT NULL,
+  html       TEXT,
+  partial    INTEGER NOT NULL DEFAULT 0 CHECK (partial IN (0,1)),
+  chars      INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (entry_id, target, provider)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE translate_keys (                -- 1 = azure，2 = openai，3 = anthropic
+  id         INTEGER PRIMARY KEY CHECK (id IN (1,2,3)),
+  key_enc    BLOB    NOT NULL,
+  last4      TEXT    NOT NULL,
+  updated_at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE translate_usage (month TEXT PRIMARY KEY, chars INTEGER NOT NULL) STRICT;  -- 'YYYY-MM'（UTC）
 ```
 
 ### 4.3 关键规则
@@ -398,13 +422,14 @@ safehttp.get(url, proxy, {If-None-Match, If-Modified-Since})
 - **地址判定**：IPv4-mapped、NAT64 `64:ff9b::/96`、6to4 `2002::/16` 先解出内嵌 IPv4 再判定；IPv6 只放行 `2000::/3` 中除 `2001::/23`（含 Teredo）、`2001:db8::/32`、`3fff::/20` 以外的地址（`64:ff9b:1::/48` 等其余一律拒绝）；按 IANA Special-Purpose Registry 中 “Globally Reachable = False” 全量拒绝（含 `0/8`、`10/8`、`100.64/10`、`127/8`、`169.254/16`、`172.16/12`、`192.0.0/24`、`192.168/16`、`198.18/15`、文档网段、`224/4`、`240/4`、`::1`、`fc00::/7`、`fe80::/10`、`fec0::/10`、`ff00::/8` 等）及显式云元数据地址（`168.63.129.16`、`100.100.100.200` 等）。表以常量维护并有单元测试矩阵。`FETCH_ALLOW_CIDRS` 可显式放行。
 - **直连**：reqwest 自定义 `dns_resolver`：解析 A/AAAA → 任一地址不合规即整体拒绝 → 只把合规地址交给连接器（连接用已校验 IP，SNI/Host 保持原域名，杜绝 DNS rebinding）。URL 主机为 IP 字面量时在请求前直接校验。
 - **重定向**：自定义 `redirect::Policy`，≤ 3 跳，每跳重新校验 URL；跨主机时 reqwest 默认剥离 `Authorization`/`Cookie`。
+- **带请求体的请求**（POST，目前只有翻译，§5.9）：不跟随任何重定向，3xx 一律失败（`RedirectRefused`）。请求体和随请求发送的密钥只去请求的那个地址，不会被重定向带到别处，也不会被 303 改成 GET 后重发。
 - **代理**（命名代理实体；代理地址本身允许是私网，例如 `127.0.0.1:1080`、同 compose 网络的 sidecar）：
   - `http`/`https`：目标主机名由代理解析 → 应用只能做主机名/字面量 IP 校验，UI 标注“私网防护边界在代理侧”。
   - `socks5`：**本地解析 + 校验后以 IP 发送给代理**（真正的 local-DNS 语义）。
   - `socks5h`：代理端解析（防 DNS 污染/泄露）；同 http 代理，仅主机名级校验 + UI 提示。
   - 失败 fail-closed，绝不静默直连。
   - 实现：每个代理配置一个缓存的 `reqwest::Client`（键 = proxy_id + updated_at）。
-  - ✅ **M1 Spike 结论**：reqwest 0.13.5 的 `socks5://` 模式在连接代理前调用 client 的自定义 `dns_resolver`，并以解析出的 IP（ATYP=1/4）发起 CONNECT；`socks5h` 发送域名（ATYP=3）。两点约束已落实：① resolver 绝不返回空列表（否则 reqwest 回退为把主机名交给代理）；② 代理自身主机名也经同一 resolver 解析，故对其豁免（代理可位于 localhost/私网 sidecar）；为使豁免只覆盖“连接代理”这一步，`SafeHttp::get` 拒绝以代理主机名为目标的 URL（含重定向跳，`Denied::ProxyHost`）。测试 `src/safehttp/tests.rs` 用进程内假 SOCKS5 服务器验证：内网域名在到达代理前被拒、代理只收到已校验 IP。
+  - ✅ **M1 Spike 结论**：reqwest 0.13.5 的 `socks5://` 模式在连接代理前调用 client 的自定义 `dns_resolver`，并以解析出的 IP（ATYP=1/4）发起 CONNECT；`socks5h` 发送域名（ATYP=3）。两点约束已落实：① resolver 绝不返回空列表（否则 reqwest 回退为把主机名交给代理）；② 代理自身主机名也经同一 resolver 解析，故对其豁免（代理可位于 localhost/私网 sidecar）；为使豁免只覆盖“连接代理”这一步，`SafeHttp::send` 拒绝以代理主机名为目标的 URL（含重定向跳，`Denied::ProxyHost`）。测试 `src/safehttp/tests.rs` 用进程内假 SOCKS5 服务器验证：内网域名在到达代理前被拒、代理只收到已校验 IP。
   - 重定向改为**手动跟随**（`redirect::Policy::none()`）：每跳 `check_url`；离开原 origin 时丢弃全部附加请求头（含 `Authorization`、条件请求头）；全部为 301/308 时标记 `permanent_redirect`。
 - **资源限制**：连接 10 s、总 20 s（可配）、响应头 64 KiB、解压后 body 上限（流式计数）、gzip/br/deflate 解压。
 - **请求头**：不发送 Cookie；不发送 Referer。
@@ -447,13 +472,28 @@ safehttp.get(url, proxy, {If-None-Match, If-Modified-Since})
 - 后来的一次失败不会清掉已经取得的全文。公开页面和公开订阅源只使用 `content_html`，不输出 `full_html`。
 
 ### 5.8 简繁转换（阅读时）
-- 目的：订阅的是简体内容、读者习惯繁体（或反过来）时，阅读器显示转换后的文字。这是 Issue #65 翻译功能的第一阶段，整体方案和后续阶段（手动触发的机器翻译 / AI 翻译、公开页开关）见 `docs/research/07-issue-65-translation-feasibility.md`。
+- 目的：订阅的是简体内容、读者习惯繁体（或反过来）时，阅读器显示转换后的文字。这是 Issue #65 翻译功能的第一阶段，整体方案和后续阶段（机器翻译见 §5.9，AI 翻译和公开页开关）见 `docs/research/07-issue-65-translation-feasibility.md`。
 - 取值：`off`、`s2t`、`s2tw`、`s2twp`、`s2hk`、`t2s`、`tw2sp`（OpenCC 的同名配置；`*p` 含词汇转换，如 软件 ↔ 軟體）。全局设置 `settings.zh_convert`（默认 `off`）；订阅 `feeds.zh_convert` 可覆盖，NULL = 跟随全局，`off` = 该订阅不转换。批量接口不接受该字段。
 - **只在读取时转换，存储的原文永不改变**：`GET /entries` 转换标题和 `summary_text`，`GET /entries/{id}` 与 `POST /entries/{id}/fulltext` 另外转换 `content_html` 和 `full_html`。改设置不触发抓取、不改动条目，也就没有迁移或回填。
 - HTML 只转换标签之间的文字：标签名和属性（链接、图片地址）逐字节保留；`code`、`pre`、`kbd`、`samp` 内的文字不转换。输入是 §5.5 清洗后的 HTML，扫描器只需处理带引号的属性值和注释。被行内标签拆开的词按各段分别转换（`数<b>据</b>库` 不会变成「資料庫」）。纯 ASCII 文本直接跳过。
 - 实现：`ferrous-opencc`（纯 Rust，Apache-2.0，OpenCC 词典编译为 FST 嵌入二进制，只含简繁两个方向）。每种转换的词典链在**第一次被设置用到时**才构建（约 3–4 ms、约 1 MiB 堆）并常驻；没有开启转换的实例不构建任何词典，只多二进制体积（release 约 +2.2 MB，gzip 约 +0.7 MB）。选型实测见研究报告 §12.6（`zhhz` 初始化即占 37 MiB，不采用）。
 - 转换在读连接的 blocking 线程上执行；典型文章 1–4 ms，1 MiB 的极端正文约 80 ms。
 - 公开页面和公开订阅源目前一律输出原文；按集合细粒度开关是后续阶段的工作。
+- 译文（§5.9）不再做简繁转换：目标语言本身已经区分简繁。
+
+### 5.9 翻译（手动触发）
+- 目的：读外文订阅时，点一下把标题和正文译成设定的目标语言。Issue #65 的第二阶段：本节是 Azure Translator；OpenAI 兼容接口与 Anthropic（第三阶段）、公开页面的按集合开关（第四阶段）沿用同一套存储与规则，方案见 `docs/research/07-issue-65-translation-feasibility.md`。
+- **只在读者点「翻译」时调用服务**：没有自动翻译、没有预翻译，公开页面和公开订阅源永远不会触发请求。设置为「不启用」（`translate_provider = off`，默认）时阅读器不显示翻译按钮，API 返回 409 `translation_off`。
+- 设置：`translate_provider`（`off` / `azure`）、`translate_target`（14 种：`zh-Hans`、`zh-Hant`、`en`、`ja`、`ko`、`fr`、`de`、`es`、`pt`、`it`、`ru`、`vi`、`th`、`id`，默认 `zh-Hans`）、`translate_region`（Azure 区域资源的区域名，小写字母和数字，`null` = 全球资源）、`translate_titles`（列表是否显示译文标题，默认开）、`translate_max_chars`（每篇最多送出的字符数，1000–50000，默认 20000）。
+- 一次请求：Azure Translator v3 `POST {endpoint}/translate?api-version=3.0&to={target}&textType=html`，请求体两项：转义后的标题、当前显示的正文（订阅内容或已抓取的全文，`body = content | full`）。`pre`、`code`、`kbd`、`samp` 标上 `class="notranslate"` 让服务原样保留。正文超过 `translate_max_chars - 标题字数` 时在块级元素之间截断，截断处未闭合的元素在前半闭合、后半重新打开；后半保留原文，标记 `partial`，阅读器在文末注明。
+- **译文按不可信内容处理**：标题经 `sanitize::text`，正文经 `sanitize::html`（§5.5，以条目地址为基准解析相对地址；`class` 被去掉，`notranslate` 标记随之消失），在 blocking 线程执行。SPA 只把 `translation.html` 与 `content_html`、`full_html` 一样当作 HTML 渲染（`web/src/lib/html.test.ts` 的白名单）。
+- **缓存**：`entry_translations` 以（条目, 目标语言, 服务商）为键，换目标语言或服务商不删旧译文，换回来还能用；条目被清理时级联删除；「清除全部译文」（`DELETE /translation/cache`）删除全部。`source_key` = SHA-256(`nanorss-translate-1`、正文种类、标题、正文) 的前 16 字节，按存储的原文计算（不受 §5.8 转换影响）。原文变了（订阅更新、重新抓取全文）→ 译文标记 `stale`：仍然显示旧译文，并提示「原文在翻译之后更新过」，由读者决定是否重新翻译，不自动替换。
+- 并发：全局最多 2 个请求同时进行，其余排队；同一条目正在翻译时再次请求 → 409 `busy`。翻译在独立任务里完成，客户端断开也会保存结果，不会白花额度。
+- 网络：翻译有自己的 `SafeHttp`（§5.4 的全部规则，私网放行只看 `TRANSLATE_ALLOW_CIDRS`，端口 80/443），超时 60 s、响应体 ≤ 4 MiB，经全局默认网络（直连或默认代理；代理不可用即失败，不回退直连）。POST 不跟随重定向。
+- **密钥**：`translate_keys.key_enc` 用 keyring 封装（§8.3，AAD `translate_keys.key_enc:{id}`），只返回末四位；请求头标记为敏感，不进日志；只发给该服务商的接口地址。保存时只检查格式（1–256 个可打印 ASCII 字符），用「测试」（`POST /translation/test`，译一句短文本、不写缓存）确认可用。
+- 失败：服务商拒绝（密钥无效、额度用完、限流等）→ 422 `translation_failed`，消息带服务商的错误码与说明；连不上、超时、被重定向 → 502 `translation_unreachable`。失败不写缓存、不计用量。
+- 用量：`translate_usage` 按 UTC 自然月累计送出的字符数（标题 + 正文，按服务商计费口径估算），设置页对照 Azure 免费层每月 200 万字符显示。只是参考，以服务商账单为准。
+- 公开页面和公开订阅源目前只输出原文。第四阶段按集合开关：只展示已缓存且未过时的译文，访客不会触发翻译。
 
 ---
 
@@ -543,7 +583,7 @@ safehttp.get(url, proxy, {If-None-Match, If-Modified-Since})
 - KEK：`KEK_FILE` 读取（32 字节；支持 raw/base64/hex）；缺失时生成 `${DATA_DIR}/kek`（0400）并 `WARN`：“KEK 与数据库同卷，仅防单独泄露 DB 文件”。
 - DEK：首次启动生成，AES-256-GCM(KEK) 包裹存 `keyring`。启动时解包全部 DEK；KEK 不匹配则拒绝启动（明确报错，而不是让加密字段静默失效）。AES-GCM 与随机数均用 ring（已在依赖树中），不额外引入 aes-gcm。
 - 字段加密：`Sealed = version(1B) | key_id(4B) | nonce(12B) | ciphertext+tag`；AAD = `"{table}.{column}:{row_id}"`。
-- 覆盖字段：`proxies.password_enc`、`github_token.token_enc`（Feed 自定义认证头：规划中 / 未排期）。
+- 覆盖字段：`proxies.password_enc`、`github_token.token_enc`、`translate_keys.key_enc`（Feed 自定义认证头：规划中 / 未排期）。
 - 内存中解密后的机密用 `zeroize`/`secrecy` 包装，`Debug` 输出 `***`。
 
 ### 8.4 安全响应头（管理端）
@@ -592,9 +632,15 @@ Cache-Control: no-store                        (/api/v1/*)
 | PATCH | `/feeds/bulk` | `{ ids: [], folder_id?, proxy_mode?, proxy_id?, enabled? }`（1–1000 个，自动去重）；单个事务，任一 id 不存在则全部不改（422 `invalid_feed`）；返回更新后的 Feed 数组 |
 | POST | `/feeds/bulk/delete` | `{ ids: [] }` → `{ deleted }`；已不存在的 id 跳过 |
 | POST | `/feeds/bulk/refresh` | `{ ids: [] }` → 202 `{ scheduled }`；只对启用的订阅生效 |
-| GET | `/entries` | `?view=all\|unread\|starred&feed_id&folder_id&cursor&limit(≤100，默认 page_size)&order=desc\|asc` → `{ items, next_cursor, newest_cursor }`（`newest_cursor` 为到达水位令牌，与 `order` 无关） |
-| GET | `/entries/{id}` | 含 `content_html`、`full_html` 与 `fulltext_tried`；标题与正文按 §5.8 转换后返回 |
+| GET | `/entries` | `?view=all\|unread\|starred&feed_id&folder_id&cursor&limit(≤100，默认 page_size)&order=desc\|asc` → `{ items, next_cursor, newest_cursor }`（`newest_cursor` 为到达水位令牌，与 `order` 无关）；开启 `translate_titles` 时，有译文的条目带 `title_translated` |
+| GET | `/entries/{id}` | 含 `content_html`、`full_html` 与 `fulltext_tried`；标题与正文按 §5.8 转换后返回；有当前目标语言的译文时带 `translation`（§5.9） |
 | POST | `/entries/{id}/fulltext` | 抓取文章网页并提取正文（§5.7），返回带 `full_html` 的条目；没有可用正文 → 422 `no_fulltext` |
+| POST | `/entries/{id}/translation` | `{ body: "content" \| "full" }`：翻译标题和这份正文（§5.9），已有未过时的译文直接返回；返回带 `translation`（`{ title, html, target, provider, body, partial, stale, created_at }`）的条目。未启用 → 409 `translation_off`，没有密钥 → 409 `no_key`，正在翻译 → 409 `busy`，服务商拒绝 → 422 `translation_failed`，连不上 → 502 `translation_unreachable` |
+| DELETE | `/entries/{id}/translation` | 删除这篇在当前目标语言与服务商下的译文 → 204 |
+| GET | `/translation` | `{ keys: [{provider, last4, updated_at}], month, month_chars, cached }` |
+| PUT/DELETE | `/translation/keys/{provider}` | PUT `{ key }` 加密保存（格式不对 → 422 `invalid_key`），返回同 `GET /translation`；`provider` 目前只有 `azure`，其他 → 404 |
+| POST | `/translation/test` | 用已保存的设置与密钥译一句短文本 → `{ text, elapsed_ms }`，错误同上 |
+| DELETE | `/translation/cache` | 删除全部译文 → `{ cleared }` |
 | PATCH | `/entries/{id}` | `{ read?, starred? }` → 204 |
 | POST | `/entries/mark-read` | `{ ids: [] }`（≤ 1000）或 `{ scope: {view,feed_id?,folder_id?}, before?: cursor }`；`before` 传列表的 `newest_cursor`（到达水位，兼容旧游标），之后到达的新条目（即使发布时间较早）一律保持未读 |
 | GET | `/github/token` | `{ configured, last4, login, state, rate }` |
@@ -604,7 +650,7 @@ Cache-Control: no-store                        (/api/v1/*)
 | GET/POST | `/proxies` | `{ name, scheme, host, port, username?, password? }`；密码只写不读（响应仅含 `has_password`） |
 | PATCH/DELETE | `/proxies/{id}` | 删除被 feed 引用或为默认代理 → 409 `in_use` |
 | POST | `/proxies/{id}/test` | 经代理 GET `https://github.com/robots.txt`，返回 `{ ok, status, elapsed_ms, error }` |
-| GET/PATCH | `/settings` | 全局默认代理、默认间隔、保留天数、快捷键开关、每页条数、是否获取网站图标（`fetch_favicons`）、全局 User-Agent（`user_agent`，`null` 或空串 = 内置默认，不合格 → 422 `invalid_user_agent`）、简繁转换（`zh_convert`，§5.8）。响应里另带只读的 `default_user_agent`（内置默认值，供界面显示），PATCH 不接受它 |
+| GET/PATCH | `/settings` | 全局默认代理、默认间隔、保留天数、快捷键开关、每页条数、是否获取网站图标（`fetch_favicons`）、全局 User-Agent（`user_agent`，`null` 或空串 = 内置默认，不合格 → 422 `invalid_user_agent`）、简繁转换（`zh_convert`，§5.8）、翻译（`translate_*`，§5.9；目标语言不支持 → 422 `invalid_target`，区域不合格 → 422 `invalid_region`）。响应里另带只读的 `default_user_agent`（内置默认值，供界面显示），PATCH 不接受它 |
 | GET/POST | `/collections` | |
 | GET/PATCH/DELETE | `/collections/{id}` | 含成员 `feed_ids`、`folder_ids`（整体替换）与 `publish_feeds`；`slug` 自定义，`rotate_slug: true` 换成新的随机地址；非公开仓库的子源拒绝加入（`private_feed`） |
 | GET | `/opml/export` | `text/x-opml` 下载 |
@@ -740,8 +786,9 @@ NanoRSS/
   migrations/              按编号的 SQL 迁移（`PRAGMA user_version`），登记在 src/store/migrate.rs
   src/
     main.rs  cli.rs  config.rs  secret.rs  opml.rs  zh.rs  testutil.rs   （zh.rs：阅读时简繁转换，§5.8）
+    translate/             mod.rs  azure.rs  html.rs   （手动触发的翻译，§5.9）
     store/                 mod.rs  migrate.rs  settings.rs  folders.rs  feeds.rs  entries.rs  reading.rs
-                           collections.rs  proxies.rs  github.rs  icons.rs  maintenance.rs  scale_tests.rs
+                           collections.rs  proxies.rs  github.rs  icons.rs  translations.rs  maintenance.rs  scale_tests.rs
     safehttp/              mod.rs  addr.rs  resolver.rs  ua.rs  tests.rs   （代理在 mod.rs 内）
     fetch/                 mod.rs  schedule.rs  fulltext.rs  icon.rs  tests.rs
     feed/                  mod.rs  discover.rs  sanitize.rs  tests.rs
@@ -749,7 +796,7 @@ NanoRSS/
     auth/                  mod.rs  session.rs  throttle.rs
     public/                mod.rs  style.css  tests.rs   （手写渲染，无模板引擎）
     web/                   mod.rs  security.rs  static_files.rs  auth.rs  admin.rs  feeds.rs  reading.rs
-                           collections.rs  github.rs  public.rs  api_tests.rs   （axum 路由，管理端 JSON API）
+                           collections.rs  github.rs  public.rs  translate.rs  api_tests.rs   （axum 路由，管理端 JSON API）
   web/                     Svelte SPA（`pnpm test` 为 `node --test`，见 §11.4）
   e2e/                     Playwright 浏览器测试与负载 / 内存测试（独立的包）
   docs/  compose.yaml  Dockerfile  .dockerignore
