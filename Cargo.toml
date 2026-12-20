@@ -24,6 +24,10 @@ base64 = "0.23.1"
 # Readability-style article extraction for the full-text feature (docs/design.md §5.7). Shares html5ever with ammonia.
 dom_smoothie = { version = "0.20.0", default-features = false }
 feed-rs = "3.1"
+# Simplified/Traditional Chinese conversion at read time (docs/design.md §5.8). Pure Rust, OpenCC's Apache-2.0
+# tables compiled to FSTs and embedded; default features only (no Japanese tables). A table is mapped and its
+# chain built the first time a setting uses it.
+ferrous-opencc = "0.4.0"
 httpdate = "1.0.3"
 # Already in the tree via feed-rs; OPML import/export.
 quick-xml = "0.42"

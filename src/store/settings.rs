@@ -1,5 +1,6 @@
 //! Runtime settings (`settings` table, JSON values) with built-in defaults.
 
+use crate::zh::Zh;
 use rusqlite::Connection;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,8 @@ pub struct Settings {
     pub fetch_favicons: bool,
     /// `User-Agent` of outbound requests; `None` = the built-in one. A feed may name its own.
     pub user_agent: Option<String>,
+    /// Chinese script conversion of what the reader shows (docs/design.md §5.8); a feed may name its own.
+    pub zh_convert: Zh,
 }
 
 impl Default for Settings {
@@ -36,6 +39,7 @@ impl Default for Settings {
             page_size: 50,
             fetch_favicons: true,
             user_agent: None,
+            zh_convert: Zh::Off,
         }
     }
 }
@@ -69,6 +73,7 @@ impl Settings {
                 "mark_read_on_open" => set_from(&mut s.mark_read_on_open, &raw),
                 "page_size" => set_from(&mut s.page_size, &raw),
                 "fetch_favicons" => set_from(&mut s.fetch_favicons, &raw),
+                "zh_convert" => set_from(&mut s.zh_convert, &raw),
                 // Stored already checked; a value that no longer passes falls back to the built-in one.
                 "user_agent" => {
                     s.user_agent = serde_json::from_str::<Option<String>>(&raw)
@@ -106,6 +111,7 @@ pub struct Patch {
     pub fetch_favicons: Option<bool>,
     #[serde(default, deserialize_with = "crate::store::double_option")]
     pub user_agent: Option<Option<String>>,
+    pub zh_convert: Option<Zh>,
 }
 
 impl Patch {
@@ -141,7 +147,8 @@ impl Patch {
             mark_read_on_open,
             page_size,
             fetch_favicons,
-            user_agent
+            user_agent,
+            zh_convert
         );
         Ok(())
     }
@@ -192,6 +199,11 @@ mod tests {
         let p: Patch = serde_json::from_str(r#"{"user_agent": null}"#).unwrap();
         p.apply(&c).unwrap();
         assert_eq!(Settings::load(&c).unwrap().user_agent, None);
+
+        let p: Patch = serde_json::from_str(r#"{"zh_convert": "s2twp"}"#).unwrap();
+        p.apply(&c).unwrap();
+        assert_eq!(Settings::load(&c).unwrap().zh_convert, Zh::S2twp);
+        assert!(serde_json::from_str::<Patch>(r#"{"zh_convert": "jp2t"}"#).is_err());
     }
 
     #[test]
@@ -213,6 +225,7 @@ mod tests {
         raw("keyboard_shortcuts", "false");
         raw("default_proxy_id", "7");
         raw("user_agent", "42");
+        raw("zh_convert", "\"jp2t\"");
         raw("unrelated", "1");
         let s = Settings::load(&c).unwrap();
         let d = Settings::default();
@@ -223,6 +236,7 @@ mod tests {
         assert!(!s.keyboard_shortcuts);
         assert_eq!(s.default_proxy_id, Some(7));
         assert_eq!(s.user_agent, None);
+        assert_eq!(s.zh_convert, Zh::Off);
         raw("default_proxy_id", "null");
         assert_eq!(Settings::load(&c).unwrap().default_proxy_id, None);
     }

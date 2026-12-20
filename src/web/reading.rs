@@ -3,7 +3,9 @@
 use super::ApiId;
 use super::{ApiError, ApiJson, ApiQuery, AppState};
 use crate::store;
-use crate::store::reading::{self, Counters, Cursor, EntryDetail, EntrySummary, MarkBefore, Scope, ScopeFilter, View};
+use crate::store::reading::{
+    self, Counters, Cursor, EntryDetail, EntrySummary, MarkBefore, Scope, ScopeFilter, View, ZhRules,
+};
 use crate::store::settings::Settings;
 use axum::Json;
 use axum::extract::State;
@@ -58,18 +60,26 @@ pub async fn list_entries(
         .inner
         .store
         .read(move |c| {
-            let limit = match q.limit {
-                Some(n) => n,
-                None => Settings::load(c)?.page_size,
-            };
-            reading::list(c, &scope, after, limit, ascending)
+            let settings = Settings::load(c)?;
+            let limit = q.limit.unwrap_or(settings.page_size);
+            let (mut items, next, mark) = reading::list(c, &scope, after, limit, ascending)?;
+            let zh = ZhRules::load(c, settings.zh_convert)?;
+            items.iter_mut().for_each(|e| zh.summary(e));
+            Ok((items, next, mark))
         })
         .await?;
     Ok(Json(Page { items, next_cursor: next.map(Cursor::encode), newest_cursor: mark.map(MarkBefore::encode) }))
 }
 
+/// One entry as the reader shows it: with the Chinese conversion that applies to its feed.
+fn detail(c: &rusqlite::Connection, id: i64) -> anyhow::Result<Option<EntryDetail>> {
+    let Some(mut entry) = reading::get(c, id)? else { return Ok(None) };
+    ZhRules::load(c, Settings::load(c)?.zh_convert)?.detail(&mut entry);
+    Ok(Some(entry))
+}
+
 pub async fn get_entry(State(state): State<AppState>, ApiId(id): ApiId) -> Result<Json<EntryDetail>, ApiError> {
-    let entry = state.inner.store.read(move |c| reading::get(c, id)).await?;
+    let entry = state.inner.store.read(move |c| detail(c, id)).await?;
     entry.map(Json).ok_or_else(ApiError::not_found)
 }
 
@@ -89,7 +99,7 @@ pub async fn fetch_fulltext(State(state): State<AppState>, ApiId(id): ApiId) -> 
         Ok(true) => {}
         Err(crate::fetch::fulltext::Failure(why)) => return Err(ApiError::invalid("no_fulltext", why)),
     }
-    let entry = s.store.read(move |c| reading::get(c, id)).await?;
+    let entry = s.store.read(move |c| detail(c, id)).await?;
     entry.map(Json).ok_or_else(ApiError::not_found)
 }
 

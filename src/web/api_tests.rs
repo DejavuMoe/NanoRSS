@@ -1915,3 +1915,41 @@ async fn extractor_errors_preserve_status_and_json() {
         assert!(!reply.code().is_empty());
     }
 }
+
+#[tokio::test]
+async fn chinese_is_converted_as_it_is_read() {
+    let api = Api::new().await;
+    let id = api.subscribe("/zh", &["软件"]).await;
+    let other = api.subscribe("/zh2", &["数据库"]).await;
+    let list = |feed: i64| format!("/entries?view=all&feed_id={feed}");
+    let entry = api.get(&list(id)).await.body["items"][0]["id"].as_i64().unwrap();
+    assert_eq!(api.get(&list(id)).await.body["items"][0]["title"], "软件");
+    assert_eq!(api.get("/settings").await.body["zh_convert"], "off");
+
+    // The global setting converts every feed that does not name its own: titles, summaries and bodies.
+    let r = api.patch("/settings", json!({"zh_convert": "s2twp"})).await;
+    assert_eq!((r.status, &r.body["zh_convert"]), (StatusCode::OK, &json!("s2twp")));
+    let item = &api.get(&list(id)).await.body["items"][0];
+    assert_eq!((&item["title"], &item["summary_text"]), (&json!("軟體"), &json!("軟體 body")));
+    assert_eq!(api.get(&list(other)).await.body["items"][0]["title"], "資料庫");
+    let detail = api.get(&format!("/entries/{entry}")).await.body;
+    assert_eq!((&detail["title"], &detail["content_html"]), (&json!("軟體"), &json!("<p>軟體 body</p>")));
+
+    // A feed's own choice wins, `off` included; `null` follows the global setting again.
+    let r = api.patch(&format!("/feeds/{id}"), json!({"zh_convert": "off"})).await;
+    assert_eq!((r.status, &r.body["zh_convert"]), (StatusCode::OK, &json!("off")));
+    assert_eq!(r.body["refetch_scheduled"], false, "nothing is fetched again");
+    assert_eq!(api.get(&list(id)).await.body["items"][0]["title"], "软件");
+    assert_eq!(api.get(&list(other)).await.body["items"][0]["title"], "資料庫");
+    let r = api.patch(&format!("/feeds/{other}"), json!({"zh_convert": "s2t"})).await;
+    assert_eq!(r.body["zh_convert"], "s2t");
+    assert_eq!(api.get(&list(other)).await.body["items"][0]["title"], "數據庫");
+    let r = api.patch(&format!("/feeds/{id}"), json!({"zh_convert": null})).await;
+    assert!(r.body["zh_convert"].is_null());
+    assert_eq!(api.get(&list(id)).await.body["items"][0]["title"], "軟體");
+
+    // What is stored never changes.
+    assert_eq!(api.sql_count("SELECT count(*) FROM entries WHERE title IN ('软件', '数据库')").await, 2);
+    assert_eq!(api.patch("/settings", json!({"zh_convert": "jp2t"})).await.code(), "bad_request");
+    assert_eq!(api.patch(&format!("/feeds/{id}"), json!({"zh_convert": "x"})).await.code(), "bad_request");
+}

@@ -14,6 +14,7 @@ const stored: Settings = {
   page_size: 50,
   fetch_favicons: true,
   user_agent: null,
+  zh_convert: 'off',
   default_user_agent: 'NanoRSS/0.1',
 };
 

@@ -48,6 +48,8 @@ export interface Feed {
   fulltext: boolean;
   /** This feed's own User-Agent; null follows the global setting. */
   user_agent: string | null;
+  /** This feed's own Chinese conversion at read time; null follows the global setting. */
+  zh_convert: ZhConvert | null;
   /** The feed's health as the server decides it; older servers leave it out (see `health()` in model/feeds.ts). */
   status?: FeedStatus;
   /** In the answer to a save: the server queued a fetch of this feed because of it. */
@@ -162,9 +164,14 @@ export interface Settings {
   fetch_favicons: boolean;
   /** null: the built-in one. */
   user_agent: string | null;
+  /** Chinese conversion of titles and text at read time; a feed may name its own. */
+  zh_convert: ZhConvert;
   /** What is sent while `user_agent` is null. Read-only: a PATCH must not name it. */
   default_user_agent: string;
 }
+
+/** Simplified/Traditional Chinese conversion (OpenCC tables) applied as entries are read; stored text never changes. */
+export type ZhConvert = 'off' | 's2t' | 's2tw' | 's2twp' | 's2hk' | 't2s' | 'tw2sp';
 
 /** One fetch of a feed with settings to try; nothing is saved. */
 export interface FeedTest {

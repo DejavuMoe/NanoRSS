@@ -169,6 +169,8 @@ export interface FeedForm {
   fulltext: boolean;
   /** '' follows the global User-Agent */
   ua: string;
+  /** '' follows the global Chinese conversion */
+  zh: string;
 }
 
 export function feedForm(f: Feed): FeedForm {
@@ -181,6 +183,7 @@ export function feedForm(f: Feed): FeedForm {
     enabled: f.enabled,
     fulltext: f.fulltext,
     ua: f.user_agent ?? '',
+    zh: f.zh_convert ?? '',
   };
 }
 
@@ -217,6 +220,7 @@ export function feedPatch(sent: FeedForm, was: Feed): Record<string, unknown> {
   if (interval !== (was.interval_override || null)) patch.interval = interval;
   if (sent.fulltext !== was.fulltext) patch.fulltext = sent.fulltext;
   if (sent.ua !== (was.user_agent ?? '')) patch.user_agent = sent.ua || null;
+  if (sent.zh !== (was.zh_convert ?? '')) patch.zh_convert = sent.zh || null;
   if (moved(sent, was)) patch.url = sent.url;
   return patch;
 }
@@ -247,6 +251,7 @@ export function resubscription(f: Feed, folderExists: boolean): Record<string, u
     proxy_id: f.proxy_id,
     title: f.user_title,
     user_agent: f.user_agent,
+    zh_convert: f.zh_convert,
     fulltext: f.fulltext,
     interval: f.interval_override,
     enabled: f.enabled,

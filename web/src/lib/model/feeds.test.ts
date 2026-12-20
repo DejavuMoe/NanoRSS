@@ -133,6 +133,7 @@ const stored = (over: Partial<Feed> = {}): Feed => ({
   icon: null,
   fulltext: false,
   user_agent: null,
+  zh_convert: null,
   ...over,
 });
 const repo = { owner: 'example-org', name: 'fastq', kind: 'releases' as const, branch: null, private: false };
@@ -157,8 +158,9 @@ test('the editor shows what the feed has: its own title or none, minutes, the ro
     enabled: true,
     fulltext: false,
     ua: '',
+    zh: '',
   });
-  const f = stored({ user_title: 'Mine', folder_id: 7, proxy_mode: 'proxy', proxy_id: 4, interval_override: 5400, enabled: false, fulltext: true, user_agent: 'Reader/1.0' });
+  const f = stored({ user_title: 'Mine', folder_id: 7, proxy_mode: 'proxy', proxy_id: 4, interval_override: 5400, enabled: false, fulltext: true, user_agent: 'Reader/1.0', zh_convert: 's2twp' });
   assert.deepEqual(feedForm(f), {
     url: f.url,
     title: 'Mine',
@@ -168,6 +170,7 @@ test('the editor shows what the feed has: its own title or none, minutes, the ro
     enabled: false,
     fulltext: true,
     ua: 'Reader/1.0',
+    zh: 's2twp',
   });
 });
 
@@ -192,6 +195,16 @@ test('saving sends seconds and null for what is empty, names the address only wh
     user_agent: 'Reader/1.0',
     url: 'https://example.test/new.xml',
   });
+});
+
+test('the Chinese conversion is named only when it changed; following the default again sends null', () => {
+  const was = stored({ zh_convert: 's2tw' });
+  assert.deepEqual(feedPatch(trimmed(feedForm(was)), was), {});
+  assert.deepEqual(feedPatch(trimmed({ ...feedForm(was), zh: 'off' }), was), { zh_convert: 'off' });
+  assert.deepEqual(feedPatch(trimmed({ ...feedForm(was), zh: '' }), was), { zh_convert: null });
+  // it is read time only: the server does not refetch for it
+  assert.equal(refetches(trimmed({ ...feedForm(was), zh: 't2s' }), was), false);
+  assert.equal(resubscription(was, true).zh_convert, 's2tw');
 });
 
 test('saving a title, folder, interval or full text never names the network, the address or the User-Agent', () => {
@@ -255,6 +268,7 @@ test('subscribe again: one request with the address, folder, route, title and ev
     proxy_id: 4,
     title: 'Mine',
     user_agent: 'Reader/1.0',
+    zh_convert: null,
     fulltext: true,
     interval: 5400,
     enabled: false,
@@ -269,6 +283,7 @@ test('subscribe again: one request with the address, folder, route, title and ev
     proxy_id: null,
     title: null,
     user_agent: null,
+    zh_convert: null,
     fulltext: false,
     interval: null,
     enabled: true,
