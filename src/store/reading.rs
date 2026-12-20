@@ -1,9 +1,11 @@
 //! Reader queries: entry lists with keyset pagination, flags, counters.
 
+use crate::zh::Zh;
 use base64::Engine as _;
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
@@ -266,6 +268,62 @@ pub fn get(conn: &Connection, id: i64) -> anyhow::Result<Option<EntryDetail>> {
             })
         })
         .optional()?)
+}
+
+/// How the reader converts Chinese text (docs/design.md §5.8): the global setting and the feeds that name their own.
+/// The stored entries never change; this is applied to what a query returned.
+#[derive(Debug, Clone, Default)]
+pub struct ZhRules {
+    global: Zh,
+    feeds: HashMap<i64, Zh>,
+}
+
+impl ZhRules {
+    /// `global` is the `zh_convert` setting, which the caller has usually loaded already.
+    pub fn load(conn: &Connection, global: Zh) -> anyhow::Result<Self> {
+        let mut st = conn.prepare_cached("SELECT id, zh_convert FROM feeds WHERE zh_convert IS NOT NULL")?;
+        let feeds = st
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+            .filter_map(|row| match row {
+                Ok((id, raw)) => Zh::parse(&raw).map(|z| Ok((id, z))),
+                Err(e) => Some(Err(e)),
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self { global, feeds })
+    }
+
+    pub fn of(&self, feed_id: i64) -> Zh {
+        self.feeds.get(&feed_id).copied().unwrap_or(self.global)
+    }
+
+    pub fn summary(&self, e: &mut EntrySummary) {
+        let zh = self.of(e.feed_id);
+        if zh == Zh::Off {
+            return;
+        }
+        replace(&mut e.title, |s| zh.text(s));
+        if let Some(summary) = &mut e.summary_text {
+            replace(summary, |s| zh.text(s));
+        }
+    }
+
+    pub fn detail(&self, e: &mut EntryDetail) {
+        self.summary(&mut e.summary);
+        let zh = self.of(e.summary.feed_id);
+        if zh == Zh::Off {
+            return;
+        }
+        for html in [&mut e.content_html, &mut e.full_html].into_iter().flatten() {
+            replace(html, |s| zh.html(s));
+        }
+    }
+}
+
+/// Put the converted text in place when the conversion produced a new one.
+fn replace(s: &mut String, convert: impl FnOnce(&str) -> Cow<'_, str>) {
+    if let Cow::Owned(new) = convert(s) {
+        *s = new;
+    }
 }
 
 /// Set read/starred flags; `false` if the entry does not exist.

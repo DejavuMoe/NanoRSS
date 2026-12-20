@@ -1,13 +1,18 @@
 // The General page's form, and its way to and from what the server stores.
 
-import type { Settings } from '../api/types';
+import type { Settings, ZhConvert } from '../api/types';
 
 /**
  * Minutes instead of seconds, the default proxy as the dropdown's value ('' is a direct connection), '' for a
  * User-Agent that is not set. It has no `default_proxy_id` on purpose: a form is not `Settings`, so it cannot be
  * turned into a form a second time (that divided the interval by 60 again when a change was discarded).
  */
-export type SettingsForm = Omit<Settings, 'default_proxy_id' | 'default_user_agent' | 'user_agent'> & { proxy: string; user_agent: string };
+export type SettingsForm = Omit<Settings, 'default_proxy_id' | 'default_user_agent' | 'user_agent' | 'zh_convert'> & {
+  proxy: string;
+  user_agent: string;
+  /** the dropdown's value: one of `ZhConvert` */
+  zh_convert: string;
+};
 
 export function settingsForm(s: Settings): SettingsForm {
   // `default_user_agent` is the server's to say: it is shown, never sent
@@ -23,6 +28,7 @@ export function settingsPatch(f: SettingsForm): Omit<Settings, 'default_user_age
     default_interval: Number(f.default_interval) * 60,
     default_proxy_id: proxy ? Number(proxy) : null,
     user_agent: f.user_agent.trim() || null,
+    zh_convert: f.zh_convert as ZhConvert,
   };
 }
 

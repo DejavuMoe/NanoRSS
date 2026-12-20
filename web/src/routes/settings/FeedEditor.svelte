@@ -10,7 +10,7 @@
   import { latest } from '../../lib/model/async.ts';
   import { feedForm, feedPatch, followsSave, hasProblem, intervalFixed, intervalFor, moved, testBody, trimmed } from '../../lib/model/feeds.ts';
   import { busy, IDLE, type EditorOp } from '../../lib/model/ops.ts';
-  import { folderOptions, networkOptions } from '../../lib/options';
+  import { feedZhOptions, folderOptions, networkOptions } from '../../lib/options';
   import { data } from '../../lib/stores/data.svelte';
   import { announce, arm, armed, flash, toast } from '../../lib/ui.svelte';
   import { Validator } from '../../lib/validate.svelte';
@@ -231,6 +231,9 @@
         />
       </div>
     </Field>
+    <Field id="ef-zh" label={tr('简繁转换')} hint={tr('阅读时转换，不改动保存的原文')}
+      ><Dropdown id="ef-zh" options={feedZhOptions()} bind:value={ed.zh} /></Field
+    >
     <div class="formgrid__wide">
       <Field id="ef-ua" label="User-Agent" hint={tr('留空则跟随默认设置')} error={v.errors['ef-ua']}>
         <input

@@ -16,6 +16,7 @@ mod store;
 #[cfg(test)]
 mod testutil;
 mod web;
+mod zh;
 
 use std::process::ExitCode;
 use std::sync::Arc;

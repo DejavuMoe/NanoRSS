@@ -8,7 +8,7 @@
   import { known } from '../../lib/model/drafts.ts';
   import { createLoad } from '../../lib/model/load.ts';
   import { mergeSettings, settingsForm, settingsPatch, type SettingsForm } from '../../lib/model/settings.ts';
-  import type { Opt } from '../../lib/options';
+  import { zhOptions, type Opt } from '../../lib/options';
   import { data } from '../../lib/stores/data.svelte';
   import { drafts } from '../../lib/stores/drafts.svelte';
   import { Task } from '../../lib/task.svelte';
@@ -150,6 +150,9 @@
     </SwitchRow>
     <Srow id="g-page" label={tr('每页文章数')} error={v.errors['g-page']}>
       <NumInput id="g-page" unit={tr('篇')} min="10" max="100" required bind:value={s.page_size} />
+    </Srow>
+    <Srow id="g-zh" label={tr('简繁转换')} hint={tr('阅读时转换标题和正文，不改动保存的原文；订阅可以单独设置')}>
+      <Dropdown id="g-zh" options={zhOptions()} bind:value={s.zh_convert} />
     </Srow>
   </Group>
   <Group title={tr('抓取')}>
