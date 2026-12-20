@@ -71,6 +71,9 @@
   const activeEntry = $derived(activeId == null ? null : (entries.find(activeId) ?? (entryId === activeId ? entries.detailOf(entryId) : null)));
   // the open entry shows its full text
   const full = $derived(!!entries.detailOf(entryId)?.full_html && entries.showFull);
+  // translation on request: the kept one of the body that is shown, while it is switched on
+  const canTranslate = $derived((data.settings?.translate_provider ?? 'off') !== 'off');
+  const translation = $derived(entries.showTr ? entries.translationOf(entries.detailOf(entryId)) : null);
 
   // Never keep `'markall'` armed invisibly while `.pane--list` is hidden (Focus Mode or phone article view).
   $effect(() => {
@@ -272,6 +275,12 @@
             if (done) announce(entries.full.is === 'failed' ? tr('无法抓取全文') : full ? tr('已抓取全文') : tr('已显示订阅原文'));
           });
         return;
+      case 'translate':
+        if (entry && canTranslate)
+          void entries.toggleTranslation().then((done) => {
+            if (done) announce(entries.tr.is === 'failed' ? tr('无法翻译') : translation ? tr('已显示译文') : tr('已显示原文'));
+          });
+        return;
       case 'mark-all-read':
         return markAll();
       case 'reload':
@@ -361,5 +370,11 @@
     fullBusy={entries.full.is === 'fetching'}
     fullError={entries.full.is === 'failed' ? errorLead(entries.full.error) : null}
     onfull={() => act('fulltext')}
+    {canTranslate}
+    {translation}
+    trBusy={entries.tr.is === 'translating'}
+    trError={entries.tr.is === 'failed' ? errorLead(entries.tr.error) : null}
+    ontranslate={() => act('translate')}
+    onretranslate={() => void entries.toggleTranslation(true)}
   />
 </main>

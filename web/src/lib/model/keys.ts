@@ -11,6 +11,7 @@ export type Action =
   | 'toggle-star'
   | 'zen'
   | 'fulltext'
+  | 'translate'
   | 'mark-all-read'
   | 'reload'
   | 'go-unread'
@@ -28,6 +29,7 @@ const SINGLE: Record<string, Action> = {
   Enter: 'open',
   f: 'zen',
   d: 'fulltext',
+  t: 'translate',
   v: 'open-original',
   m: 'toggle-read',
   s: 'toggle-star',

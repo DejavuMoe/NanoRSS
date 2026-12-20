@@ -13,6 +13,8 @@
 //!   deadline for the whole chain; request headers but `Accept` and
 //!   `User-Agent` are dropped once a hop leaves the original origin. The
 //!   decompressed body is capped while streaming.
+//! * A request with a body (a translation API's POST) follows no redirect at
+//!   all: its body and credentials reach the checked URL or nothing.
 
 mod addr;
 mod resolver;
@@ -23,7 +25,7 @@ pub mod ua;
 pub use addr::{Cidr, DEFAULT_PORTS, Denied, MAX_URL_LEN, Policy};
 
 use reqwest::header::{self, HeaderMap, HeaderValue};
-use reqwest::{Client, StatusCode};
+use reqwest::{Client, Method, StatusCode};
 use resolver::{GuardedResolver, Lookup};
 use std::collections::HashMap;
 use std::fmt;
@@ -136,6 +138,10 @@ enum BodyCap {
 #[derive(Debug, Clone)]
 pub struct Request {
     pub url: Url,
+    method: Method,
+    /// Sent with a POST. A request with a body never follows a redirect: the body (and its credentials) go to
+    /// the URL that was checked, or nowhere.
+    body: Option<Vec<u8>>,
     /// Extra headers (conditional GET, Accept, Authorization, ...). All of
     /// them but `Accept` are dropped as soon as a redirect leaves the original
     /// origin.
@@ -148,7 +154,21 @@ pub struct Request {
 
 impl Request {
     pub fn get(url: Url) -> Self {
-        Self { url, headers: HeaderMap::new(), user_agent: None, cap: BodyCap::Default }
+        Self {
+            url,
+            method: Method::GET,
+            body: None,
+            headers: HeaderMap::new(),
+            user_agent: None,
+            cap: BodyCap::Default,
+        }
+    }
+
+    /// A POST of `body` as JSON. A redirect in answer is [`Error::RedirectRefused`].
+    pub fn post_json(url: Url, body: Vec<u8>) -> Self {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json; charset=utf-8"));
+        Self { url, method: Method::POST, body: Some(body), headers, user_agent: None, cap: BodyCap::Default }
     }
 
     /// Use this `User-Agent`. `None`, or a value no header can carry, keeps
@@ -189,6 +209,8 @@ pub enum Error {
     Denied(Denied),
     TooManyRedirects,
     BadRedirect,
+    /// A request with a body was answered with a redirect, which is never followed.
+    RedirectRefused,
     BodyTooLarge {
         limit: usize,
     },
@@ -204,6 +226,7 @@ impl fmt::Display for Error {
             Self::Denied(d) => write!(f, "blocked: {d}"),
             Self::TooManyRedirects => write!(f, "more than {MAX_REDIRECTS} redirects"),
             Self::BadRedirect => f.write_str("redirect without a valid Location"),
+            Self::RedirectRefused => f.write_str("answered with a redirect, which is not followed for this request"),
             Self::BodyTooLarge { limit } => write!(f, "response body larger than {limit} bytes"),
             Self::Timeout => f.write_str("timed out"),
             Self::Proxy(m) => write!(f, "proxy configuration: {m}"),
@@ -271,8 +294,8 @@ impl SafeHttp {
         Ok(client)
     }
 
-    /// One request and its redirects, all within [`Options::timeout`].
-    pub async fn get(&self, route: Route<'_>, req: Request) -> Result<Fetched, Error> {
+    /// One request and its redirects (a GET's; a POST follows none), all within [`Options::timeout`].
+    pub async fn send(&self, route: Route<'_>, req: Request) -> Result<Fetched, Error> {
         let deadline = tokio::time::Instant::now() + self.opts.timeout;
         tokio::time::timeout_at(deadline, self.follow(route, req)).await.map_err(|_| Error::Timeout)?
     }
@@ -299,9 +322,16 @@ impl SafeHttp {
             {
                 return Err(Error::Denied(Denied::ProxyHost));
             }
-            let resp = client.get(url.clone()).headers(extra.clone()).send().await.map_err(classify)?;
+            let mut builder = client.request(req.method.clone(), url.clone()).headers(extra.clone());
+            if let Some(body) = &req.body {
+                builder = builder.body(body.clone());
+            }
+            let resp = builder.send().await.map_err(classify)?;
             let status = resp.status();
             if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
+                if req.body.is_some() {
+                    return Err(Error::RedirectRefused);
+                }
                 if hops == MAX_REDIRECTS {
                     return Err(Error::TooManyRedirects);
                 }

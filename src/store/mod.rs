@@ -18,6 +18,7 @@ pub mod reading;
 #[cfg(test)]
 mod scale_tests;
 pub mod settings;
+pub mod translations;
 
 use anyhow::{Context, anyhow};
 use rusqlite::{Connection, Transaction, TransactionBehavior};

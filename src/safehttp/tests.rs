@@ -113,7 +113,7 @@ async fn socks5_resolves_locally_and_sends_only_the_checked_ip() {
     )
     .unwrap();
     let spec = socks_proxy(ProxyScheme::Socks5, proxy);
-    let got = http.get(Route::Proxy(&spec), Request::get(url("http://feed.test/rss"))).await.unwrap();
+    let got = http.send(Route::Proxy(&spec), Request::get(url("http://feed.test/rss"))).await.unwrap();
     assert_eq!(got.status, StatusCode::OK);
     assert_eq!(got.body, b"ok");
     assert_eq!(seen.recv().await.unwrap(), Target::Ip("93.184.215.14:80".parse().unwrap()));
@@ -130,7 +130,7 @@ async fn socks5_refuses_names_resolving_to_private_addresses() {
     .unwrap();
     let spec = socks_proxy(ProxyScheme::Socks5, proxy);
     for target in ["http://evil.test/", "http://mixed.test/", "http://127.0.0.1/", "http://[::1]/"] {
-        let err = http.get(Route::Proxy(&spec), Request::get(url(target))).await.unwrap_err();
+        let err = http.send(Route::Proxy(&spec), Request::get(url(target))).await.unwrap_err();
         assert!(matches!(err, Error::Denied(_)), "{target}: {err:?}");
     }
     assert!(seen.try_recv().is_err(), "no CONNECT may reach the proxy");
@@ -146,11 +146,11 @@ async fn socks5h_leaves_resolution_to_the_proxy() {
     )
     .unwrap();
     let spec = socks_proxy(ProxyScheme::Socks5h, proxy);
-    let got = http.get(Route::Proxy(&spec), Request::get(url("http://evil.test/"))).await.unwrap();
+    let got = http.send(Route::Proxy(&spec), Request::get(url("http://evil.test/"))).await.unwrap();
     assert_eq!(got.body, b"ok");
     assert_eq!(seen.recv().await.unwrap(), Target::Domain("evil.test".into(), 80));
     // URL-level checks still apply on remote-DNS routes.
-    let err = http.get(Route::Proxy(&spec), Request::get(url("http://127.0.0.1/"))).await.unwrap_err();
+    let err = http.send(Route::Proxy(&spec), Request::get(url("http://127.0.0.1/"))).await.unwrap_err();
     assert!(matches!(err, Error::Denied(_)), "{err:?}");
 }
 
@@ -165,13 +165,13 @@ async fn proxy_host_exemption_never_covers_targets() {
     .unwrap();
     let spec = ProxySpec { host: "sidecar.test".into(), ..socks_proxy(ProxyScheme::Socks5, proxy) };
     // The private proxy itself is reachable ...
-    http.get(Route::Proxy(&spec), Request::get(url("http://feed.test/rss"))).await.unwrap();
+    http.send(Route::Proxy(&spec), Request::get(url("http://feed.test/rss"))).await.unwrap();
     assert_eq!(seen.recv().await.unwrap(), Target::Ip("93.184.215.14:80".parse().unwrap()));
     // ... but its exempt name is not a fetchable target, on any scheme.
     for scheme in [ProxyScheme::Socks5, ProxyScheme::Socks5h] {
         let spec = ProxySpec { scheme, ..spec.clone() };
         for target in ["http://sidecar.test/", "https://SIDECAR.test./x"] {
-            let err = http.get(Route::Proxy(&spec), Request::get(url(target))).await.unwrap_err();
+            let err = http.send(Route::Proxy(&spec), Request::get(url(target))).await.unwrap_err();
             assert!(matches!(err, Error::Denied(Denied::ProxyHost)), "{target}: {err:?}");
         }
     }
@@ -189,7 +189,7 @@ async fn proxy_failure_is_an_error_not_a_direct_fallback() {
     )
     .unwrap();
     let spec = socks_proxy(ProxyScheme::Socks5, dead);
-    let err = http.get(Route::Proxy(&spec), Request::get(url("http://feed.test/"))).await.unwrap_err();
+    let err = http.send(Route::Proxy(&spec), Request::get(url("http://feed.test/"))).await.unwrap_err();
     assert!(matches!(err, Error::Http(_)), "{err:?}");
 }
 
@@ -212,7 +212,7 @@ async fn direct_refuses_private_destinations() {
         "http://localhost/",
         "http://169.254.169.254/latest/meta-data/",
     ] {
-        let err = http.get(Route::Direct, Request::get(url(target))).await.unwrap_err();
+        let err = http.send(Route::Direct, Request::get(url(target))).await.unwrap_err();
         assert!(matches!(err, Error::Denied(_)), "{target}: {err:?}");
     }
 }
@@ -286,28 +286,40 @@ async fn fetches_and_follows_redirects() {
     let (http, port) = local().await;
     let base = format!("http://a.test:{port}");
 
-    let got = http.get(Route::Direct, Request::get(url(&format!("{base}/feed")))).await.unwrap();
+    let got = http.send(Route::Direct, Request::get(url(&format!("{base}/feed")))).await.unwrap();
     assert_eq!(got.status, StatusCode::OK);
     assert_eq!(got.body, b"<rss/>");
     assert_eq!(got.headers.get("etag").unwrap(), "\"v1\"");
     assert!(!got.permanent_redirect);
 
-    let got = http.get(Route::Direct, Request::get(url(&format!("{base}/old2")))).await.unwrap();
+    let got = http.send(Route::Direct, Request::get(url(&format!("{base}/old2")))).await.unwrap();
     assert_eq!(got.url.path(), "/feed");
     assert!(got.permanent_redirect, "308 then 301 are both permanent");
 
-    let got = http.get(Route::Direct, Request::get(url(&format!("{base}/temp")))).await.unwrap();
+    let got = http.send(Route::Direct, Request::get(url(&format!("{base}/temp")))).await.unwrap();
     assert_eq!(got.url.path(), "/feed");
     assert!(!got.permanent_redirect, "a 302 in the chain makes it temporary");
 
-    let err = http.get(Route::Direct, Request::get(url(&format!("{base}/loop")))).await.unwrap_err();
+    let err = http.send(Route::Direct, Request::get(url(&format!("{base}/loop")))).await.unwrap_err();
     assert!(matches!(err, Error::TooManyRedirects), "{err:?}");
 
-    let err = http.get(Route::Direct, Request::get(url(&format!("{base}/nolocation")))).await.unwrap_err();
+    let err = http.send(Route::Direct, Request::get(url(&format!("{base}/nolocation")))).await.unwrap_err();
     assert!(matches!(err, Error::BadRedirect), "{err:?}");
 
-    let err = http.get(Route::Direct, Request::get(url(&format!("{base}/escape")))).await.unwrap_err();
+    let err = http.send(Route::Direct, Request::get(url(&format!("{base}/escape")))).await.unwrap_err();
     assert!(matches!(err, Error::Denied(_)), "redirect hops are re-checked: {err:?}");
+}
+
+#[tokio::test]
+async fn a_post_never_follows_a_redirect() {
+    let (http, port) = local().await;
+    let post = |p: &str| Request::post_json(url(&format!("http://a.test:{port}{p}")), b"{\"q\":1}".to_vec());
+    let got = http.send(Route::Direct, post("/feed")).await.unwrap();
+    assert_eq!(got.status, StatusCode::OK);
+    for path in ["/temp", "/old2", "/cross"] {
+        let err = http.send(Route::Direct, post(path)).await.unwrap_err();
+        assert!(matches!(err, Error::RedirectRefused), "{path}: {err:?}");
+    }
 }
 
 #[tokio::test]
@@ -318,9 +330,9 @@ async fn headers_are_dropped_on_cross_origin_redirects() {
         req.headers.insert(header::AUTHORIZATION, "Bearer secret".parse().unwrap());
         req
     };
-    let same = http.get(Route::Direct, with_auth("/echo")).await.unwrap();
+    let same = http.send(Route::Direct, with_auth("/echo")).await.unwrap();
     assert_eq!(same.body, b"auth=true");
-    let cross = http.get(Route::Direct, with_auth("/cross")).await.unwrap();
+    let cross = http.send(Route::Direct, with_auth("/cross")).await.unwrap();
     assert_eq!(cross.url.host_str(), Some("b.test"));
     assert_eq!(cross.body, b"auth=false");
 }
@@ -331,19 +343,19 @@ async fn a_request_can_name_its_user_agent() {
     let at = |path: &str| url(&format!("http://a.test:{port}{path}"));
     let sent = |body: Vec<u8>| String::from_utf8(body).unwrap();
 
-    let default = http.get(Route::Direct, Request::get(at("/ua"))).await.unwrap();
+    let default = http.send(Route::Direct, Request::get(at("/ua"))).await.unwrap();
     assert_eq!(sent(default.body), ua::default());
 
     // Its own name replaces the default one, and stays when a redirect leaves the origin.
     for path in ["/ua", "/cross-ua"] {
         let req = Request::get(at(path)).with_user_agent(Some("Reader/2.0 (+https://reader.test)"));
-        let own = http.get(Route::Direct, req).await.unwrap();
+        let own = http.send(Route::Direct, req).await.unwrap();
         assert_eq!(sent(own.body), "Reader/2.0 (+https://reader.test)", "{path}");
     }
 
     // A value no header can carry is not sent: the default stays.
     for bad in [Some("a\r\nX-Injected: 1"), None] {
-        let kept = http.get(Route::Direct, Request::get(at("/ua")).with_user_agent(bad)).await.unwrap();
+        let kept = http.send(Route::Direct, Request::get(at("/ua")).with_user_agent(bad)).await.unwrap();
         assert_eq!(sent(kept.body), ua::default(), "{bad:?}");
     }
 }
@@ -352,7 +364,8 @@ async fn a_request_can_name_its_user_agent() {
 async fn body_limits_apply_after_decompression() {
     let (http, port) = local().await;
     for path in ["/big", "/bomb"] {
-        let err = http.get(Route::Direct, Request::get(url(&format!("http://a.test:{port}{path}")))).await.unwrap_err();
+        let err =
+            http.send(Route::Direct, Request::get(url(&format!("http://a.test:{port}{path}")))).await.unwrap_err();
         assert!(matches!(err, Error::BodyTooLarge { limit: 1024 }), "{path}: {err:?}");
     }
 }
@@ -362,23 +375,23 @@ async fn a_request_can_ask_for_less_of_the_body() {
     let (http, port) = local().await;
     let big = || Request::get(url(&format!("http://a.test:{port}/big")));
     // a tighter limit than the client's, or only the start of the body
-    let err = http.get(Route::Direct, big().with_max_body(100)).await.unwrap_err();
+    let err = http.send(Route::Direct, big().with_max_body(100)).await.unwrap_err();
     assert!(matches!(err, Error::BodyTooLarge { limit: 100 }), "{err:?}");
     let strict = big().truncated_at(50).with_max_body(100);
-    assert!(matches!(http.get(Route::Direct, strict).await, Err(Error::BodyTooLarge { limit: 100 })));
-    let head = http.get(Route::Direct, big().truncated_at(100)).await.unwrap();
+    assert!(matches!(http.send(Route::Direct, strict).await, Err(Error::BodyTooLarge { limit: 100 })));
+    let head = http.send(Route::Direct, big().truncated_at(100)).await.unwrap();
     assert_eq!(head.body, vec![b'x'; 100]);
     // never more than the client allows
-    let err = http.get(Route::Direct, big().with_max_body(1 << 20)).await.unwrap_err();
+    let err = http.send(Route::Direct, big().with_max_body(1 << 20)).await.unwrap_err();
     assert!(matches!(err, Error::BodyTooLarge { limit: 1024 }), "{err:?}");
-    let head = http.get(Route::Direct, big().truncated_at(1 << 20)).await.unwrap();
+    let head = http.send(Route::Direct, big().truncated_at(1 << 20)).await.unwrap();
     assert_eq!(head.body.len(), 1024);
 }
 
 #[tokio::test]
 async fn slow_servers_time_out() {
     let (http, port) = local_with(Options { timeout: Duration::from_millis(200), ..opts() }).await;
-    let err = http.get(Route::Direct, Request::get(url(&format!("http://a.test:{port}/slow")))).await.unwrap_err();
+    let err = http.send(Route::Direct, Request::get(url(&format!("http://a.test:{port}/slow")))).await.unwrap_err();
     assert!(matches!(err, Error::Timeout), "{err:?}");
 }
 
@@ -395,7 +408,7 @@ async fn cross_origin_redirects_keep_accept_and_drop_the_rest() {
     ] {
         req.headers.insert(name, value.parse().unwrap());
     }
-    let got = http.get(Route::Direct, req).await.unwrap();
+    let got = http.send(Route::Direct, req).await.unwrap();
     assert_eq!(
         String::from_utf8(got.body).unwrap(),
         "accept=application/rss+xml;authorization=-;if-none-match=-;if-modified-since=-;cookie=-"
@@ -406,7 +419,7 @@ async fn cross_origin_redirects_keep_accept_and_drop_the_rest() {
 #[tokio::test]
 async fn redirect_fragments_are_dropped() {
     let (http, port) = local().await;
-    let got = http.get(Route::Direct, Request::get(url(&format!("http://a.test:{port}/frag")))).await.unwrap();
+    let got = http.send(Route::Direct, Request::get(url(&format!("http://a.test:{port}/frag")))).await.unwrap();
     assert_eq!(got.url.as_str(), format!("http://a.test:{port}/feed"));
     assert!(got.permanent_redirect);
 }
@@ -414,7 +427,7 @@ async fn redirect_fragments_are_dropped() {
 #[tokio::test]
 async fn long_error_pages_keep_their_status() {
     let (http, port) = local().await;
-    let got = http.get(Route::Direct, Request::get(url(&format!("http://a.test:{port}/busy")))).await.unwrap();
+    let got = http.send(Route::Direct, Request::get(url(&format!("http://a.test:{port}/busy")))).await.unwrap();
     assert_eq!(got.status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(got.headers.get("retry-after").unwrap(), "120");
     assert_eq!(got.body.len(), 1024, "cut to the limit, not refused");
@@ -445,9 +458,9 @@ async fn one_deadline_covers_the_whole_redirect_chain() {
     let policy = Policy { allow_cidrs: vec!["127.0.0.0/8".parse().unwrap()], allow_ports: vec![port] };
     let opts = Options { timeout: Duration::from_millis(300), ..opts() };
     let http = SafeHttp::with_lookup(policy, opts, lookup(&[("a.test", "127.0.0.1")])).unwrap();
-    let one = http.get(Route::Direct, Request::get(url(&format!("http://a.test:{port}/3")))).await.unwrap();
+    let one = http.send(Route::Direct, Request::get(url(&format!("http://a.test:{port}/3")))).await.unwrap();
     assert_eq!(one.body, b"done");
-    let err = http.get(Route::Direct, Request::get(url(&format!("http://a.test:{port}/0")))).await.unwrap_err();
+    let err = http.send(Route::Direct, Request::get(url(&format!("http://a.test:{port}/0")))).await.unwrap_err();
     assert!(matches!(err, Error::Timeout), "{err:?}");
 }
 
@@ -486,7 +499,7 @@ async fn http_proxies_carry_requests_redirects_and_credentials() {
     let http = SafeHttp::with_lookup(Policy::default(), opts(), lookup(&[("localhost", "127.0.0.1")])).unwrap();
     let spec =
         ProxySpec { username: Some("u".into()), password: Some("p".into()), ..socks_proxy(ProxyScheme::Http, addr) };
-    let got = http.get(Route::Proxy(&spec), Request::get(url("http://feeds.example/old"))).await.unwrap();
+    let got = http.send(Route::Proxy(&spec), Request::get(url("http://feeds.example/old"))).await.unwrap();
     assert_eq!(got.body, b"via-proxy");
     assert_eq!(got.url.as_str(), "http://feeds.example/feed");
     let first = seen.recv().await.unwrap();
@@ -500,14 +513,14 @@ async fn http_proxies_carry_requests_redirects_and_credentials() {
 
     // A password without a user name is still sent.
     let spec = ProxySpec { id: 2, username: None, password: Some("p".into()), ..socks_proxy(ProxyScheme::Http, addr) };
-    http.get(Route::Proxy(&spec), Request::get(url("http://feeds.example/feed"))).await.unwrap();
+    http.send(Route::Proxy(&spec), Request::get(url("http://feeds.example/feed"))).await.unwrap();
     let head = seen.recv().await.unwrap();
     // base64(":p")
     assert_eq!(header(&head, "proxy-authorization"), Some("Basic OnA="), "{head}");
 
     // No credentials, none sent.
     let spec = ProxySpec { id: 3, ..socks_proxy(ProxyScheme::Http, addr) };
-    http.get(Route::Proxy(&spec), Request::get(url("http://feeds.example/feed"))).await.unwrap();
+    http.send(Route::Proxy(&spec), Request::get(url("http://feeds.example/feed"))).await.unwrap();
     assert_eq!(header(&seen.recv().await.unwrap(), "proxy-authorization"), None);
 }
 

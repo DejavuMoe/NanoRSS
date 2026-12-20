@@ -45,7 +45,7 @@ const TABLES: [BuiltinConfig; 6] = [
 ];
 
 /// Elements whose text is code or literal input, never prose.
-const VERBATIM: [&str; 4] = ["code", "pre", "kbd", "samp"];
+pub(crate) const VERBATIM: [&str; 4] = ["code", "pre", "kbd", "samp"];
 
 impl Zh {
     pub const ALL: [Self; 7] = [Self::Off, Self::S2t, Self::S2tw, Self::S2twp, Self::S2hk, Self::T2s, Self::Tw2sp];
@@ -151,7 +151,7 @@ fn push_text(out: &mut String, text: &str, verbatim: usize, cc: &OpenCC) {
 
 /// Length of the markup starting at `s[0] == '<'`: a comment up to its `-->`, a tag up to the `>` that is not
 /// inside a quoted attribute value. Unterminated markup runs to the end (and is copied, not converted).
-fn tag_len(s: &str) -> usize {
+pub(crate) fn tag_len(s: &str) -> usize {
     if s.starts_with("<!--") {
         return s.find("-->").map_or(s.len(), |end| end + 3);
     }
@@ -169,7 +169,7 @@ fn tag_len(s: &str) -> usize {
 }
 
 /// The element name of a tag and whether it closes one; `None` for comments, doctypes and stray `<`.
-fn tag_name(tag: &str) -> Option<(&str, bool)> {
+pub(crate) fn tag_name(tag: &str) -> Option<(&str, bool)> {
     let body = tag.strip_prefix('<')?;
     let (body, closing) = match body.strip_prefix('/') {
         Some(rest) => (rest, true),

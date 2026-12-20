@@ -352,7 +352,20 @@ impl Fetcher {
             Err(e) => return Ok(Err(e)),
         };
         let route = spec.as_ref().map_or(Route::Direct, Route::Proxy);
-        Ok(self.http.get(route, req).await.map_err(|e| e.to_string()))
+        Ok(self.http.send(route, req).await.map_err(|e| e.to_string()))
+    }
+
+    /// The proxy of the global default route, for requests that are no feed's (translation): `Ok(None)` is direct;
+    /// a default proxy that is gone or unusable is the error, never a direct connection.
+    pub async fn default_proxy(&self) -> anyhow::Result<Result<Option<ProxySpec>, String>> {
+        let (pid, row) = self
+            .store
+            .read(|c| {
+                let settings = Settings::load(c)?;
+                resolve_proxy(c, ProxyRoute::Inherit, &settings)
+            })
+            .await?;
+        Ok(self.proxy_spec(pid, row.as_ref()))
     }
 
     /// The proxy for a resolved route. Misconfiguration is an error, never a
@@ -414,7 +427,7 @@ impl Fetcher {
         let result = match self.prepare(&ctx) {
             Ok((spec, req)) => {
                 let route = spec.as_ref().map_or(Route::Direct, Route::Proxy);
-                self.http.get(route, req).await.map_err(|e| Failure::new(e.to_string(), None))
+                self.http.send(route, req).await.map_err(|e| Failure::new(e.to_string(), None))
             }
             Err(f) => Err(f),
         };

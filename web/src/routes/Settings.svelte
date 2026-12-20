@@ -25,6 +25,7 @@
   import Opml from './settings/Opml.svelte';
   import Proxies from './settings/Proxies.svelte';
   import Public from './settings/Public.svelte';
+  import Translation from './settings/Translation.svelte';
 
   // `needs`: the shared data the section cannot work without. When one of them could not be read, the section
   // says so in its place, with Retry; the other sections and the reader are not affected.
@@ -45,6 +46,7 @@
       [
         ['proxies', '代理', 'globe', Proxies, ['proxies']],
         ['general', '通用', 'settings', General, ['settings', 'proxies']],
+        ['translation', '翻译', 'languages', Translation, ['settings']],
         ['account', '账户', 'user', Account, []],
       ],
     ],

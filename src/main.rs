@@ -15,6 +15,7 @@ mod secret;
 mod store;
 #[cfg(test)]
 mod testutil;
+mod translate;
 mod web;
 mod zh;
 
@@ -244,10 +245,19 @@ fn serve() -> anyhow::Result<()> {
         fetcher.spawn();
         let github = github::GitHub::new(store.clone(), fetcher.clone(), github::Endpoints::default());
         github.spawn();
+        // Translation has a client of its own: its allowlist, a longer deadline, and answers that are no feed.
+        let translate_policy = config.translate_policy();
+        if !translate_policy.allow_cidrs.is_empty() {
+            let ranges = translate_policy.allow_cidrs.iter().map(ToString::to_string).collect::<Vec<_>>();
+            tracing::info!(allow_cidrs = ?ranges, "translation policy");
+        }
+        let translate_http = Arc::new(safehttp::SafeHttp::new(translate_policy, translate::options())?);
+        let translator =
+            translate::Translator::new(store.clone(), translate_http, fetcher.clone(), translate::Endpoints::default());
 
         let hasher = auth::Hasher::with_strength(config.password_hash);
-        let state =
-            web::AppState::new(config.clone(), store.clone(), fetcher, github, hasher, kek_source, setup_token);
+        let services = web::Services { fetcher, github, translator };
+        let state = web::AppState::new(config.clone(), store.clone(), services, hasher, kek_source, setup_token);
         tracing::info!(listen = %config.listen, base_url = %config.base_url, "listening");
 
         let app = web::router(state).into_make_service_with_connect_info::<std::net::SocketAddr>();
