@@ -320,7 +320,7 @@
             <span class="meter" aria-hidden="true"><i style:width="{Math.min(100, (u.chars / FREE) * 100)}%"></i></span>
           {:else}
             <span class="srow__label"
-              >{tr('{service}：本月输入 {in} / 输出 {out} token', { service: SERVICE[u.provider], in: u.tokens_in, out: u.tokens_out })}</span
+              >{tr('{service}：本月输入 {in} / 输出 {out} token', { service: PROVIDERS.find(([id]) => id === u.provider)?.[1] ?? u.provider, in: u.tokens_in, out: u.tokens_out })}</span
             >
             <span class="srow__hint">{tr('服务商在回答里报告的数，失败的请求也计入；费用以服务商账单为准')}</span>
           {/if}
