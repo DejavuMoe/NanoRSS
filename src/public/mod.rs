@@ -7,7 +7,7 @@
 #[cfg(test)]
 mod tests;
 
-use crate::store::collections::{Collection, PublicEntry, PublicFeed, ShowContent};
+use crate::store::collections::{Collection, PublicEntry, PublicFeed, PublicTranslation, ShowContent, TrMode};
 use quick_xml::escape::escape;
 use std::borrow::Cow;
 use std::fmt::Write as _;
@@ -119,6 +119,15 @@ impl Lang {
         }
     }
 
+    /// `[marker, label]`: the word that says an entry is a machine translation, and the label over a translated
+    /// body set after the original.
+    fn tr_text(self) -> [&'static str; 2] {
+        match self {
+            Self::ZhCn => ["机器翻译", "译文 · 机器翻译"],
+            Self::En => ["Machine translated", "Translation \u{b7} machine translated"],
+        }
+    }
+
     /// Full date and time of an entry's own page, in UTC and saying so.
     fn stamp(self, secs: i64) -> String {
         let (y, m, d) = civil(secs.div_euclid(86_400));
@@ -186,7 +195,11 @@ fn capacity(v: &View<'_>, escaped: usize) -> usize {
                 ShowContent::Summary => e.summary_text.as_ref().map_or(0, String::len),
                 ShowContent::Full => body_len(e) * escaped / 100,
             };
-            ENTRY_MARKUP + text + body
+            // A translation shown next to the original, at most as long again.
+            let tr = e.translation.as_ref().map_or(0, |t| {
+                t.title.as_ref().map_or(0, String::len) + t.html.as_ref().or(t.summary.as_ref()).map_or(0, String::len)
+            });
+            ENTRY_MARKUP + text + body + tr
         })
         .sum();
     PAGE_MARKUP + per_entry
@@ -200,6 +213,94 @@ fn body_len(e: &PublicEntry) -> usize {
 /// Markup around the entries of a page or feed, and around one entry, in bytes (a little over what they take).
 const PAGE_MARKUP: usize = 6 * 1024;
 const ENTRY_MARKUP: usize = 768;
+
+/// A body as an output shows it.
+#[derive(Clone, Copy)]
+enum Shown<'a> {
+    /// Sanitised HTML.
+    Html(&'a str),
+    /// Plain text (a summary).
+    Text(&'a str),
+}
+
+impl<'a> Shown<'a> {
+    fn as_str(self) -> &'a str {
+        match self {
+            Self::Html(s) | Self::Text(s) => s,
+        }
+    }
+
+    /// As HTML: text is escaped into a paragraph.
+    fn html(self) -> Cow<'a, str> {
+        match self {
+            Self::Html(h) => Cow::Borrowed(h),
+            Self::Text(t) => Cow::Owned(format!("<p>{}</p>", escape(t))),
+        }
+    }
+}
+
+/// The original body `show` asks for: the content in full mode (else the summary), the summary in summary mode.
+fn body(show: ShowContent, e: &PublicEntry) -> Option<Shown<'_>> {
+    match show {
+        ShowContent::Title => None,
+        ShowContent::Summary => e.summary_text.as_deref().map(Shown::Text),
+        ShowContent::Full => {
+            e.content_html.as_deref().map(Shown::Html).or_else(|| e.summary_text.as_deref().map(Shown::Text))
+        }
+    }
+}
+
+/// The translated body in the place of [`body`], when the entry has one.
+fn tr_body(show: ShowContent, e: &PublicEntry) -> Option<(Shown<'_>, &PublicTranslation)> {
+    let t = e.translation.as_ref()?;
+    let shown = match show {
+        ShowContent::Title => None,
+        ShowContent::Full if e.content_html.is_some() => t.html.as_deref().map(Shown::Html),
+        _ => t.summary.as_deref().map(Shown::Text),
+    }?;
+    Some((shown, t))
+}
+
+/// The translated title, when the entry has one.
+fn tr_title(e: &PublicEntry) -> Option<(&str, &PublicTranslation)> {
+    let t = e.translation.as_ref()?;
+    Some((t.title.as_deref()?, t))
+}
+
+/// A feed's text, with the language to mark it with where it is the translation's.
+type Part<'a> = (Cow<'a, str>, Option<&'a str>);
+
+/// An entry's title and body in a feed (the body as HTML or not), each with the language of the translation where
+/// it is one. Bilingual: the title is "original / translation" (a feed title is one plain string), the body the
+/// original, a rule and the translation in its language (as text: the two, a blank line apart).
+fn feed_parts<'a>(mode: TrMode, show: ShowContent, e: &'a PublicEntry) -> (Part<'a>, Option<(bool, Part<'a>)>) {
+    let title = match (mode, tr_title(e)) {
+        (TrMode::Replace, Some((t, tr))) => (Cow::Borrowed(t), Some(tr.lang.as_str())),
+        (TrMode::Bilingual, Some((t, _))) if !e.title.trim().is_empty() => {
+            (Cow::Owned(format!("{} / {t}", e.title)), None)
+        }
+        (TrMode::Bilingual, Some((t, tr))) => (Cow::Borrowed(t), Some(tr.lang.as_str())),
+        _ => (Cow::Borrowed(e.title.as_str()), None),
+    };
+    let original = body(show, e);
+    let body = match (mode, tr_body(show, e), original) {
+        (TrMode::Replace, Some((b, tr)), _) => {
+            Some((matches!(b, Shown::Html(_)), (Cow::Borrowed(b.as_str()), Some(tr.lang.as_str()))))
+        }
+        (TrMode::Bilingual, Some((Shown::Text(t), _)), Some(Shown::Text(o))) => {
+            Some((false, (Cow::Owned(format!("{o}\n\n{t}")), None)))
+        }
+        (TrMode::Bilingual, Some((b, tr)), Some(o)) => {
+            let lang = escape(tr.lang.as_str());
+            Some((
+                true,
+                (Cow::Owned(format!("<div>{}</div>\n<hr>\n<div lang=\"{lang}\">{}</div>", o.html(), b.html())), None),
+            ))
+        }
+        (_, _, o) => o.map(|o| (matches!(o, Shown::Html(_)), (Cow::Borrowed(o.as_str()), None))),
+    };
+    (title, body)
+}
 
 fn entry_updated(e: &PublicEntry) -> i64 {
     e.updated_at.or(e.published_at).unwrap_or(e.sort_at)
@@ -518,10 +619,29 @@ fn source(out: &mut String, v: &View<'_>, e: &PublicEntry, class: &str) {
     }
 }
 
+/// ` lang="{tag}"` of a translated part, or nothing.
+fn lang_attr(lang: Option<&str>) -> String {
+    lang.map(|l| format!(" lang=\"{}\"", escape(l))).unwrap_or_default()
+}
+
+/// A list row's body: a summary, or (full mode) the content. `class` is added to the element's own class.
+fn row_body(out: &mut String, shown: Shown<'_>, lang: Option<&str>, class: &str) {
+    let lang = lang_attr(lang);
+    // HTML here was sanitized with ammonia before storage (docs/design.md §5.4); text is escaped.
+    let _ = match shown {
+        Shown::Text(t) => writeln!(out, "<p class=\"row__sum{class}\" dir=\"auto\"{lang}>{}</p>", escape(t)),
+        Shown::Html(h) => writeln!(out, "<div class=\"row__content{class}\" dir=\"auto\"{lang}>{h}</div>"),
+    };
+}
+
 /// One entry: time column, then source and author, title, and the summary or
 /// content `show_content` asks for. The title opens the entry's own page, or
-/// (titles only) the original in a new tab.
+/// (titles only) the original in a new tab. With translations (docs/design.md §7.3): replaced, or the original and
+/// then the translation; either way the source line says it is a machine translation.
 fn row(out: &mut String, v: &View<'_>, e: &PublicEntry, untitled: &str) {
+    let mode = v.collection.settings.translate_page;
+    let (tt, tb) = (tr_title(e), tr_body(v.show(), e));
+    let replace = mode == TrMode::Replace;
     let stamp = rfc3339(e.sort_at);
     let _ = write!(
         out,
@@ -533,14 +653,21 @@ fn row(out: &mut String, v: &View<'_>, e: &PublicEntry, untitled: &str) {
     if let Some(a) = &e.author {
         let _ = write!(out, "<span class=\"row__by\" dir=\"auto\">{}</span>", escape(a.as_str()));
     }
+    if tt.is_some() || tb.is_some() {
+        let _ = write!(out, "<span class=\"mt\">{}</span>", v.lang.tr_text()[0]);
+    }
     out.push_str("</p>\n");
-    let blank = e.title.trim().is_empty();
-    let et = if blank { untitled.into() } else { escape(e.title.as_str()) };
-    out.push_str(if blank {
-        "<h3 class=\"row__title row__title--none\">"
+    let (title, lang) = match tt {
+        Some((t, tr)) if replace => (t, Some(tr.lang.as_str())),
+        _ => (e.title.as_str(), None),
+    };
+    let blank = title.trim().is_empty();
+    let et = if blank { untitled.into() } else { escape(title) };
+    if blank {
+        out.push_str("<h3 class=\"row__title row__title--none\">");
     } else {
-        "<h3 class=\"row__title\" dir=\"auto\">"
-    });
+        let _ = write!(out, "<h3 class=\"row__title\" dir=\"auto\"{}>", lang_attr(lang));
+    }
     match (v.entry_url(e), link(e)) {
         (Some(own), _) => {
             let _ = write!(out, "<a href=\"{}\">{et}</a>", escape(own));
@@ -551,22 +678,21 @@ fn row(out: &mut String, v: &View<'_>, e: &PublicEntry, untitled: &str) {
         (None, None) => out.push_str(&et),
     }
     out.push_str("</h3>\n");
-    // Written only where it is shown: no throwaway string per row.
-    let summary = |out: &mut String| {
-        if let Some(s) = &e.summary_text {
-            let _ = writeln!(out, "<p class=\"row__sum\" dir=\"auto\">{}</p>", escape(s.as_str()));
-        }
-    };
-    match v.show() {
-        ShowContent::Title => {}
-        ShowContent::Summary => summary(out),
-        // Sanitized with ammonia before storage (docs/design.md §5.4).
-        ShowContent::Full => match &e.content_html {
-            Some(h) => {
-                let _ = writeln!(out, "<div class=\"row__content\" dir=\"auto\">{h}</div>");
+    if mode == TrMode::Bilingual
+        && let Some((t, tr)) = tt
+    {
+        let _ = writeln!(out, "<p class=\"row__tr\" dir=\"auto\"{}>{}</p>", lang_attr(Some(&tr.lang)), escape(t));
+    }
+    match (tb, body(v.show(), e)) {
+        (Some((b, tr)), _) if replace => row_body(out, b, Some(&tr.lang), ""),
+        (tb, original) => {
+            if let Some(o) = original {
+                row_body(out, o, None, "");
             }
-            None => summary(out),
-        },
+            if let Some((b, tr)) = tb {
+                row_body(out, b, Some(&tr.lang), " tr-block");
+            }
+        }
     }
     out.push_str("</div>\n</li>\n");
 }
@@ -580,9 +706,19 @@ pub fn entry_html(v: &View<'_>, e: &PublicEntry, newer: Option<&PublicEntry>, ol
     let home = escape(v.home());
     let [_, _, _, untitled, ..] = v.lang.text();
     let [nav_label, prev_label, next_label, none_label] = v.lang.entry_text();
-    let blank = e.title.trim().is_empty();
-    let et = if blank { untitled.into() } else { escape(e.title.as_str()) };
-    let mut out = String::with_capacity(PAGE_MARKUP + 2 * ENTRY_MARKUP + 2 * e.title.len() + body_len(e));
+    let [mt, tr_label] = v.lang.tr_text();
+    let mode = c.translate_page;
+    let replace = mode == TrMode::Replace;
+    let (tt, tb) = (tr_title(e), tr_body(v.show(), e));
+    // Replaced: the translated title stands for the entry (its heading, the page title, the pager).
+    let shown_title = |e: &PublicEntry| match tr_title(e) {
+        Some((t, tr)) if replace => (t.to_owned(), Some(tr.lang.clone())),
+        _ => (e.title.clone(), None),
+    };
+    let (title, lang) = shown_title(e);
+    let blank = title.trim().is_empty();
+    let et = if blank { untitled.into() } else { escape(title.as_str()) };
+    let mut out = String::with_capacity(PAGE_MARKUP + 2 * ENTRY_MARKUP + 2 * e.title.len() + 2 * body_len(e));
     v.open(&mut out, &format!("{et} · {name}"));
     let _ = writeln!(
         out,
@@ -594,25 +730,36 @@ pub fn entry_html(v: &View<'_>, e: &PublicEntry, newer: Option<&PublicEntry>, ol
     out.push_str("<p class=\"entry__src\">");
     source(&mut out, v, e, "entry__feed");
     out.push_str("</p>\n");
-    out.push_str(if blank {
-        "<h1 class=\"entry__title entry__title--none\">"
-    } else if title_width(&e.title) >= LONG_TITLE {
-        "<h1 class=\"entry__title entry__title--long\" dir=\"auto\">"
+    let lang = lang_attr(lang.as_deref());
+    if blank {
+        out.push_str("<h1 class=\"entry__title entry__title--none\">");
+    } else if title_width(&title) >= LONG_TITLE {
+        let _ = write!(out, "<h1 class=\"entry__title entry__title--long\" dir=\"auto\"{lang}>");
     } else {
-        "<h1 class=\"entry__title\" dir=\"auto\">"
-    });
+        let _ = write!(out, "<h1 class=\"entry__title\" dir=\"auto\"{lang}>");
+    }
     match link(e) {
         Some(u) => {
             let _ = write!(out, "<a href=\"{}\" {OUT}>{et}</a>", escape(u));
         }
         None => out.push_str(&et),
     }
-    out.push_str("</h1>\n<p class=\"entry__meta\">");
+    out.push_str("</h1>\n");
+    if mode == TrMode::Bilingual
+        && let Some((t, tr)) = tt
+    {
+        let _ = writeln!(out, "<p class=\"entry__tr\" dir=\"auto\"{}>{}</p>", lang_attr(Some(&tr.lang)), escape(t));
+    }
+    out.push_str("<p class=\"entry__meta\">");
     if let Some(a) = &e.author {
         let _ = write!(out, "<span dir=\"auto\">{}</span>", escape(a.as_str()));
     }
     let at = e.published_at.unwrap_or(e.sort_at).clamp(0, MAX_RFC3339);
     let _ = write!(out, "<time datetime=\"{}\">{}</time>", rfc3339(at), v.lang.stamp(at));
+    // A translated body set after the original carries its own label; anything else translated is said here.
+    if (replace && (tt.is_some() || tb.is_some())) || (mode == TrMode::Bilingual && tt.is_some() && tb.is_none()) {
+        let _ = write!(out, "<span class=\"mt\">{mt}</span>");
+    }
     if let Some(u) = link(e)
         && let Some(host) = url::Url::parse(u).ok().and_then(|p| p.host_str().map(str::to_owned))
     {
@@ -620,27 +767,39 @@ pub fn entry_html(v: &View<'_>, e: &PublicEntry, newer: Option<&PublicEntry>, ol
             write!(out, "<a class=\"entry__orig\" href=\"{}\" {OUT}>{}{ICON_EXTERNAL}</a>", escape(u), escape(&host));
     }
     out.push_str("</p>\n</header>\n");
-    let summary = || e.summary_text.as_deref().map(|s| std::borrow::Cow::Owned(format!("<p>{}</p>", escape(s))));
-    let body = match v.show() {
-        ShowContent::Title => None,
-        ShowContent::Summary => summary(),
-        // Sanitized with ammonia before storage (docs/design.md §5.4).
-        ShowContent::Full => e.content_html.as_deref().map(std::borrow::Cow::Borrowed).or_else(summary),
-    };
-    if let Some(b) = body {
-        let _ = writeln!(out, "<div class=\"prose\" dir=\"auto\">{b}</div>");
+    // Sanitized with ammonia before storage (docs/design.md §5.4); text is escaped.
+    match (tb, body(v.show(), e)) {
+        (Some((b, tr)), _) if replace => {
+            let _ = writeln!(out, "<div class=\"prose\" dir=\"auto\"{}>{}</div>", lang_attr(Some(&tr.lang)), b.html());
+        }
+        (tb, original) => {
+            if let Some(o) = original {
+                let _ = writeln!(out, "<div class=\"prose\" dir=\"auto\">{}</div>", o.html());
+            }
+            if let Some((b, tr)) = tb {
+                let _ = writeln!(
+                    out,
+                    "<section class=\"prose tr-block\" dir=\"auto\"{} aria-labelledby=\"tr\">\
+                     <span class=\"tr-label\" id=\"tr\">{tr_label}</span>{}</section>",
+                    lang_attr(Some(&tr.lang)),
+                    b.html()
+                );
+            }
+        }
     }
     let _ = writeln!(out, "<nav class=\"pager\" aria-label=\"{nav_label}\">");
     for (n, dir, label) in [(newer, "prev", prev_label), (older, "next", next_label)] {
         let label = if dir == "prev" { format!("{ICON_LEFT}{label}") } else { format!("{label}{ICON_RIGHT}") };
         match n {
             Some(n) => {
-                let t = if n.title.trim().is_empty() { untitled.into() } else { escape(n.title.as_str()) };
+                let (nt, nl) = shown_title(n);
+                let t = if nt.trim().is_empty() { untitled.into() } else { escape(nt.as_str()) };
                 let _ = writeln!(
                     out,
                     "<a class=\"pager__link pager__link--{dir}\" href=\"{home}/{}\"><span class=\"pager__label\">{label}</span>\
-                     <span class=\"pager__title\" dir=\"auto\">{t}</span></a>",
-                    entry_key(n)
+                     <span class=\"pager__title\" dir=\"auto\"{}>{t}</span></a>",
+                    entry_key(n),
+                    lang_attr(nl.as_deref())
                 );
             }
             None => {
@@ -689,9 +848,12 @@ pub fn rss(v: &View<'_>) -> String {
     let _ = writeln!(out, "<description>{}</description>", xml(c.description.as_deref().unwrap_or(&c.title)));
     let _ = writeln!(out, "<lastBuildDate>{}</lastBuildDate>", rfc822(v.updated()));
     out.push_str("<generator>NanoRSS</generator>\n");
+    let mode = c.translate_feeds;
     for e in v.entries {
+        // RSS 2.0 has no per-item language: a translation is only in the text.
+        let ((title, _), body) = feed_parts(mode, v.show(), e);
         out.push_str("<item>\n");
-        let _ = writeln!(out, "<title>{}</title>", xml(e.title.as_str()));
+        let _ = writeln!(out, "<title>{}</title>", xml(&title));
         if let Some(u) = link(e) {
             let _ = writeln!(out, "<link>{}</link>", xml(u));
         }
@@ -699,7 +861,7 @@ pub fn rss(v: &View<'_>) -> String {
         if let Some(at) = e.published_at {
             let _ = writeln!(out, "<pubDate>{}</pubDate>", rfc822(at));
         }
-        if let Some(text) = description(v.show(), e) {
+        if let Some((_, (text, _))) = &body {
             let _ = writeln!(out, "<description>{}</description>", xml(text));
         }
         if let Some(site) = v.site_url(&e.source) {
@@ -709,15 +871,6 @@ pub fn rss(v: &View<'_>) -> String {
     }
     out.push_str("</channel>\n</rss>\n");
     out
-}
-
-/// RSS `<description>`: plain summary or sanitized HTML, by `show_content`.
-fn description(show: ShowContent, e: &PublicEntry) -> Option<&str> {
-    match show {
-        ShowContent::Title => None,
-        ShowContent::Summary => e.summary_text.as_deref(),
-        ShowContent::Full => e.content_html.as_deref().or(e.summary_text.as_deref()),
-    }
 }
 
 // ---- Atom 1.0 ----
@@ -737,10 +890,14 @@ pub fn atom(v: &View<'_>) -> String {
     let _ = writeln!(out, "<link rel=\"self\" type=\"application/atom+xml\" href=\"{home}/feed.atom\"/>");
     let _ = writeln!(out, "<author><name>{title}</name></author>");
     out.push_str("<generator>NanoRSS</generator>\n");
+    let mode = c.translate_feeds;
+    // `xml:lang` goes on the very elements that hold a translation (docs/design.md §7.3).
+    let lang = |l: Option<&str>| l.map(|l| format!(" xml:lang=\"{}\"", xml(l))).unwrap_or_default();
     for e in v.entries {
+        let ((title, title_lang), body) = feed_parts(mode, v.show(), e);
         out.push_str("<entry>\n");
         let _ = writeln!(out, "<id>{}</id>", item_id(e));
-        let _ = writeln!(out, "<title type=\"text\">{}</title>", xml(e.title.as_str()));
+        let _ = writeln!(out, "<title type=\"text\"{}>{}</title>", lang(title_lang), xml(&title));
         if let Some(u) = link(e) {
             let _ = writeln!(out, "<link rel=\"alternate\" href=\"{}\"/>", xml(u));
         }
@@ -751,14 +908,14 @@ pub fn atom(v: &View<'_>) -> String {
         if let Some(a) = &e.author {
             let _ = writeln!(out, "<author><name>{}</name></author>", xml(a.as_str()));
         }
-        match (v.show(), &e.content_html, &e.summary_text) {
-            (ShowContent::Full, Some(h), _) => {
-                let _ = writeln!(out, "<content type=\"html\">{}</content>", xml(h.as_str()));
+        match &body {
+            Some((true, (h, l))) => {
+                let _ = writeln!(out, "<content type=\"html\"{}>{}</content>", lang(*l), xml(h));
             }
-            (ShowContent::Summary | ShowContent::Full, _, Some(s)) => {
-                let _ = writeln!(out, "<summary type=\"text\">{}</summary>", xml(s.as_str()));
+            Some((false, (t, l))) => {
+                let _ = writeln!(out, "<summary type=\"text\"{}>{}</summary>", lang(*l), xml(t));
             }
-            _ => {}
+            None => {}
         }
         out.push_str("<source>");
         let _ = write!(out, "<title>{}</title>", xml(e.source.title.as_str()));
@@ -792,12 +949,16 @@ struct JsonItems<'a>(&'a View<'a>);
 impl serde::Serialize for JsonItems<'_> {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         let v = self.0;
+        let mode = v.collection.settings.translate_feeds;
         s.collect_seq(v.entries.iter().map(|e| {
+            let ((title, title_lang), body) = feed_parts(mode, v.show(), e);
+            // An item has one language: given only when everything it shows is the translation.
+            let language = title_lang.filter(|_| body.as_ref().is_none_or(|(_, (_, l))| l.is_some()));
             // One of content_html / content_text is required.
-            let (content_html, content_text) = match (v.show(), &e.content_html, &e.summary_text) {
-                (ShowContent::Full, Some(h), _) => (Some(h.as_str()), None),
-                (ShowContent::Summary | ShowContent::Full, _, Some(s)) => (None, Some(s.as_str())),
-                _ => (None, Some(e.title.as_str())),
+            let (content_html, content_text) = match body {
+                Some((true, (h, _))) => (Some(h), None),
+                Some((false, (t, _))) => (None, Some(t)),
+                None => (None, Some(title.clone())),
             };
             JsonItem {
                 nanorss: JsonExtension {
@@ -809,7 +970,8 @@ impl serde::Serialize for JsonItems<'_> {
                 date_modified: e.updated_at.map(rfc3339),
                 date_published: e.published_at.map(rfc3339),
                 id: item_id(e),
-                title: &e.title,
+                language,
+                title,
                 url: link(e),
             }
         }))
@@ -823,15 +985,17 @@ struct JsonItem<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     authors: Option<[JsonAuthor<'a>; 1]>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    content_html: Option<&'a str>,
+    content_html: Option<Cow<'a, str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    content_text: Option<&'a str>,
+    content_text: Option<Cow<'a, str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     date_modified: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     date_published: Option<String>,
     id: String,
-    title: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    language: Option<&'a str>,
+    title: Cow<'a, str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     url: Option<&'a str>,
 }

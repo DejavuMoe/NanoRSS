@@ -229,6 +229,19 @@ a.row__feed:hover { color: var(--ink); text-decoration: underline; text-underlin
 .prose table { display: block; overflow-x: auto; font-size: var(--fs-sm); border-collapse: collapse; }
 .prose th, .prose td { padding: var(--s2) var(--s3); border-bottom: 1px solid var(--line); text-align: left; }
 
+/* translations (docs/design.md §7.3). "Machine translated": a quiet word in the source line or the meta line */
+.mt { flex: none; color: var(--ink-3); font-size: var(--fs-xs); font-weight: 400; white-space: nowrap; }
+.row__src .mt::before {
+  content: ""; display: inline-block; width: 1px; height: 0.625rem; margin-right: var(--s2); background: var(--line-strong);
+}
+/* bilingual: the translated title under the original, one step quieter */
+.row__tr { margin-top: 2px; color: var(--ink-2); font-size: var(--fs-sm); font-weight: 500; line-height: 1.45; overflow-wrap: anywhere; }
+.entry__tr { margin-top: var(--s2); color: var(--ink-2); font-size: var(--fs-lg); font-weight: 500; line-height: var(--lh-tight); text-wrap: balance; overflow-wrap: anywhere; }
+/* bilingual: the translated body after the original, set apart by a rule (and on an entry's page, a label) */
+.tr-block { margin-top: var(--s3); padding-top: var(--s3); border-top: 1px dashed var(--line); }
+.prose.tr-block { margin-top: var(--s10); padding-top: var(--s6); }
+.tr-label { display: block; color: var(--ink-3); font-family: var(--sans); font-size: var(--fs-sm); font-weight: 500; letter-spacing: 0.02em; }
+
 /* previous / next: the app reader's cards */
 .pager { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s3); margin-top: var(--s12); padding-top: var(--s6); border-top: 1px solid var(--line); }
 .pager__link {

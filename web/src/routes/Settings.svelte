@@ -40,7 +40,7 @@
         ['opml', 'OPML', 'file-up', Opml, []],
       ],
     ],
-    ['分享', [['public', '公开页面', 'share', Public, ['feeds', 'folders']]]],
+    ['分享', [['public', '公开页面', 'share', Public, ['feeds', 'folders', 'settings']]]],
     [
       '系统',
       [

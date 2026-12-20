@@ -943,7 +943,7 @@ html:has(.savebar.is-dirty) { scroll-padding-bottom: calc(var(--control-h) + var
 }
 .srow--link .srow__label { font-size: var(--fs-sm); }
 .srow--link.is-off { color: var(--ink-3); }
-.srow--link.is-off .srow__label { color: var(--ink-3); }
+.srow.is-off .srow__label { color: var(--ink-3); }
 .srow__url { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); font-family: var(--mono); font-size: var(--fs-xs); }
 .srow--link.is-off .srow__url { color: var(--ink-3); }
 .srow__url--none { font-family: var(--sans); }

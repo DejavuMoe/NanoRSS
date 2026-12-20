@@ -16,6 +16,10 @@ fn collection(show: ShowContent, hide_source_urls: bool) -> Collection {
             publish_opml: true,
             publish_feeds: true,
             max_items: 50,
+            zh_convert: crate::store::collections::PublicZh::Off,
+            translate_page: crate::store::collections::TrMode::Off,
+            translate_feeds: crate::store::collections::TrMode::Off,
+            translate_fields: crate::store::collections::TrFields::Both,
         },
         feed_ids: vec![1],
         folder_ids: vec![],
@@ -42,6 +46,7 @@ fn entries() -> Vec<PublicEntry> {
             updated_at: Some(1_700_000_200),
             sort_at: 1_700_000_100,
             source: source.clone(),
+            translation: None,
         },
         PublicEntry {
             identity: "ffeeddccbbaa99887766554433221100".into(),
@@ -54,6 +59,7 @@ fn entries() -> Vec<PublicEntry> {
             updated_at: None,
             sort_at: 1_699_999_000,
             source,
+            translation: None,
         },
     ]
 }
@@ -650,4 +656,84 @@ fn public_home_is_escaped_in_markup() {
         assert!(doc.contains("a&amp;b"));
         assert!(!doc.contains("a&b"));
     }
+}
+
+fn translated(show: ShowContent, page: TrMode, feeds: TrMode) -> (Collection, Vec<PublicEntry>) {
+    let mut c = collection(show, true);
+    c.settings.translate_page = page;
+    c.settings.translate_feeds = feeds;
+    let mut e = entries();
+    e[0].translation = Some(crate::store::collections::PublicTranslation {
+        lang: "zh-Hans".into(),
+        title: Some("第一 <i>".into()),
+        html: (show == ShowContent::Full).then(|| "<p>全文 <em>译文</em></p>".into()),
+        summary: (show == ShowContent::Summary).then(|| "摘要 <script>x</script>".into()),
+    });
+    (c, e)
+}
+
+#[test]
+fn translations_replace_or_follow_the_original() {
+    // Replaced: the translation alone, in its language, said to be a machine translation.
+    let (c, e) = translated(ShowContent::Summary, TrMode::Replace, TrMode::Off);
+    let page = html(&view(&c, &e));
+    assert!(page.contains("<h3 class=\"row__title\" dir=\"auto\" lang=\"zh-Hans\">"), "{page}");
+    assert!(page.contains("第一 &lt;i&gt;") && !page.contains("First"), "{page}");
+    assert!(page.contains("lang=\"zh-Hans\">摘要 &lt;script&gt;x&lt;/script&gt;</p>"), "{page}");
+    assert_eq!(page.matches("<span class=\"mt\">机器翻译</span>").count(), 1, "{page}");
+
+    // Bilingual: the original, then the translation; text is escaped on both sides.
+    let (c, e) = translated(ShowContent::Summary, TrMode::Bilingual, TrMode::Bilingual);
+    let page = html(&view(&c, &e));
+    let (orig, tr) = (page.find("Plain summary &lt;b&gt;").unwrap(), page.find("摘要 &lt;script&gt;").unwrap());
+    assert!(orig < tr && page.contains("<p class=\"row__tr\" dir=\"auto\" lang=\"zh-Hans\">第一 &lt;i&gt;</p>"));
+    assert!(page.contains("class=\"row__sum tr-block\""), "{page}");
+    let rss = rss(&view(&c, &e));
+    assert!(rss.contains("<title>First &lt;script&gt;alert(1)&lt;/script&gt; / 第一 &lt;i&gt;</title>"), "{rss}");
+    assert!(rss.contains("Plain summary &lt;b&gt;not bold&lt;/b&gt;\n\n摘要 &lt;script&gt;"), "{rss}");
+    let parsed: serde_json::Value = serde_json::from_str(&json(&view(&c, &e))).unwrap();
+    assert_eq!(parsed["items"][0]["content_text"], "Plain summary <b>not bold</b>\n\n摘要 <script>x</script>");
+    assert!(parsed["items"][0].get("language").is_none());
+    assert!(parsed["items"][1].get("language").is_none() && parsed["items"][1]["title"] == "Second");
+
+    // Full mode: the translated block keeps the content's styles; no rule without a translated body.
+    let (c, mut e) = translated(ShowContent::Full, TrMode::Bilingual, TrMode::Bilingual);
+    let page = html(&view(&c, &e));
+    assert!(page.contains(
+        "<div class=\"row__content tr-block\" dir=\"auto\" lang=\"zh-Hans\"><p>全文 <em>译文</em></p></div>"
+    ));
+    let feed = atom(&view(&c, &e));
+    assert!(
+        feed.contains(&*xml("<div><p>Full <em>content</em></p></div>\n<hr>\n<div lang=\"zh-Hans\"><p>全文")),
+        "{feed}"
+    );
+    e[0].translation.as_mut().unwrap().html = None;
+    let page = html(&view(&c, &e));
+    assert!(!page.contains("tr-block") && page.contains("row__tr"), "{page}");
+    assert!(!atom(&view(&c, &e)).contains("&lt;hr&gt;"));
+}
+
+#[test]
+fn entry_pages_say_which_title_stands_for_an_entry() {
+    let (c, e) = translated(ShowContent::Full, TrMode::Replace, TrMode::Off);
+    let page = entry_html(&view(&c, &[]), &e[0], None, Some(&e[0]));
+    assert!(page.contains("<title>第一 &lt;i&gt; · Reads &lt;&amp;&gt;</title>"), "{page}");
+    assert!(page.contains("<h1 class=\"entry__title\" dir=\"auto\" lang=\"zh-Hans\">"), "{page}");
+    assert!(
+        page.contains("<span class=\"pager__title\" dir=\"auto\" lang=\"zh-Hans\">第一 &lt;i&gt;</span>"),
+        "{page}"
+    );
+    assert!(page.contains("<span class=\"mt\">机器翻译</span>") && !page.contains("tr-label"), "{page}");
+
+    // Bilingual: the original stands for the entry; the translated body carries its own label.
+    let (c, mut e) = translated(ShowContent::Full, TrMode::Bilingual, TrMode::Off);
+    let page = entry_html(&view(&c, &[]), &e[0], None, Some(&e[0]));
+    assert!(page.contains("<title>First &lt;script&gt;alert(1)&lt;/script&gt; · Reads"), "{page}");
+    assert!(page.contains("<p class=\"entry__tr\" dir=\"auto\" lang=\"zh-Hans\">第一 &lt;i&gt;</p>"), "{page}");
+    assert!(page.contains("<span class=\"tr-label\" id=\"tr\">译文 · 机器翻译</span><p>全文"), "{page}");
+    assert!(!page.contains("class=\"mt\"") && !page.contains("pager__title\" dir=\"auto\" lang"), "{page}");
+    // A translated title alone is said to be a machine translation in the meta line.
+    e[0].translation.as_mut().unwrap().html = None;
+    let page = entry_html(&view(&c, &[]), &e[0], None, None);
+    assert!(page.contains("<span class=\"mt\">机器翻译</span>") && !page.contains("tr-block"), "{page}");
 }

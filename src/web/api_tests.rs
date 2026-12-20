@@ -2061,6 +2061,137 @@ async fn entries_are_translated_on_request() {
 }
 
 #[tokio::test]
+async fn public_pages_use_kept_translations_as_set() {
+    let api = Api::new().await;
+    let feed = api.subscribe("/tr", &["Hello"]).await;
+    let other = api.subscribe("/tr2", &["Other"]).await;
+    let entry = api.get(&format!("/entries?view=all&feed_id={feed}")).await.body["items"][0]["id"].as_i64().unwrap();
+    let translate = format!("/entries/{entry}/translation");
+    const AZURE: &str = "/translate?api-version=3.0&to=zh-Hans&textType=html";
+    let azure_calls = || api.heads.lock().unwrap().iter().filter(|h| path(h) == AZURE).count();
+    let answer = |items: &[&str]| {
+        let items: Vec<Value> = items.iter().map(|t| json!({"translations": [{"text": t, "to": "zh-Hans"}]})).collect();
+        resp("200 OK", "Content-Type: application/json\r\n", json!(items).to_string().as_bytes())
+    };
+    api.patch("/settings", json!({"translate_provider": "azure"})).await;
+    api.put("/translation/keys/azure", json!({"key": "secret-key-1234"})).await;
+    api.serve(AZURE, answer(&["你好", "<p>你好正文 &lt;b&gt;</p>"]));
+    assert_eq!(api.post(&translate, json!({})).await.status, StatusCode::OK);
+
+    let r = api
+        .post(
+            "/collections",
+            json!({"title": "Picks", "enabled": true, "show_content": "full", "feed_ids": [feed, other]}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    let (zh, page_mode, feeds_mode, fields) =
+        (&r.body["zh_convert"], &r.body["translate_page"], &r.body["translate_feeds"], &r.body["translate_fields"]);
+    assert_eq!((zh, page_mode, feeds_mode, fields), (&json!("off"), &json!("off"), &json!("off"), &json!("both")));
+    let id = r.body["id"].as_i64().unwrap();
+    let home = format!("/p/{}", r.body["slug"].as_str().unwrap());
+    let (api_ref, home_ref) = (&api, &home);
+    let set = move |body: Value| async move { api_ref.patch(&format!("/collections/{id}"), body).await };
+    let get = move |file: &'static str| {
+        let path = if file.is_empty() { home_ref.clone() } else { format!("{home_ref}/{file}") };
+        async move { api_ref.public(&path, None).await.body }
+    };
+    for bad in [json!({"translate_page": "both"}), json!({"translate_fields": "all"}), json!({"zh_convert": "x2y"})] {
+        assert_eq!(set(bad.clone()).await.status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+
+    // Off by default: everything public is the original.
+    let usage = api.get("/translation").await.body["usage"].clone();
+    for file in ["", "feed.xml", "feed.atom", "feed.json"] {
+        let body = get(file).await;
+        assert!(body.contains("Hello") && !body.contains("你好"), "{file}: {body}");
+    }
+
+    // Replaced on the page, marked with its language and as a machine translation; the feeds stay original.
+    set(json!({"translate_page": "replace"})).await;
+    let page = get("").await;
+    assert!(page.contains("<h3 class=\"row__title\" dir=\"auto\" lang=\"zh-Hans\">"), "{page}");
+    assert!(page.contains("<p>你好正文 &lt;b&gt;</p>") && !page.contains("Hello body"), "{page}");
+    assert!(page.contains("<span class=\"mt\">Machine translated</span>"), "{page}");
+    assert!(
+        page.contains("Other") && page.matches("class=\"mt\"").count() == 1,
+        "untranslated entries stay as they are"
+    );
+    assert!(!get("feed.atom").await.contains("你好"));
+
+    // Bilingual feeds: one title "original / translation", the original body, a rule, the translation.
+    set(json!({"translate_feeds": "bilingual"})).await;
+    let atom = get("feed.atom").await;
+    assert!(atom.contains("<title type=\"text\">Hello / 你好</title>"), "{atom}");
+    assert!(!atom.contains("xml:lang"), "{atom}");
+    let json_feed: Value = serde_json::from_str(&get("feed.json").await).unwrap();
+    let item = json_feed["items"].as_array().unwrap().iter().find(|i| i["title"] == "Hello / 你好").unwrap().clone();
+    let html = item["content_html"].as_str().unwrap();
+    assert!(html.contains("<p>Hello body</p>") && html.contains("<hr>\n<div lang=\"zh-Hans\"><p>你好正文"), "{html}");
+    assert!(item.get("language").is_none());
+
+    // Replaced feeds name the language on what holds the translation.
+    set(json!({"translate_feeds": "replace"})).await;
+    let atom = get("feed.atom").await;
+    assert!(atom.contains("<title type=\"text\" xml:lang=\"zh-Hans\">你好</title>"), "{atom}");
+    assert!(atom.contains("<content type=\"html\" xml:lang=\"zh-Hans\">"), "{atom}");
+    let json_feed: Value = serde_json::from_str(&get("feed.json").await).unwrap();
+    assert!(json_feed["items"].as_array().unwrap().iter().any(|i| i["language"] == "zh-Hans" && i["title"] == "你好"));
+    // Titles only: the body stays original, so the item has no single language.
+    set(json!({"translate_fields": "title"})).await;
+    let json_feed: Value = serde_json::from_str(&get("feed.json").await).unwrap();
+    let item = json_feed["items"].as_array().unwrap().iter().find(|i| i["title"] == "你好").unwrap().clone();
+    assert!(item.get("language").is_none() && item["content_html"].as_str().unwrap().contains("Hello body"));
+    set(json!({"translate_fields": "both"})).await;
+
+    // A feed can keep its entries original everywhere public.
+    let r = api.patch(&format!("/feeds/{feed}"), json!({"public_translation": false})).await;
+    assert_eq!(r.body["public_translation"], false, "{:?}", r.body);
+    assert!(!get("").await.contains("你好") && !get("feed.json").await.contains("你好"));
+    api.patch(&format!("/feeds/{feed}"), json!({"public_translation": true})).await;
+    assert!(get("").await.contains("你好"));
+
+    // Public requests never reach the service nor count anything.
+    assert_eq!(azure_calls(), 1);
+    assert_eq!(api.get("/translation").await.body["usage"], usage);
+
+    // A translation the entry has outgrown is not public.
+    api.sql("UPDATE entries SET content_html = '<p>Changed body</p>' WHERE title = 'Hello'").await;
+    let page = get("").await;
+    assert!(page.contains("Changed body") && !page.contains("你好"), "{page}");
+
+    // A translation of the fetched full text: public output never shows full text, so it lends its title only
+    // where titles are all that is taken from it.
+    api.sql("UPDATE entries SET full_html = '<p>Full text secret</p>' WHERE title = 'Hello'").await;
+    api.serve(AZURE, answer(&["你好", "<p>全文译文</p>"]));
+    let r = api.post(&translate, json!({"body": "full"})).await;
+    assert_eq!(r.body["translation"]["body"], "full", "{:?}", r.body);
+    for file in ["", "feed.json"] {
+        let body = get(file).await;
+        assert!(!body.contains("你好") && !body.contains("全文译文") && !body.contains("Full text secret"), "{file}");
+    }
+    set(json!({"translate_fields": "title"})).await;
+    let page = get("").await;
+    assert!(page.contains("你好") && !page.contains("全文译文") && page.contains("Changed body"), "{page}");
+
+    // Translation turned off: no translation anywhere.
+    api.patch("/settings", json!({"translate_provider": "off"})).await;
+    assert!(!get("").await.contains("你好"));
+
+    // Chinese conversion of the original text: fixed, or as the reader converts.
+    api.sql("UPDATE entries SET title = '简体中文' WHERE title = 'Other'").await;
+    assert!(get("").await.contains("简体中文"));
+    set(json!({"zh_convert": "s2t"})).await;
+    assert!(get("feed.atom").await.contains("簡體中文"));
+    set(json!({"zh_convert": "follow"})).await;
+    assert!(get("").await.contains("简体中文"), "the reader converts nothing yet");
+    api.patch("/settings", json!({"zh_convert": "s2tw"})).await;
+    assert!(get("").await.contains("簡體中文"));
+    api.patch(&format!("/feeds/{other}"), json!({"zh_convert": "off"})).await;
+    assert!(get("").await.contains("简体中文"), "a feed's own setting wins");
+}
+
+#[tokio::test]
 async fn entries_are_translated_by_ai_services() {
     let api = Api::new().await;
     let feed = api.subscribe("/ai", &["Hello"]).await;

@@ -4,7 +4,7 @@
 use super::AppState;
 use super::auth::ClientIp;
 use crate::public::{self, Lang, View};
-use crate::store::collections::{self, Collection, PublicEntry, PublicFeed, ShowContent};
+use crate::store::collections::{self, Collection, Localize, PublicEntry, PublicFeed, ShowContent};
 use axum::body::Body;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -167,7 +167,8 @@ async fn entry(state: &AppState, slug: String, at: i64, ident: String, headers: 
             if col.settings.show_content == ShowContent::Title {
                 return Ok(None);
             }
-            Ok(collections::locate(c, col.id, col.settings.show_content, at, &ident, col.settings.max_items)?
+            let loc = Localize::load(c, &col.settings, col.settings.translate_page)?;
+            Ok(collections::locate(c, &loc, col.id, col.settings.show_content, at, &ident, col.settings.max_items)?
                 .map(|l| (col, l)))
         })
         .await;
@@ -205,17 +206,19 @@ async fn render(
         .store
         .read(move |c| -> anyhow::Result<Option<Loaded>> {
             let Some(col) = collections::published(c, &slug)? else { return Ok(None) };
+            let mode = if format == Format::Html { col.settings.translate_page } else { col.settings.translate_feeds };
+            let loc = || Localize::load(c, &col.settings, mode);
             let (entries, feeds) = match format {
                 Format::Html => {
                     let before = before.as_ref().map(|(at, id)| (*at, id.as_str()));
-                    (collections::html_page(c, &col, before, public::HTML_PAGE + 1)?, Vec::new())
+                    (collections::html_page(c, &loc()?, &col, before, public::HTML_PAGE + 1)?, Vec::new())
                 }
                 Format::Opml if !col.settings.publish_opml => return Ok(None),
                 Format::Opml => (Vec::new(), collections::feeds(c, col.id)?),
                 Format::Rss | Format::Atom | Format::Json if !col.settings.publish_feeds => return Ok(None),
                 _ => {
                     let show = col.settings.show_content;
-                    (collections::entries(c, col.id, show, None, col.settings.max_items as usize)?, Vec::new())
+                    (collections::entries(c, &loc()?, col.id, show, None, col.settings.max_items as usize)?, Vec::new())
                 }
             };
             Ok(Some((col, entries, feeds)))
