@@ -34,7 +34,7 @@ Dark theme, the phone layout, and a public page.
 - **GitHub repositories as feeds.** Type `owner/repo` to follow its Releases, Commits or Tags. An optional read-only token backfills history and tracks renames.
 - **Full-text extraction.** Many feeds only carry a summary. Fetch the full article from its own page with one click, or turn on automatic extraction per feed. The text is sanitised like any feed HTML and kept next to the feed's own content. It goes through `safehttp` and the feed's own network route.
 - **Simplified/Traditional Chinese conversion.** Read Simplified Chinese feeds in Traditional characters (Taiwan or Hong Kong variants, optionally with Taiwanese phrasing) or the other way round, globally or per feed. It uses OpenCC's tables and converts what the reader shows; the stored text never changes.
-- **Translation.** Press Translate in the reader to have the title and text translated into your target language by Azure Translator, and press it again for the original. The service is called only when you press it, never on its own. The translation is sanitised like feed HTML and kept, and you are told when the original changes after it. The key is stored encrypted and sent only to the service; Settings shows this month's usage. Public pages keep showing the original.
+- **Translation.** Press Translate in the reader to have the title and text translated into your target language by Azure Translator, an OpenAI-compatible API (OpenAI, DeepSeek, OpenRouter, a local Ollama…) or the Anthropic API, and press it again for the original. AI services get only the text: links, formatting and code stay on the server, so a model cannot add markup. The service is called only when you press it, never on its own. The translation is sanitised like feed HTML and kept, and you are told when the original changes after it. The key is stored encrypted and sent only to the service (an AI key only to the endpoint it was saved for, and only over https); Settings shows this month's characters and tokens. Public pages keep showing the original.
 - **Public page.** Pick feeds or folders and publish them at `/p/<slug>`:
   - a read-only web page with no JavaScript, where each article opens on a page of its own with previous / next links;
   - RSS, Atom and JSON Feed, plus optional OPML.
@@ -250,6 +250,7 @@ Environment variables (all prefixed `NANORSS_`):
 | `FETCH_ALLOW_CIDRS` | empty | Private ranges you allow fetching from (all private targets are refused by default) |
 | `FETCH_ALLOW_PORTS` | empty | Target ports allowed in addition to 80/443 |
 | `TRANSLATE_ALLOW_CIDRS` | empty | Private ranges translation requests may reach (refused by default; separate from `FETCH_ALLOW_CIDRS`) |
+| `TRANSLATE_ALLOW_PORTS` | empty | Ports beyond 80/443 translation requests may reach, such as Ollama's 11434 (separate from `FETCH_ALLOW_PORTS`) |
 | `LOG` / `LOG_FORMAT` | `info` / `text` | Log filter and format (`text` / `json`); `html5ever=error` is appended unless the filter names `html5ever` |
 
 Everything else lives in the web UI under **Settings → General**: default proxy, polling interval, retention, shortcuts, theme and language.
