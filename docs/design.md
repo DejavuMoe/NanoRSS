@@ -246,6 +246,7 @@ CREATE TABLE feeds (
   -- generation    INTEGER NOT NULL DEFAULT 0（0010 迁移）：每次新增订阅时分配，防止同秒删建后误写、误删
   -- config_rev    INTEGER NOT NULL DEFAULT 0（0009 迁移）：修改 URL/路由/UA/启停时递增，防在途抓取覆盖并发编辑
   -- public_salt   TEXT（0009 迁移）：改址/重定向/仓库改名时锁定原 URL，保公开页永久链接与 RSS guid 稳定
+  -- public_translation INTEGER NOT NULL DEFAULT 1（0014 迁移）：0 = 公开输出始终用原文，不用这个订阅的译文，见 §7.3
   created_at       INTEGER NOT NULL,
   updated_at       INTEGER NOT NULL,
   CHECK ((proxy_mode = 'proxy') = (proxy_id IS NOT NULL))
@@ -341,6 +342,9 @@ CREATE TABLE collections (
   created_at       INTEGER NOT NULL,
   updated_at       INTEGER NOT NULL
   -- 0003_publish_feeds.sql 追加：publish_feeds INTEGER NOT NULL DEFAULT 1
+  -- 0014_public_translation.sql 追加（§7.3）：zh_convert TEXT NOT NULL DEFAULT 'off'（'off' / 'follow' / OpenCC 配置）、
+  --   translate_page、translate_feeds TEXT NOT NULL DEFAULT 'off'（'off' / 'replace' / 'bilingual'）、
+  --   translate_fields TEXT NOT NULL DEFAULT 'both'（'title' / 'body' / 'both'）
 ) STRICT;
 CREATE TABLE collection_feeds (
   collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
@@ -489,7 +493,7 @@ safehttp.get(url, proxy, {If-None-Match, If-Modified-Since})
 - HTML 只转换标签之间的文字：标签名和属性（链接、图片地址）逐字节保留；`code`、`pre`、`kbd`、`samp` 内的文字不转换。输入是 §5.5 清洗后的 HTML，扫描器只需处理带引号的属性值和注释。被行内标签拆开的词按各段分别转换（`数<b>据</b>库` 不会变成「資料庫」）。纯 ASCII 文本直接跳过。
 - 实现：`ferrous-opencc`（纯 Rust，Apache-2.0，OpenCC 词典编译为 FST 嵌入二进制，只含简繁两个方向）。每种转换的词典链在**第一次被设置用到时**才构建（约 3–4 ms、约 1 MiB 堆）并常驻；没有开启转换的实例不构建任何词典，只多二进制体积（release 约 +2.2 MB，gzip 约 +0.7 MB）。选型实测见研究报告 §12.6（`zhhz` 初始化即占 37 MiB，不采用）。
 - 转换在读连接的 blocking 线程上执行；典型文章 1–4 ms，1 MiB 的极端正文约 80 ms。
-- 公开页面和公开订阅源目前一律输出原文；按集合细粒度开关是后续阶段的工作。
+- 公开页面和公开订阅源默认输出原文；每个集合可以单独选择转换方式（§7.3）。
 - 译文（§5.9）不再做简繁转换：目标语言本身已经区分简繁。
 
 ### 5.9 翻译（手动触发）
@@ -512,7 +516,7 @@ safehttp.get(url, proxy, {If-None-Match, If-Modified-Since})
   - 设置页在服务商或接口地址有未保存的修改时禁用保存密钥和测试，避免把密钥绑到还没生效的地址。
 - 失败：服务商拒绝（密钥无效、额度用完、限流等）→ 422 `translation_failed`，消息带服务商的错误码与说明；模型拒绝 → 422 `translation_refused`，回答被截断 → 422 `translation_truncated`，结构对不上 → 422 `translation_mismatch`；连不上、超时、被重定向 → 502 `translation_unreachable`。失败不写缓存、不计字符用量；AI 服务商报告的 token 照记（已经计费）。
 - 用量：`translate_usage` 按 UTC 自然月和服务商累计送出的字符数（标题 + 正文，按服务商计费口径估算），AI 服务商另记回答里报告的输入 / 输出 token（含失败的请求和连接测试）。设置页只对 Azure 对照免费层每月 200 万字符显示进度条，AI 服务商只显示数字。只是参考，以服务商账单为准。
-- 公开页面和公开订阅源目前只输出原文。第四阶段按集合开关：只展示已缓存且未过时的译文，访客不会触发翻译。
+- 公开页面和公开订阅源默认只输出原文；按集合打开后只使用已缓存、未过期的译文，访客不会触发翻译（§7.3）。
 
 ---
 
@@ -573,6 +577,25 @@ safehttp.get(url, proxy, {If-None-Match, If-Modified-Since})
 - 页脚：公开页面和管理端（设置导航底部、登录 / 初始化页底部）统一显示居中的 `Powered by [标志] NanoRSS`，链接到项目仓库；固定文案，不翻译。阅读侧栏不显示署名：每天使用的界面只放和阅读有关的东西。
 - 语言：HTML 页面的界面文字（标题、日期分组、翻页、空状态）按 `Accept-Language` 选择简体中文或英文（都不匹配时用英文），并加 `Vary: accept-language`；feed/OPML 输出与语言无关。
 - 管理界面：设置页目前只管理一个公开页面（“设置 → 公开页面”，即第一个集合）；数据模型与 API 仍支持多个集合。
+
+### 7.3 语言：简繁转换与译文
+Issue #65 的第四阶段。设计稿经本机 agy（Gemini 4 Neon）评审有条件批准，必改项已落实。默认全部关闭，升级后公开输出不变。
+- **硬规则：公开访问永远不会调用翻译服务**，不排队、不记用量。公开输出只读 `entry_translations` 里已有的译文。
+- 集合字段：
+  - `zh_convert`：`off`（默认）、`follow`（与阅读器一致：全局设置加各订阅自己的设置，§5.8），或一种 OpenCC 配置（对所有订阅）。只转换原文的标题、摘要和正文；作者、来源名和译文不转换。
+  - `translate_page`、`translate_feeds`：HTML 页面（含单篇页）和 RSS / Atom / JSON Feed 分别设置。`off`（默认）、`replace`（有译文的部分只显示译文）、`bilingual`（原文在前、译文在后）。Feed 单独控制、单独默认关，因为事后翻译会让订阅者看到条目内容变化。
+  - `translate_fields`：`title`、`body`、`both`（默认），即从译文取哪些字段。
+- 订阅字段 `public_translation`（默认 1）：0 时该订阅的文章在所有公开输出中都只用原文。它只管译文，不管简繁转换。
+- **一篇文章的译文只有同时满足以下条件才会公开**，否则这篇用原文：
+  - 翻译服务没有关闭，并且有当前“目标语言 + 服务商”的译文，也就是阅读器显示的那一份；
+  - 译文未过期：`source_key` 与存储的原文一致（§5.9；按转换前的原文计算，因此必须在简繁转换之前校验）；
+  - 订阅的 `public_translation` 为 1，对应输出的模式不是 `off`。
+- **全文译文不公开正文**：公开输出从不包含抓取的全文。正文来源是全文（`body = full`）的译文，只在公开输出只取标题时（`translate_fields = title`，或 `show_content = title`）提供标题；其他情况整篇用原文，不出现“译文标题 + 原文正文”的混搭。为校验这类译文是否过期，会读出 `full_html` 算指纹，用完即弃，不进入输出。
+- 字段取舍：`show_content = summary` 时，译文摘要按原文摘要的规则从译文 HTML 提取（`sanitize::text`，`SUMMARY_CHARS`）；`full` 时用译文 HTML（条目没有正文、只显示摘要时同样用摘要）；`title` 时不读译文正文。`partial` 的译文照常使用（尾部本来就是原文）；`model_changed` 不影响公开。
+- 实现：选择、校验、字段取舍和简繁转换都在 `store::collections` 里逐条完成，`PublicEntry` 只多一个算好的 `translation`（语言、标题、HTML、摘要），内部 id 不出 store。只对有译文行的条目额外读取原文正文做校验，读完即释放；不会同时持有全部条目的正文。
+- HTML 输出：页面外框的 `lang` 仍按访客的界面语言；译文部分各自带 `lang="{目标语言}"`。替换模式下，标题、`<title>`、上一篇 / 下一篇也用译文标题。双语模式下，原标题下面是 `.row__tr` / `.entry__tr` 译文标题，原文正文后面是带虚线的 `.tr-block` 译文块（列表里同时带 `.row__content` 或 `.row__sum` 的样式，单篇页带“译文 · 机器翻译”标签），没有译文正文时不输出空块。列表的来源行、单篇页的元信息行标注“机器翻译”（单篇页的译文块已有标签时不重复）。文案随界面语言提供中英文。
+- Feed 输出：条目 id、链接、日期都不变，不因翻译改 `updated` / `date_modified`。替换模式：Atom 的 `xml:lang` 只挂在被替换的 `<title>`、`<summary>`、`<content>` 上；JSON Feed 的 `language` 只在条目所有显示的文字都已替换时写入；RSS 2.0 没有条目级语言，不写。双语模式：标题拼成“原标题 / 译标题”（原标题为空时只用译标题）；正文为原文 HTML、`<hr>`、带 `lang` 的译文 `<div>`，纯文本摘要先转义再拼，摘要之间空一行。
+- 安全：译文 HTML 保存时已经过 `sanitize::html`，标题和摘要按纯文本转义，`lang` 值来自白名单内的目标语言并再转义。缓存沿用 §7.2：ETag 按响应体计算，译文出现或过期后自动变化。
 
 ---
 
@@ -640,9 +663,9 @@ Cache-Control: no-store                        (/api/v1/*)
 | DELETE | `/folders/{id}` | 其下 feed 变为未分类 |
 | GET | `/feeds` | 列表（含 `status: {is, ...}` 结构化健康状态、错误、下次抓取时间；GitHub 子源附 `github: {owner,name,kind,branch,private}`） |
 | POST | `/feeds/discover` | `{ url, proxy_mode?, proxy_id? }` → `{ candidates: [{url,title}] }`；本身是 feed 则返回自身，HTML 页面则解析 `<link rel=alternate>` |
-| POST | `/feeds` | `{ url, folder_id?, proxy_mode?, proxy_id?, title?, user_agent?, zh_convert?, fulltext?, interval?, enabled? }`；默认同步抓取一次（使用所传 UA/代理），失败则不保留并返回 422 `fetch_failed`；`enabled: false` 时跳过首抓直接暂停保存；重复 URL → 409 |
+| POST | `/feeds` | `{ url, folder_id?, proxy_mode?, proxy_id?, title?, user_agent?, zh_convert?, public_translation?, fulltext?, interval?, enabled? }`；默认同步抓取一次（使用所传 UA/代理），失败则不保留并返回 422 `fetch_failed`；`enabled: false` 时跳过首抓直接暂停保存；重复 URL → 409 |
 | GET | `/feeds/{id}` | |
-| PATCH | `/feeds/{id}` | `{ title?, folder_id?, proxy_mode?, proxy_id?, enabled?, interval?, url?, fulltext?, user_agent?, zh_convert? }`（`null` 清除）；`zh_convert` 为 `null` 表示跟随全局（§5.8），不触发抓取；仅在值实际变化时触发立即抓取，并在响应中返回 `refetch_scheduled`；`user_agent` 为 `null` 或空串表示跟随全局，不合格 → 422 `invalid_user_agent`；恢复启用会清除自动暂停与旧错误并立即抓取。`url` 只适用于普通订阅（GitHub 子源 → 422 `url_fixed`）：经 `safehttp` 校验（422 `invalid_url`），已被其他订阅使用 → 409 `duplicate`；改动后锁定 `public_salt`、丢弃旧地址的 ETag / Last-Modified / body hash / 图标 / 待确认重定向并立即抓取，已有文章保留 |
+| PATCH | `/feeds/{id}` | `{ title?, folder_id?, proxy_mode?, proxy_id?, enabled?, interval?, url?, fulltext?, user_agent?, zh_convert?, public_translation? }`（`null` 清除）；`public_translation`（§7.3）不触发抓取，批量接口不接受；`zh_convert` 为 `null` 表示跟随全局（§5.8），不触发抓取；仅在值实际变化时触发立即抓取，并在响应中返回 `refetch_scheduled`；`user_agent` 为 `null` 或空串表示跟随全局，不合格 → 422 `invalid_user_agent`；恢复启用会清除自动暂停与旧错误并立即抓取。`url` 只适用于普通订阅（GitHub 子源 → 422 `url_fixed`）：经 `safehttp` 校验（422 `invalid_url`），已被其他订阅使用 → 409 `duplicate`；改动后锁定 `public_salt`、丢弃旧地址的 ETag / Last-Modified / body hash / 图标 / 待确认重定向并立即抓取，已有文章保留 |
 | DELETE | `/feeds/{id}` | |
 | POST | `/feeds/{id}/refresh` | 立即抓取；距上次抓取 < 30 s → 429，正在抓取 → 409 |
 | POST | `/feeds/{id}/test` | `{ url?, proxy_mode?, proxy_id?, user_agent? }`，缺省的项取订阅已保存的值；按这组设置抓取一次并尝试解析，**不修改订阅，也不影响调度**，用于保存前验证。返回 `{ ok, status, elapsed_ms, error, user_agent }`：`ok` 表示拿到了可解析的 Feed；`status` 为 HTTP 状态（网络错误时为 `null`）；`error` 为网络错误或解析失败的原因（仅 HTTP 状态非 2xx 时为 `null`）；`user_agent` 为实际发送的值 |
@@ -671,7 +694,7 @@ Cache-Control: no-store                        (/api/v1/*)
 | POST | `/proxies/{id}/test` | 经代理 GET `https://github.com/robots.txt`，返回 `{ ok, status, elapsed_ms, error }` |
 | GET/PATCH | `/settings` | 全局默认代理、默认间隔、保留天数、快捷键开关、每页条数、是否获取网站图标（`fetch_favicons`）、全局 User-Agent（`user_agent`，`null` 或空串 = 内置默认，不合格 → 422 `invalid_user_agent`）、简繁转换（`zh_convert`，§5.8）、翻译（`translate_*`，§5.9；目标语言不支持 → 422 `invalid_target`，区域不合格 → 422 `invalid_region`，AI 接口地址不可用 → 422 `invalid_endpoint`（保存规范化后的地址），模型名不合格 → 422 `invalid_model`）。响应里另带只读的 `default_user_agent`（内置默认值，供界面显示），PATCH 不接受它 |
 | GET/POST | `/collections` | |
-| GET/PATCH/DELETE | `/collections/{id}` | 含成员 `feed_ids`、`folder_ids`（整体替换）与 `publish_feeds`；`slug` 自定义，`rotate_slug: true` 换成新的随机地址；非公开仓库的子源拒绝加入（`private_feed`） |
+| GET/PATCH/DELETE | `/collections/{id}` | 含成员 `feed_ids`、`folder_ids`（整体替换）、`publish_feeds` 与语言设置 `zh_convert`、`translate_page`、`translate_feeds`、`translate_fields`（§7.3；取值不合法 → 400）；`slug` 自定义，`rotate_slug: true` 换成新的随机地址；非公开仓库的子源拒绝加入（`private_feed`） |
 | GET | `/opml/export` | `text/x-opml` 下载 |
 | POST | `/opml/import` | 请求体即 OPML 原文（非 multipart），≤ 2 MiB；拒绝含内部子集的 DOCTYPE；返回 `{ imported, existing, failed }`；导入的 feed 不同步抓取，由调度器立即处理 |
 | GET | `/system/status` | 版本、启动时间、在途抓取（`fetching`）、到期待抓取的订阅数（`queued`，含排队中和在途的；两者都为 0 表示抓取已追平，界面据此在后台抓取期间轮询订阅状态）、DB 大小、警告（KEK 同卷、未 https） |

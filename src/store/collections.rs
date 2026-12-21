@@ -3,6 +3,10 @@
 //! Members are the listed feeds plus every feed in the listed folders,
 //! minus disabled feeds and sources of repositories that are not public.
 
+use crate::feed::sanitize;
+use crate::store::reading::ZhRules;
+use crate::translate::{self, Body, Provider};
+use crate::zh::Zh;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +37,114 @@ impl ShowContent {
     }
 }
 
+/// Chinese conversion of a collection's original text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PublicZh {
+    #[default]
+    Off,
+    /// As the reader converts: the global setting and each feed's own one.
+    Follow,
+    /// This conversion for every feed (never `Zh::Off`).
+    Fixed(Zh),
+}
+
+impl PublicZh {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Follow => "follow",
+            Self::Fixed(z) => z.as_str(),
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "off" => Some(Self::Off),
+            "follow" => Some(Self::Follow),
+            _ => Zh::parse(s).map(Self::Fixed),
+        }
+    }
+}
+
+impl Serialize for PublicZh {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for PublicZh {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(d)?;
+        Self::parse(&raw).ok_or_else(|| serde::de::Error::custom(format!("unknown conversion: {raw}")))
+    }
+}
+
+/// Whether a public page or feed uses translations, and how.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TrMode {
+    #[default]
+    Off,
+    /// The translation instead of the original.
+    Replace,
+    /// The original, then the translation.
+    Bilingual,
+}
+
+impl TrMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Replace => "replace",
+            Self::Bilingual => "bilingual",
+        }
+    }
+
+    fn parse(s: &str) -> Self {
+        match s {
+            "replace" => Self::Replace,
+            "bilingual" => Self::Bilingual,
+            _ => Self::Off,
+        }
+    }
+}
+
+/// Which fields of an entry public output takes from its translation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TrFields {
+    Title,
+    Body,
+    #[default]
+    Both,
+}
+
+impl TrFields {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::Body => "body",
+            Self::Both => "both",
+        }
+    }
+
+    fn parse(s: &str) -> Self {
+        match s {
+            "title" => Self::Title,
+            "body" => Self::Body,
+            _ => Self::Both,
+        }
+    }
+
+    pub fn title(self) -> bool {
+        self != Self::Body
+    }
+
+    pub fn body(self) -> bool {
+        self != Self::Title
+    }
+}
+
 /// Everything the owner configures, as stored.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Settings {
@@ -46,6 +158,13 @@ pub struct Settings {
     /// Serve feed.xml, feed.atom and feed.json (and link to them from the page).
     pub publish_feeds: bool,
     pub max_items: i64,
+    /// Chinese conversion of the original text (docs/design.md §7.3).
+    pub zh_convert: PublicZh,
+    /// Whether the HTML page uses translations.
+    pub translate_page: TrMode,
+    /// Whether RSS, Atom and JSON Feed use translations.
+    pub translate_feeds: TrMode,
+    pub translate_fields: TrFields,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -61,7 +180,8 @@ pub struct Collection {
 }
 
 const SELECT: &str = "SELECT id, slug, title, description, enabled, show_content, hide_source_urls, noindex,
-        publish_opml, max_items, created_at, updated_at, publish_feeds FROM collections";
+        publish_opml, max_items, created_at, updated_at, publish_feeds, zh_convert, translate_page, translate_feeds,
+        translate_fields FROM collections";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Collection> {
     Ok(Collection {
@@ -77,6 +197,10 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Collection> {
             publish_opml: r.get(8)?,
             publish_feeds: r.get(12)?,
             max_items: r.get(9)?,
+            zh_convert: PublicZh::parse(&r.get::<_, String>(13)?).unwrap_or_default(),
+            translate_page: TrMode::parse(&r.get::<_, String>(14)?),
+            translate_feeds: TrMode::parse(&r.get::<_, String>(15)?),
+            translate_fields: TrFields::parse(&r.get::<_, String>(16)?),
         },
         feed_ids: Vec::new(),
         folder_ids: Vec::new(),
@@ -125,8 +249,9 @@ pub fn slug_taken(conn: &Connection, slug: &str, except: Option<i64>) -> anyhow:
 pub fn create(conn: &Connection, slug: &str, s: &Settings, now: i64) -> anyhow::Result<i64> {
     conn.execute(
         "INSERT INTO collections (slug, title, description, enabled, show_content, hide_source_urls, noindex,
-                                  publish_opml, max_items, created_at, updated_at, publish_feeds)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11)",
+                                  publish_opml, max_items, created_at, updated_at, publish_feeds, zh_convert,
+                                  translate_page, translate_feeds, translate_fields)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             slug,
             s.title,
@@ -138,7 +263,11 @@ pub fn create(conn: &Connection, slug: &str, s: &Settings, now: i64) -> anyhow::
             s.publish_opml,
             s.max_items,
             now,
-            s.publish_feeds
+            s.publish_feeds,
+            s.zh_convert.as_str(),
+            s.translate_page.as_str(),
+            s.translate_feeds.as_str(),
+            s.translate_fields.as_str(),
         ],
     )?;
     Ok(conn.last_insert_rowid())
@@ -148,7 +277,8 @@ pub fn update(conn: &Connection, id: i64, s: &Settings, now: i64) -> anyhow::Res
     conn.execute(
         "UPDATE collections SET title = ?2, description = ?3, enabled = ?4, show_content = ?5,
                 hide_source_urls = ?6, noindex = ?7, publish_opml = ?8, max_items = ?9, updated_at = ?10,
-                publish_feeds = ?11
+                publish_feeds = ?11, zh_convert = ?12, translate_page = ?13, translate_feeds = ?14,
+                translate_fields = ?15
          WHERE id = ?1",
         params![
             id,
@@ -161,7 +291,11 @@ pub fn update(conn: &Connection, id: i64, s: &Settings, now: i64) -> anyhow::Res
             s.publish_opml,
             s.max_items,
             now,
-            s.publish_feeds
+            s.publish_feeds,
+            s.zh_convert.as_str(),
+            s.translate_page.as_str(),
+            s.translate_feeds.as_str(),
+            s.translate_fields.as_str(),
         ],
     )?;
     Ok(())
@@ -252,6 +386,158 @@ pub struct PublicEntry {
     pub updated_at: Option<i64>,
     pub sort_at: i64,
     pub source: PublicFeed,
+    /// The parts of its kept translation public output uses (docs/design.md §7.3); `None`: the original only.
+    pub translation: Option<PublicTranslation>,
+}
+
+/// What public output takes from an entry's translation: the fields the collection asks for, from a translation
+/// that still matches the stored entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicTranslation {
+    /// The target language (a BCP 47 tag).
+    pub lang: String,
+    pub title: Option<String>,
+    /// Sanitised when it was stored. `None`: the body stays original.
+    pub html: Option<String>,
+    /// Plain text of `html`, as an entry's summary is made, where a summary is shown.
+    pub summary: Option<String>,
+}
+
+/// What one public request does with languages (docs/design.md §7.3): the Chinese conversion of the original text,
+/// and the translations to use. The default leaves every entry as stored.
+#[derive(Debug, Default)]
+pub struct Localize {
+    zh: PublicZh,
+    /// The reader's conversions, for [`PublicZh::Follow`].
+    rules: ZhRules,
+    /// Target, service and fields; `None`: no translations.
+    tr: Option<(String, Provider, TrFields)>,
+}
+
+impl Localize {
+    /// For `col` as one of its outputs, which uses translations as `mode` says. Translations are those the reader
+    /// shows (the configured target and service), and none while translation is off.
+    pub fn load(conn: &Connection, col: &Settings, mode: TrMode) -> anyhow::Result<Self> {
+        let global = crate::store::settings::Settings::load(conn)?;
+        let rules = if col.zh_convert == PublicZh::Follow {
+            ZhRules::load(conn, global.zh_convert)?
+        } else {
+            ZhRules::default()
+        };
+        let tr = (mode != TrMode::Off && global.translate_provider != Provider::Off).then_some((
+            global.translate_target,
+            global.translate_provider,
+            col.translate_fields,
+        ));
+        Ok(Self { zh: col.zh_convert, rules, tr })
+    }
+
+    fn zh(&self, feed_id: i64) -> Zh {
+        match self.zh {
+            PublicZh::Off => Zh::Off,
+            PublicZh::Follow => self.rules.of(feed_id),
+            PublicZh::Fixed(z) => z,
+        }
+    }
+
+    /// `e` as public output shows it. `id` and `feed_id` are its rows; `allowed`: its feed lets public output use
+    /// translations.
+    fn apply(
+        &self,
+        conn: &Connection,
+        show: ShowContent,
+        (id, feed_id, allowed): (i64, i64, bool),
+        mut e: PublicEntry,
+    ) -> anyhow::Result<PublicEntry> {
+        if let Some(tr) = &self.tr
+            && allowed
+        {
+            // Checked against the entry as stored, before any conversion.
+            e.translation = translated(conn, tr, show, id, &e)?;
+        }
+        let zh = self.zh(feed_id);
+        if zh != Zh::Off {
+            convert(&mut e.title, |t| zh.text(t));
+            if let Some(t) = &mut e.summary_text {
+                convert(t, |t| zh.text(t));
+            }
+            if let Some(h) = &mut e.content_html {
+                convert(h, |h| zh.html(h));
+            }
+        }
+        Ok(e)
+    }
+}
+
+fn convert(s: &mut String, f: impl FnOnce(&str) -> std::borrow::Cow<'_, str>) {
+    if let std::borrow::Cow::Owned(new) = f(s) {
+        *s = new;
+    }
+}
+
+/// The parts of entry `id`'s kept translation that public output uses, if it is still fresh. Public output never
+/// shows fetched full text, so a translation of the full text lends its title alone, and only where the collection
+/// takes titles only: an entry is never a translated title over an original body.
+fn translated(
+    conn: &Connection,
+    (target, provider, fields): &(String, Provider, TrFields),
+    show: ShowContent,
+    id: i64,
+    e: &PublicEntry,
+) -> anyhow::Result<Option<PublicTranslation>> {
+    // Bodies are shown unless the collection shows titles only.
+    let bodies = fields.body() && show != ShowContent::Title;
+    let titles = fields.title();
+    if !titles && !bodies {
+        return Ok(None);
+    }
+    // The translated body is read only where it is shown.
+    let Some((body, key, title, tr_html)) = conn
+        .prepare_cached(
+            "SELECT body, source_key, title, CASE WHEN ?4 THEN html END FROM entry_translations
+             WHERE entry_id = ?1 AND target = ?2 AND provider = ?3",
+        )?
+        .query_row(params![id, target, provider.as_str(), bodies], |r| {
+            let body: String = r.get(0)?;
+            Ok((
+                if body == "full" { Body::Full } else { Body::Content },
+                r.get::<_, Vec<u8>>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(3)?,
+            ))
+        })
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    if body == Body::Full && bodies {
+        return Ok(None);
+    }
+    // What was sent, read for this check alone and dropped right after it (fetched full text is never shown).
+    let fresh = conn
+        .prepare_cached(
+            "SELECT CASE WHEN ?2 THEN full_html ELSE content_html END, summary_text FROM entries WHERE id = ?1",
+        )?
+        .query_row(params![id, body == Body::Full], |r| {
+            let html = r.get_ref(0)?.as_str_or_null()?;
+            let summary = r.get_ref(1)?.as_str_or_null()?;
+            Ok(translate::is_fresh(&key, body, &e.title, html, summary))
+        })?;
+    if !fresh {
+        return Ok(None);
+    }
+    let title = Some(title).filter(|t| titles && !t.trim().is_empty());
+    // Full mode shows the content (or, without one, the summary); summary mode the summary.
+    let as_html = show == ShowContent::Full && e.content_html.is_some();
+    let (html, summary) = match tr_html.filter(|h| !h.trim().is_empty()) {
+        Some(h) if as_html => (Some(h), None),
+        Some(h) => (None, Some(sanitize::text(&h, crate::feed::SUMMARY_CHARS)).filter(|s| !s.is_empty())),
+        None => (None, None),
+    };
+    if title.is_none() && html.is_none() && summary.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(PublicTranslation { lang: target.clone(), title, html, summary }))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -280,34 +566,45 @@ enum Side {
 /// salted with the address the feed had when its entries were first published (`public_salt`), so a moved
 /// subscription keeps its entries' public ids and links.
 const COLUMNS: &str = "e.dedupe_key, e.url, e.title, e.author, e.summary_text, {content}, e.published_at,
-        e.updated_at, e.sort_at, COALESCE(f.user_title, f.title), f.url, f.site_url, COALESCE(f.public_salt, f.url)";
+        e.updated_at, e.sort_at, COALESCE(f.user_title, f.title), f.url, f.site_url, COALESCE(f.public_salt, f.url),
+        e.id, e.feed_id, f.public_translation";
 
 fn columns(show: ShowContent) -> String {
     // `content_html` is read only for `show = full`, the one mode that shows it: bodies are up to 1 MiB each.
     COLUMNS.replace("{content}", if show == ShowContent::Full { "e.content_html" } else { "NULL" })
 }
 
-fn public_entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<PublicEntry> {
+/// An entry, with its row, its feed's row and whether that feed lets public output use translations: these never
+/// leave this module.
+type Selected = ((i64, i64, bool), PublicEntry);
+
+fn public_entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<Selected> {
     let dedupe_key: String = r.get(0)?;
     let feed_key: String = r.get(12)?;
-    Ok(PublicEntry {
-        identity: identity(&feed_key, &dedupe_key),
-        url: r.get(1)?,
-        title: r.get(2)?,
-        author: r.get(3)?,
-        summary_text: r.get(4)?,
-        content_html: r.get(5)?,
-        published_at: r.get(6)?,
-        updated_at: r.get(7)?,
-        sort_at: r.get(8)?,
-        source: PublicFeed { title: r.get(9)?, url: r.get(10)?, site_url: r.get(11)? },
-    })
+    let rows = (r.get(13)?, r.get(14)?, r.get(15)?);
+    Ok((
+        rows,
+        PublicEntry {
+            identity: identity(&feed_key, &dedupe_key),
+            url: r.get(1)?,
+            title: r.get(2)?,
+            author: r.get(3)?,
+            summary_text: r.get(4)?,
+            content_html: r.get(5)?,
+            published_at: r.get(6)?,
+            updated_at: r.get(7)?,
+            sort_at: r.get(8)?,
+            source: PublicFeed { title: r.get(9)?, url: r.get(10)?, site_url: r.get(11)? },
+            translation: None,
+        },
+    ))
 }
 
 /// Up to `n` entries of the collection's visible members on `side` of the list position `(at, id)`, in the order
 /// that side is walked.
 fn select(
     conn: &Connection,
+    loc: &Localize,
     collection_id: i64,
     show: ShowContent,
     side: Side,
@@ -328,8 +625,8 @@ fn select(
          LIMIT ?4",
         columns(show)
     ))?;
-    let rows = st.query_map(params![collection_id, at, id, n], public_entry)?;
-    Ok(rows.collect::<Result<_, _>>()?)
+    let rows = st.query_map(params![collection_id, at, id, n], public_entry)?.collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter().map(|(ids, e)| loc.apply(conn, show, ids, e)).collect()
 }
 
 /// Row id of the visible entry with `sort_at = at` and identity `ident`, if any. Reads only what an identity is made
@@ -372,23 +669,25 @@ fn remaining(conn: &Connection, collection_id: i64, (at, id): (i64, i64), max: i
 /// Up to one page including look-ahead, bounded by the collection window even inside a timestamp tie.
 pub fn html_page(
     conn: &Connection,
+    loc: &Localize,
     col: &Collection,
     before: Option<(i64, &str)>,
     limit: usize,
 ) -> anyhow::Result<Vec<PublicEntry>> {
     let max = col.settings.max_items;
     let Some((at, ident)) = before else {
-        return entries(conn, col.id, col.settings.show_content, None, limit.min(max as usize));
+        return entries(conn, loc, col.id, col.settings.show_content, None, limit.min(max as usize));
     };
     let position = (at, find_tie(conn, col.id, at, ident)?.unwrap_or(i64::MAX));
     let left = remaining(conn, col.id, position, max)?;
-    select(conn, col.id, col.settings.show_content, Side::Older, position, left.min(limit as i64))
+    select(conn, loc, col.id, col.settings.show_content, Side::Older, position, left.min(limit as i64))
 }
 
 /// Newest entries of the collection's visible members. `before` is the
 /// `(sort_at, identity)` of the last entry already shown.
 pub fn entries(
     conn: &Connection,
+    loc: &Localize,
     collection_id: i64,
     show: ShowContent,
     before: Option<(i64, &str)>,
@@ -401,7 +700,7 @@ pub fn entries(
         None => (i64::MAX, i64::MAX),
         Some((at, ident)) => (at, find_tie(conn, collection_id, at, ident)?.unwrap_or(i64::MAX)),
     };
-    select(conn, collection_id, show, Side::Older, position, limit as i64)
+    select(conn, loc, collection_id, show, Side::Older, position, limit as i64)
 }
 
 /// One visible entry, found by `(sort_at, identity)`.
@@ -419,6 +718,7 @@ pub struct Located {
 /// two neighbours are read in full.
 pub fn locate(
     conn: &Connection,
+    loc: &Localize,
     collection_id: i64,
     show: ShowContent,
     at: i64,
@@ -426,13 +726,13 @@ pub fn locate(
     max: i64,
 ) -> anyhow::Result<Option<Located>> {
     let Some(id) = find_tie(conn, collection_id, at, ident)? else { return Ok(None) };
-    let Some(entry) = select(conn, collection_id, show, Side::At, (at, id), 1)?.pop() else { return Ok(None) };
+    let Some(entry) = select(conn, loc, collection_id, show, Side::At, (at, id), 1)?.pop() else { return Ok(None) };
     let older = if remaining(conn, collection_id, (at, id), max)? > 0 {
-        select(conn, collection_id, show, Side::Older, (at, id), 1)?.pop()
+        select(conn, loc, collection_id, show, Side::Older, (at, id), 1)?.pop()
     } else {
         None
     };
-    let newer = select(conn, collection_id, show, Side::Newer, (at, id), 1)?.pop();
+    let newer = select(conn, loc, collection_id, show, Side::Newer, (at, id), 1)?.pop();
     Ok(Some(Located { newer, entry, older }))
 }
 
@@ -491,7 +791,7 @@ mod tests {
 
     /// Every visible entry in list order, read in one go: the reference for paging and neighbours.
     fn everything(conn: &Connection) -> Vec<PublicEntry> {
-        entries(conn, 1, ShowContent::Full, None, 10_000).unwrap()
+        entries(conn, &Localize::default(), 1, ShowContent::Full, None, 10_000).unwrap()
     }
 
     proptest::proptest! {
@@ -515,7 +815,7 @@ mod tests {
             let mut before: Option<(i64, String)> = None;
             loop {
                 let cursor = before.as_ref().map(|(at, ident)| (*at, ident.as_str()));
-                let got = entries(&conn, 1, ShowContent::Full, cursor, page).unwrap();
+                let got = entries(&conn, &Localize::default(), 1, ShowContent::Full, cursor, page).unwrap();
                 proptest::prop_assert!(got.len() <= page);
                 let Some(last) = got.last() else { break };
                 before = Some((last.sort_at, last.identity.clone()));
@@ -524,7 +824,7 @@ mod tests {
             proptest::prop_assert_eq!(&paged, &all);
 
             for (i, e) in all.iter().enumerate() {
-                let found = locate(&conn, 1, ShowContent::Full, e.sort_at, &e.identity,500).unwrap().unwrap();
+                let found = locate(&conn, &Localize::default(), 1, ShowContent::Full, e.sort_at, &e.identity,500).unwrap().unwrap();
                 proptest::prop_assert_eq!(&found.entry, e);
                 proptest::prop_assert_eq!(found.newer.as_ref(), i.checked_sub(1).map(|j| &all[j]));
                 proptest::prop_assert_eq!(found.older.as_ref(), all.get(i + 1));
@@ -538,15 +838,20 @@ mod tests {
     fn unknown_identities() {
         let conn = seeded(&[5, 5, 4, 4, 3]);
         let unknown = "0".repeat(32);
-        assert!(locate(&conn, 1, ShowContent::Full, 5, &unknown, 500).unwrap().is_none());
+        assert!(locate(&conn, &Localize::default(), 1, ShowContent::Full, 5, &unknown, 500).unwrap().is_none());
         // Entry k2 belongs to feed 3, outside the collection: its identity is not visible here.
         let hidden = identity("https://c.example/rss", "k2");
-        assert!(locate(&conn, 1, ShowContent::Full, 4, &hidden, 500).unwrap().is_none());
-        let after = entries(&conn, 1, ShowContent::Full, Some((5, &unknown)), 10).unwrap();
+        assert!(locate(&conn, &Localize::default(), 1, ShowContent::Full, 4, &hidden, 500).unwrap().is_none());
+        let after = entries(&conn, &Localize::default(), 1, ShowContent::Full, Some((5, &unknown)), 10).unwrap();
         assert_eq!(after, everything(&conn), "{after:?}");
         assert_eq!(after.len(), 4);
         // Summary mode never reads bodies.
-        assert!(entries(&conn, 1, ShowContent::Summary, None, 10).unwrap().iter().all(|e| e.content_html.is_none()));
+        assert!(
+            entries(&conn, &Localize::default(), 1, ShowContent::Summary, None, 10)
+                .unwrap()
+                .iter()
+                .all(|e| e.content_html.is_none())
+        );
     }
 
     const AT: i64 = 1_700_000_000;
@@ -595,6 +900,10 @@ mod tests {
                     publish_opml: false,
                     publish_feeds: true,
                     max_items: 50,
+                    zh_convert: PublicZh::Off,
+                    translate_page: TrMode::Off,
+                    translate_feeds: TrMode::Off,
+                    translate_fields: TrFields::Both,
                 };
                 let id = create(tx, "reads", &settings, AT)?;
                 set_members(tx, id, &[feed_id], &[], AT)?;
@@ -611,15 +920,17 @@ mod tests {
     #[tokio::test]
     async fn pages_split_inside_a_tie_group() {
         with_collection(|tx, id, _| {
-            let all = entries(tx, id, ShowContent::Full, None, 100)?;
+            let all = entries(tx, &Localize::default(), id, ShowContent::Full, None, 100)?;
             assert_eq!(all.len(), 7);
             assert_eq!(all[6].title, "old");
-            let first = entries(tx, id, ShowContent::Full, None, 2)?;
+            let first = entries(tx, &Localize::default(), id, ShowContent::Full, None, 2)?;
             let last = &first[1];
-            let next = entries(tx, id, ShowContent::Full, Some((last.sort_at, &last.identity)), 3)?;
+            let next =
+                entries(tx, &Localize::default(), id, ShowContent::Full, Some((last.sort_at, &last.identity)), 3)?;
             assert_eq!(titles(&next), titles(&all[2..5]));
             assert!(next.iter().all(|e| e.content_html.is_some()), "selected rows carry their content");
-            let summary = entries(tx, id, ShowContent::Summary, Some((last.sort_at, &last.identity)), 3)?;
+            let summary =
+                entries(tx, &Localize::default(), id, ShowContent::Summary, Some((last.sort_at, &last.identity)), 3)?;
             assert!(summary.iter().all(|e| e.content_html.is_none()));
             Ok(())
         })
@@ -629,15 +940,25 @@ mod tests {
     #[tokio::test]
     async fn a_vanished_cursor_entry_skips_nothing() {
         with_collection(|tx, id, _| {
-            let all = entries(tx, id, ShowContent::Full, None, 100)?;
+            let all = entries(tx, &Localize::default(), id, ShowContent::Full, None, 100)?;
             let cursor = all[2].clone();
             tx.execute("DELETE FROM entries WHERE title = ?1", [&cursor.title])?;
-            let next = entries(tx, id, ShowContent::Full, Some((cursor.sort_at, &cursor.identity)), 100)?;
+            let next = entries(
+                tx,
+                &Localize::default(),
+                id,
+                ShowContent::Full,
+                Some((cursor.sort_at, &cursor.identity)),
+                100,
+            )?;
             // The rest of the group (and some of it again) rather than a jump past it.
             for e in &all[3..] {
                 assert!(next.iter().any(|n| n.identity == e.identity), "{} skipped", e.title);
             }
-            assert!(locate(tx, id, ShowContent::Full, cursor.sort_at, &cursor.identity, 500)?.is_none());
+            assert!(
+                locate(tx, &Localize::default(), id, ShowContent::Full, cursor.sort_at, &cursor.identity, 500)?
+                    .is_none()
+            );
             Ok(())
         })
         .await;
@@ -646,14 +967,17 @@ mod tests {
     #[tokio::test]
     async fn located_entries_have_neighbours_across_groups() {
         with_collection(|tx, id, _| {
-            let all = entries(tx, id, ShowContent::Full, None, 100)?;
-            let mid = locate(tx, id, ShowContent::Full, all[3].sort_at, &all[3].identity, 500)?.unwrap();
+            let all = entries(tx, &Localize::default(), id, ShowContent::Full, None, 100)?;
+            let mid = locate(tx, &Localize::default(), id, ShowContent::Full, all[3].sort_at, &all[3].identity, 500)?
+                .unwrap();
             assert_eq!(mid.entry, all[3]);
             assert_eq!(mid.newer.as_ref(), Some(&all[2]));
             assert_eq!(mid.older.as_ref(), Some(&all[4]));
-            let edge = locate(tx, id, ShowContent::Full, all[5].sort_at, &all[5].identity, 500)?.unwrap();
+            let edge = locate(tx, &Localize::default(), id, ShowContent::Full, all[5].sort_at, &all[5].identity, 500)?
+                .unwrap();
             assert_eq!(edge.older.as_ref(), Some(&all[6]), "the next older group");
-            let top = locate(tx, id, ShowContent::Full, all[0].sort_at, &all[0].identity, 500)?.unwrap();
+            let top = locate(tx, &Localize::default(), id, ShowContent::Full, all[0].sort_at, &all[0].identity, 500)?
+                .unwrap();
             assert_eq!(top.newer, None);
             Ok(())
         })
@@ -663,10 +987,10 @@ mod tests {
     #[tokio::test]
     async fn a_moved_feed_keeps_its_public_identities() {
         with_collection(|tx, id, feed_id| {
-            let before = entries(tx, id, ShowContent::Full, None, 100)?;
+            let before = entries(tx, &Localize::default(), id, ShowContent::Full, None, 100)?;
             let moved = Changes { url: Some("https://b.test/feed".into()), ..Default::default() };
             feeds::update(tx, feed_id, &moved, AT + 20)?;
-            let after = entries(tx, id, ShowContent::Full, None, 100)?;
+            let after = entries(tx, &Localize::default(), id, ShowContent::Full, None, 100)?;
             let ids = |l: &[PublicEntry]| l.iter().map(|e| e.identity.clone()).collect::<Vec<_>>();
             assert_eq!(ids(&before), ids(&after));
             assert_eq!(after[0].source.url, "https://b.test/feed");
