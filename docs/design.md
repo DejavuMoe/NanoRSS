@@ -591,7 +591,7 @@ Issue #65 的第四阶段。设计稿经本机 agy（Gemini 4 Neon）评审有�
   - 译文未过期：`source_key` 与存储的原文一致（§5.9；按转换前的原文计算，因此必须在简繁转换之前校验）；
   - 订阅的 `public_translation` 为 1，对应输出的模式不是 `off`。
 - **全文译文不公开正文**：公开输出从不包含抓取的全文。正文来源是全文（`body = full`）的译文，只在公开输出只取标题时（`translate_fields = title`，或 `show_content = title`）提供标题；其他情况整篇用原文，不出现“译文标题 + 原文正文”的混搭。为校验这类译文是否过期，会读出 `full_html` 算指纹，用完即弃，不进入输出。
-- 字段取舍：`show_content = summary` 时，译文摘要按原文摘要的规则从译文 HTML 提取（`sanitize::text`，`SUMMARY_CHARS`）；`full` 时用译文 HTML（条目没有正文、只显示摘要时同样用摘要）；`title` 时不读译文正文。`partial` 的译文照常使用（尾部本来就是原文）；`model_changed` 不影响公开。
+- 字段取舍：`show_content = summary` 时，译文摘要按原文摘要的规则从译文 HTML 提取（`sanitize::text`，`SUMMARY_CHARS`）；`full` 时用译文 HTML（条目没有正文、只显示摘要时同样用摘要）；`title` 时不读译文正文。`partial` 的译文照常使用（尾部本来就是原文）；网页上在译文正文之后加一行小字注明“篇幅较长，后半部分保留原文。”（随界面语言，类 `.tr-note`），与阅读器的提示对应；摘要从开头截取，不加注。Feed 输出不加注，因为 Feed 不随访客的界面语言变化。`model_changed` 不影响公开。仍统称“机器翻译”：AI 翻译也属于机器翻译，不另起名称。
 - 实现：选择、校验、字段取舍和简繁转换都在 `store::collections` 里逐条完成，`PublicEntry` 只多一个算好的 `translation`（语言、标题、HTML、摘要），内部 id 不出 store。只对有译文行的条目额外读取原文正文做校验，读完即释放；不会同时持有全部条目的正文。
 - HTML 输出：页面外框的 `lang` 仍按访客的界面语言；译文部分各自带 `lang="{目标语言}"`。替换模式下，标题、`<title>`、上一篇 / 下一篇也用译文标题。双语模式下，原标题下面是 `.row__tr` / `.entry__tr` 译文标题，原文正文后面是带虚线的 `.tr-block` 译文块（列表里同时带 `.row__content` 或 `.row__sum` 的样式，单篇页带“译文 · 机器翻译”标签），没有译文正文时不输出空块。列表的来源行、单篇页的元信息行标注“机器翻译”（单篇页的译文块已有标签时不重复）。文案随界面语言提供中英文。
 - Feed 输出：条目 id、链接、日期都不变，不因翻译改 `updated` / `date_modified`。替换模式：Atom 的 `xml:lang` 只挂在被替换的 `<title>`、`<summary>`、`<content>` 上；JSON Feed 的 `language` 只在条目所有显示的文字都已替换时写入；RSS 2.0 没有条目级语言，不写。双语模式：标题拼成“原标题 / 译标题”（原标题为空时只用译标题）；正文为原文 HTML、`<hr>`、带 `lang` 的译文 `<div>`，纯文本摘要先转义再拼，摘要之间空一行。
