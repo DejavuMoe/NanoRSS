@@ -668,6 +668,7 @@ fn translated(show: ShowContent, page: TrMode, feeds: TrMode) -> (Collection, Ve
         title: Some("第一 <i>".into()),
         html: (show == ShowContent::Full).then(|| "<p>全文 <em>译文</em></p>".into()),
         summary: (show == ShowContent::Summary).then(|| "摘要 <script>x</script>".into()),
+        partial: false,
     });
     (c, e)
 }
@@ -736,4 +737,24 @@ fn entry_pages_say_which_title_stands_for_an_entry() {
     e[0].translation.as_mut().unwrap().html = None;
     let page = entry_html(&view(&c, &[]), &e[0], None, None);
     assert!(page.contains("<span class=\"mt\">机器翻译</span>") && !page.contains("tr-block"), "{page}");
+}
+
+#[test]
+fn partial_translations_say_the_rest_is_original() {
+    const NOTE: &str = "<p class=\"tr-note entry__note\">篇幅较长，后半部分保留原文。</p>";
+    for mode in [TrMode::Replace, TrMode::Bilingual] {
+        let (c, mut e) = translated(ShowContent::Full, mode, TrMode::Bilingual);
+        assert!(!entry_html(&view(&c, &[]), &e[0], None, None).contains("tr-note"));
+        e[0].translation.as_mut().unwrap().partial = true;
+        // After the translated body, in the page's language.
+        let page = entry_html(&view(&c, &[]), &e[0], None, None);
+        let body = page.find("全文 <em>译文</em>").unwrap();
+        assert!(page.find(NOTE).is_some_and(|n| n > body), "{mode:?}: {page}");
+        let page = entry_html(&View { lang: Lang::En, ..view(&c, &[]) }, &e[0], None, None);
+        assert!(page.contains(">A long article: the rest is left in the original.</p>"), "{page}");
+        let list = html(&view(&c, &e));
+        assert_eq!(list.matches("<p class=\"tr-note row__note\">").count(), 1, "{list}");
+        // Feeds carry no page language: they stay as they were.
+        assert!(!atom(&view(&c, &e)).contains("篇幅") && !json(&view(&c, &e)).contains("篇幅"));
+    }
 }
