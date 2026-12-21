@@ -15,6 +15,10 @@ export type PublicForm = Pick<
   | 'noindex'
   | 'publish_opml'
   | 'publish_feeds'
+  | 'zh_convert'
+  | 'translate_page'
+  | 'translate_feeds'
+  | 'translate_fields'
   | 'feed_ids'
   | 'folder_ids'
 >;
@@ -31,6 +35,10 @@ export const NEW_PAGE: PublicForm = {
   noindex: true,
   publish_opml: false,
   publish_feeds: true,
+  zh_convert: 'off',
+  translate_page: 'off',
+  translate_feeds: 'off',
+  translate_fields: 'both',
   feed_ids: [],
   folder_ids: [],
 };
@@ -48,6 +56,10 @@ export function publicForm(c: PublicForm): PublicForm {
     noindex: c.noindex,
     publish_opml: c.publish_opml,
     publish_feeds: c.publish_feeds,
+    zh_convert: c.zh_convert,
+    translate_page: c.translate_page,
+    translate_feeds: c.translate_feeds,
+    translate_fields: c.translate_fields,
     feed_ids: [...c.feed_ids],
     folder_ids: [...c.folder_ids],
   };
@@ -92,6 +104,10 @@ export function mergePublic(current: PublicForm, sent: PublicForm, saved: Public
     noindex: current.noindex === sent.noindex ? saved.noindex : current.noindex,
     publish_opml: current.publish_opml === sent.publish_opml ? saved.publish_opml : current.publish_opml,
     publish_feeds: current.publish_feeds === sent.publish_feeds ? saved.publish_feeds : current.publish_feeds,
+    zh_convert: current.zh_convert === sent.zh_convert ? saved.zh_convert : current.zh_convert,
+    translate_page: current.translate_page === sent.translate_page ? saved.translate_page : current.translate_page,
+    translate_feeds: current.translate_feeds === sent.translate_feeds ? saved.translate_feeds : current.translate_feeds,
+    translate_fields: current.translate_fields === sent.translate_fields ? saved.translate_fields : current.translate_fields,
     feed_ids: sameSet(current.feed_ids, sent.feed_ids) ? [...saved.feed_ids] : [...current.feed_ids],
     folder_ids: sameSet(current.folder_ids, sent.folder_ids) ? [...saved.folder_ids] : [...current.folder_ids],
   };

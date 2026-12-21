@@ -230,6 +230,9 @@ pub struct CreateFeed {
     /// This subscription's own Chinese conversion at read time; `null` follows the global setting.
     #[serde(default)]
     zh_convert: Option<Zh>,
+    /// `false`: public output never uses this subscription's translations.
+    #[serde(default)]
+    public_translation: Option<bool>,
     /// Fixed polling interval in seconds; `null` = adaptive.
     #[serde(default)]
     interval: Option<i64>,
@@ -272,6 +275,7 @@ pub async fn create_feed(
         user_agent: user_agent.map(Some),
         fulltext: body.fulltext.then_some(true),
         zh_convert: body.zh_convert.map(Some),
+        public_translation: body.public_translation.filter(|on| !on),
         interval_override: body.interval.map(Some),
         enabled: (!enabled).then_some(false),
         ..Default::default()
@@ -358,6 +362,8 @@ pub struct UpdateFeed {
     /// This subscription's own Chinese conversion at read time; `null` follows the global setting.
     #[serde(default, deserialize_with = "store::double_option")]
     zh_convert: Option<Option<Zh>>,
+    /// Whether public output may use this subscription's translations.
+    public_translation: Option<bool>,
 }
 
 /// How many subscriptions one bulk request may name.
@@ -524,6 +530,7 @@ pub async fn update_feed(
         fulltext: body.fulltext,
         user_agent,
         zh_convert: body.zh_convert,
+        public_translation: body.public_translation,
     };
     let wake = changes.enabled == Some(true)
         || changes.proxy.is_some()

@@ -271,6 +271,11 @@
       ></label
     >
   {/if}
+  <label class="check"
+    ><input type="checkbox" role="switch" class="switch" name="public_translation" bind:checked={ed.pubtr} /><span class="check__text"
+      ><span class="check__label">{tr('公开页面使用译文')}</span><span class="check__hint">{tr('关闭后，这个订阅的文章在公开页面和 RSS 输出中始终显示原文')}</span></span
+    ></label
+  >
   <!-- try the form once before saving; the result has two lines of room from the start, so nothing below moves -->
   <div class="formtest">
     <button

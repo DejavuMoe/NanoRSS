@@ -4,7 +4,7 @@ use super::ApiId;
 use super::{ApiError, ApiJson, AppState};
 use crate::public;
 use crate::store;
-use crate::store::collections::{self as col, Collection, Settings, ShowContent};
+use crate::store::collections::{self as col, Collection, PublicZh, Settings, ShowContent, TrFields, TrMode};
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -37,6 +37,10 @@ pub struct Body {
     publish_opml: Option<bool>,
     publish_feeds: Option<bool>,
     max_items: Option<i64>,
+    zh_convert: Option<PublicZh>,
+    translate_page: Option<TrMode>,
+    translate_feeds: Option<TrMode>,
+    translate_fields: Option<TrFields>,
     /// A custom slug; on update, replaces the current one.
     slug: Option<String>,
     /// Update only: replace the slug with a new random one.
@@ -75,6 +79,10 @@ impl Body {
         s.noindex = self.noindex.unwrap_or(s.noindex);
         s.publish_opml = self.publish_opml.unwrap_or(s.publish_opml);
         s.publish_feeds = self.publish_feeds.unwrap_or(s.publish_feeds);
+        s.zh_convert = self.zh_convert.unwrap_or(s.zh_convert);
+        s.translate_page = self.translate_page.unwrap_or(s.translate_page);
+        s.translate_feeds = self.translate_feeds.unwrap_or(s.translate_feeds);
+        s.translate_fields = self.translate_fields.unwrap_or(s.translate_fields);
         Ok(s)
     }
 
@@ -99,6 +107,10 @@ fn defaults() -> Settings {
         publish_opml: false,
         publish_feeds: true,
         max_items: 50,
+        zh_convert: PublicZh::Off,
+        translate_page: TrMode::Off,
+        translate_feeds: TrMode::Off,
+        translate_fields: TrFields::Both,
     }
 }
 

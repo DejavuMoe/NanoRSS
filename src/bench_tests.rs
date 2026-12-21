@@ -267,6 +267,10 @@ fn public_fixture(n: usize) -> (Collection, Vec<PublicEntry>) {
             publish_opml: true,
             publish_feeds: true,
             max_items: 50,
+            zh_convert: crate::store::collections::PublicZh::Off,
+            translate_page: crate::store::collections::TrMode::Off,
+            translate_feeds: crate::store::collections::TrMode::Off,
+            translate_fields: crate::store::collections::TrFields::Both,
         },
         feed_ids: vec![1],
         folder_ids: vec![],
@@ -292,6 +296,7 @@ fn public_fixture(n: usize) -> (Collection, Vec<PublicEntry>) {
             updated_at: None,
             sort_at: 1_700_000_000 - i as i64 * 3600,
             source: source.clone(),
+            translation: None,
         })
         .collect();
     (c, entries)

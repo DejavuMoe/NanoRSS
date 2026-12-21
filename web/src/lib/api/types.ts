@@ -50,6 +50,8 @@ export interface Feed {
   user_agent: string | null;
   /** This feed's own Chinese conversion at read time; null follows the global setting. */
   zh_convert: ZhConvert | null;
+  /** Public output may use this feed's translations. */
+  public_translation: boolean;
   /** The feed's health as the server decides it; older servers leave it out (see `health()` in model/feeds.ts). */
   status?: FeedStatus;
   /** In the answer to a save: the server queued a fetch of this feed because of it. */
@@ -234,6 +236,10 @@ export interface Settings {
 
 /** Simplified/Traditional Chinese conversion (OpenCC tables) applied as entries are read; stored text never changes. */
 export type ZhConvert = 'off' | 's2t' | 's2tw' | 's2twp' | 's2hk' | 't2s' | 'tw2sp';
+export type PublicZh = ZhConvert | 'follow';
+/** Whether public output uses kept translations: instead of the original, or after it. */
+export type TranslateMode = 'off' | 'replace' | 'bilingual';
+export type TranslateFields = 'title' | 'body' | 'both';
 
 /** One fetch of a feed with settings to try; nothing is saved. */
 export interface FeedTest {
@@ -294,6 +300,11 @@ export interface Collection {
   publish_opml: boolean;
   publish_feeds: boolean;
   max_items: number;
+  /** Chinese conversion of the original text: 'follow' converts as the reader does. */
+  zh_convert: PublicZh;
+  translate_page: TranslateMode;
+  translate_feeds: TranslateMode;
+  translate_fields: TranslateFields;
   feed_ids: number[];
   folder_ids: number[];
   created_at: number;

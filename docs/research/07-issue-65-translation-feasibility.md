@@ -885,7 +885,7 @@ Collection 级的建议字段：
 | A | OpenCC 读取时转换：全局 + 订阅设置，管理端阅读器 | 只加配置列 | 需要（设置项） |
 | B | safehttp POST 和独立 Policy；`entry_translations`；`POST/DELETE /entries/{id}/translation`；Azure Translator；阅读器“翻译 / 原文”切换 | 新表 | 需要（阅读器按钮、provider 设置） |
 | C | AI provider：OpenAI 兼容 + Anthropic Messages，可配 base URL 和模型；本地 HTML 切分与回填 | `0013`：译文 `model`、密钥 `origin`、按服务商记用量与 token | 需要（provider 设置扩展） |
-| D | 公开面开关：`zh_variant`、`tr_page`、`tr_feeds`、`tr_fields`、订阅级 `public_translation` | Collection 和订阅加列 | 需要（Collection 编辑页） |
+| D | 公开面开关：`zh_convert`、`translate_page`、`translate_feeds`、`translate_fields`、订阅级 `public_translation` | `0014`：Collection 和订阅加列 | 需要（Collection 编辑页） |
 
 每个阶段一个 PR，从 master 分支，squash 合并，以 CI 通过为准。阶段 A 的 PR 同时修改 `docs/design.md`：删除 §1.2 中的“AI”，新增翻译章节，并调整体积预算。
 
@@ -907,6 +907,15 @@ Collection 级的建议字段：
 - 只发文字：行内标签换成编号标记，标记外的文字全部重新转义后再装回本地标签，最后 `sanitize::html`；每个标记必须恰好一次、成对、不交叉。
 - OpenAI 兼容接口不发 `max_tokens`；Anthropic 发按长度计算的有界 `max_tokens`；都不发温度、推理强度，不做自定义提示词。超时 180 s。
 - 前端体积预算调到 104 KiB（实测约 101 KiB）。
+
+**阶段 D 实施时对 §12.4 的修订**（设计稿经本机 agy / Gemini 4 Neon 评审有条件批准，八个问题都选推荐项，必改项全部落实；现行规则以 `docs/design.md` §7.3 为准）：
+
+- 字段改名为 `zh_convert`（`off` / `follow` / OpenCC 配置）、`translate_page`、`translate_feeds`、`translate_fields`，与管理端命名一致。
+- 只用阅读器显示的那一份译文（当前目标语言 + 服务商），翻译服务关闭时一律不用；过期（`source_key` 不匹配）视为没有译文。
+- 全文的译文不公开正文：只在公开输出只取标题时提供标题，其他情况整篇原文。为判断过期会读出 `full_html` 算指纹，用完即弃。
+- 双语为“原文在前、译文在后”，整块排列（不保存段落对应关系，无法逐段穿插）；网页标注“机器翻译”，Feed 只标语言、不改日期。
+- Atom `xml:lang` 挂在被替换的元素上，JSON Feed `language` 只在整条都已翻译时写入，RSS 2.0 不写；`summary` 模式的译文摘要从译文 HTML 按原文摘要规则提取。
+- 订阅级开关只管译文，不管简繁转换。默认全部关闭，升级后公开输出不变。
 
 ### 12.6 OpenCC 选型 spike 实测（2026-12-20）
 

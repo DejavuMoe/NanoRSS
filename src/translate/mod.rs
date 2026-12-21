@@ -233,11 +233,24 @@ fn source_html(entry: &EntryDetail, body: Body) -> String {
         Body::Full => entry.full_html.as_deref(),
         Body::Content => entry.content_html.as_deref(),
     };
-    match (html, &entry.summary.summary_text) {
+    body_source(body, html, entry.summary.summary_text.as_deref())
+}
+
+/// The body that was sent: `html` (the full text or the feed's content, as `body` says), else for the feed's content
+/// its summary.
+fn body_source(body: Body, html: Option<&str>, summary: Option<&str>) -> String {
+    match (html, summary) {
         (Some(h), _) => h.to_owned(),
         (None, Some(text)) if body == Body::Content => sanitize::text_to_html(text),
         _ => String::new(),
     }
+}
+
+/// Whether a kept translation (its `source_key` and `body`) still matches the entry as stored: `title`, and the body
+/// `body` names
+/// (`html`: the full text or the feed's content) with the summary. Public output uses fresh translations only.
+pub fn is_fresh(key: &[u8], body: Body, title: &str, html: Option<&str>, summary: Option<&str>) -> bool {
+    key == source_key(title, body, &body_source(body, html, summary))
 }
 
 /// Fingerprint of what is sent for one entry.

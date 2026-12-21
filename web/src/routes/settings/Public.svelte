@@ -7,6 +7,7 @@
   import type { Collection, Feed } from '../../lib/api/types';
   import { errorDetail, errorText } from '../../lib/errors';
   import { tr } from '../../lib/i18n.svelte';
+  import { publicZhOptions, serviceName, targetName } from '../../lib/options';
   import { latest } from '../../lib/model/async.ts';
   import { begin, busy, IDLE, type PublicOp } from '../../lib/model/ops.ts';
   import { mergePublic, NEW_PAGE, publicForm, revivedPage, samePage, type PublicForm } from '../../lib/model/public.ts';
@@ -15,6 +16,7 @@
   import { announce, toast } from '../../lib/ui.svelte';
   import { Validator } from '../../lib/validate.svelte';
   import Confirm from '../../ui/Confirm.svelte';
+  import Dropdown from '../../ui/Dropdown.svelte';
   import Field from '../../ui/Field.svelte';
   import Failure from '../../ui/Failure.svelte';
   import Group from '../../ui/Group.svelte';
@@ -165,6 +167,28 @@
     const ids = new Set(loose.map((f) => f.id));
     c.feed_ids = [...c.feed_ids.filter((x) => !ids.has(x)), ...(on ? ids : [])];
   }
+  // Public output uses the translation the reader shows; none while translation is off. Rows that do not apply
+  // now are dimmed, never removed or locked: their choices can still be set for later.
+  const service = $derived(data.settings?.translate_provider ?? 'off');
+  const trOn = $derived(service !== 'off');
+  const trDesc = $derived(
+    trOn
+      ? tr('只使用你在阅读器里翻译过、之后原文没有更新的译文（当前：{lang} · {service}）。访问公开页面不会发起翻译请求。', {
+          lang: targetName(data.settings?.translate_target ?? ''),
+          service: serviceName(service),
+        })
+      : tr('翻译服务未开启，公开页面只显示原文。可以在“翻译”设置中选择服务。'),
+  );
+  const fieldsHint = $derived(
+    c.show_content === 'title' && c.translate_fields === 'body'
+      ? tr('“每篇文章显示”是“仅标题”，只用于正文的译文不会出现')
+      : tr('“摘要”模式下，摘要从译文正文重新提取'),
+  );
+  const MODES = $derived<[string, string][]>([
+    ['off', tr('关闭')],
+    ['replace', tr('替换原文')],
+    ['bilingual', tr('双语对照')],
+  ]);
   async function copy(text: string): Promise<void> {
     try {
       await navigator.clipboard.writeText(text);
@@ -340,6 +364,33 @@
     <SwitchRow label={tr('隐藏来源网站与订阅地址')} hint={tr('只显示订阅名称')} bind:checked={c.hide_source_urls} />
     <SwitchRow label={tr('禁止搜索引擎索引')} bind:checked={c.noindex} />
     <SwitchRow label={tr('公开 OPML')} hint={tr('会暴露所选订阅的地址')} bind:checked={c.publish_opml} />
+  </Group>
+  <Group title={tr('语言')} desc={trDesc}>
+    <Srow id="pub-zh" label={tr('简繁转换')} hint={tr('转换原文的标题、摘要和正文，不改动保存的内容，译文不转换。跟随阅读器时，各订阅可以单独设置')}>
+      <Dropdown id="pub-zh" options={publicZhOptions()} bind:value={c.zh_convert} />
+    </Srow>
+    <Srow cls={trOn ? '' : 'is-off'} label={tr('网页使用译文')} hint={tr('替换：有译文的文章只显示译文；双语：原文在前，译文在后')}>
+      <Seg name="translate_page" label={tr('网页使用译文')} items={MODES} bind:value={c.translate_page} />
+    </Srow>
+    <Srow
+      cls={trOn && c.publish_feeds ? '' : 'is-off'}
+      label={tr('RSS 输出使用译文')}
+      hint={c.publish_feeds ? tr('已订阅的阅读器可能把之后才翻译的文章显示为“已更新”') : tr('RSS 输出已关闭，这一项暂不生效')}
+    >
+      <Seg name="translate_feeds" label={tr('RSS 输出使用译文')} items={MODES} bind:value={c.translate_feeds} />
+    </Srow>
+    <Srow cls={trOn && (c.translate_page !== 'off' || c.translate_feeds !== 'off') ? '' : 'is-off'} label={tr('译文用于')} hint={fieldsHint}>
+      <Seg
+        name="translate_fields"
+        label={tr('译文用于')}
+        items={[
+          ['title', tr('标题')],
+          ['body', tr('正文')],
+          ['both', tr('标题和正文')],
+        ]}
+        bind:value={c.translate_fields}
+      />
+    </Srow>
   </Group>
 </div>
 <p class="page__note">{tr('不会公开阅读状态、星标、错误信息或代理配置')}</p>

@@ -15,6 +15,10 @@ const stored: Collection = {
   publish_opml: false,
   publish_feeds: true,
   max_items: 50,
+  zh_convert: 'off',
+  translate_page: 'bilingual',
+  translate_feeds: 'off',
+  translate_fields: 'both',
   feed_ids: [4, 7],
   folder_ids: [2],
   created_at: 1_796_000_000,
@@ -79,4 +83,14 @@ test('F-10: mergePublic preserves edits made while a save was in flight', () => 
   assert.deepEqual(merged.feed_ids, [4, 7, 9]);
   assert.equal(merged.description, 'trimmed');
   assert.equal(merged.title, 'Sent title');
+});
+
+test('the language settings are part of the form and survive a save made while they changed', () => {
+  const sent = publicForm(stored);
+  const current = { ...publicForm(stored), translate_feeds: 'replace' as const };
+  const saved = { ...publicForm(stored), zh_convert: 'follow' as const };
+  const merged = mergePublic(current, sent, saved);
+  assert.equal(merged.translate_feeds, 'replace');
+  assert.equal(merged.zh_convert, 'follow');
+  assert.equal(samePage(current, sent), false);
 });

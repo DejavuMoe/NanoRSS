@@ -22,6 +22,17 @@ export const zhOptions = (): Opt[] => [
   ['tw2sp', tr('繁体（台湾）→ 简体（含惯用词）')],
 ];
 
+/** A public page's choices: none, the reader's own ('follow', named with the General page's choice), or one for all. */
+export function publicZhOptions(): Opt[] {
+  const all = zhOptions();
+  const def = all.find(([value]) => value === (data.settings?.zh_convert ?? 'off'));
+  return [all[0] as Opt, ['follow', tr('跟随阅读器设置（{name}）', { name: def ? def[1] : tr('不转换') })], ...all.slice(1)];
+}
+
+/** The translation services, named in the interface language where they have no name of their own. */
+export const serviceName = (p: string): string =>
+  p === 'openai' ? tr('OpenAI 兼容接口') : p === 'anthropic' ? tr('Anthropic 接口') : (SERVICE[p] ?? p);
+
 /** A feed's choices: follow the General page ('', named with what it is now), or one of its own. */
 export function feedZhOptions(): Opt[] {
   const all = zhOptions();
