@@ -241,6 +241,9 @@ a.row__feed:hover { color: var(--ink); text-decoration: underline; text-underlin
 .tr-block { margin-top: var(--s3); padding-top: var(--s3); border-top: 1px dashed var(--line); }
 .prose.tr-block { margin-top: var(--s10); padding-top: var(--s6); }
 .tr-label { display: block; color: var(--ink-3); font-family: var(--sans); font-size: var(--fs-sm); font-weight: 500; letter-spacing: 0.02em; }
+/* a translation that stops short of the end: a quiet note after it, as in the app's reader */
+.tr-note { margin-top: var(--s2); color: var(--ink-3); font-size: var(--fs-xs); }
+.entry__note { margin-top: var(--s4); font-size: var(--fs-sm); }
 
 /* previous / next: the app reader's cards */
 .pager { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s3); margin-top: var(--s12); padding-top: var(--s6); border-top: 1px solid var(--line); }

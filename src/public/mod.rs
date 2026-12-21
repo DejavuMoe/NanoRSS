@@ -119,12 +119,16 @@ impl Lang {
         }
     }
 
-    /// `[marker, label]`: the word that says an entry is a machine translation, and the label over a translated
-    /// body set after the original.
-    fn tr_text(self) -> [&'static str; 2] {
+    /// `[marker, label, partial]`: the word that says an entry is a machine translation, the label over a
+    /// translated body set after the original, and the note after a translated body that stops short of the end.
+    fn tr_text(self) -> [&'static str; 3] {
         match self {
-            Self::ZhCn => ["机器翻译", "译文 · 机器翻译"],
-            Self::En => ["Machine translated", "Translation \u{b7} machine translated"],
+            Self::ZhCn => ["机器翻译", "译文 · 机器翻译", "篇幅较长，后半部分保留原文。"],
+            Self::En => [
+                "Machine translated",
+                "Translation \u{b7} machine translated",
+                "A long article: the rest is left in the original.",
+            ],
         }
     }
 
@@ -634,6 +638,13 @@ fn row_body(out: &mut String, shown: Shown<'_>, lang: Option<&str>, class: &str)
     };
 }
 
+/// The note after a translated body that stops short of the end (in the page's language, not the translation's).
+fn partial_note(out: &mut String, v: &View<'_>, tr: &PublicTranslation, class: &str) {
+    if tr.partial {
+        let _ = writeln!(out, "<p class=\"tr-note {class}\">{}</p>", v.lang.tr_text()[2]);
+    }
+}
+
 /// One entry: time column, then source and author, title, and the summary or
 /// content `show_content` asks for. The title opens the entry's own page, or
 /// (titles only) the original in a new tab. With translations (docs/design.md §7.3): replaced, or the original and
@@ -684,13 +695,17 @@ fn row(out: &mut String, v: &View<'_>, e: &PublicEntry, untitled: &str) {
         let _ = writeln!(out, "<p class=\"row__tr\" dir=\"auto\"{}>{}</p>", lang_attr(Some(&tr.lang)), escape(t));
     }
     match (tb, body(v.show(), e)) {
-        (Some((b, tr)), _) if replace => row_body(out, b, Some(&tr.lang), ""),
+        (Some((b, tr)), _) if replace => {
+            row_body(out, b, Some(&tr.lang), "");
+            partial_note(out, v, tr, "row__note");
+        }
         (tb, original) => {
             if let Some(o) = original {
                 row_body(out, o, None, "");
             }
             if let Some((b, tr)) = tb {
                 row_body(out, b, Some(&tr.lang), " tr-block");
+                partial_note(out, v, tr, "row__note");
             }
         }
     }
@@ -706,7 +721,7 @@ pub fn entry_html(v: &View<'_>, e: &PublicEntry, newer: Option<&PublicEntry>, ol
     let home = escape(v.home());
     let [_, _, _, untitled, ..] = v.lang.text();
     let [nav_label, prev_label, next_label, none_label] = v.lang.entry_text();
-    let [mt, tr_label] = v.lang.tr_text();
+    let [mt, tr_label, _] = v.lang.tr_text();
     let mode = c.translate_page;
     let replace = mode == TrMode::Replace;
     let (tt, tb) = (tr_title(e), tr_body(v.show(), e));
@@ -771,6 +786,7 @@ pub fn entry_html(v: &View<'_>, e: &PublicEntry, newer: Option<&PublicEntry>, ol
     match (tb, body(v.show(), e)) {
         (Some((b, tr)), _) if replace => {
             let _ = writeln!(out, "<div class=\"prose\" dir=\"auto\"{}>{}</div>", lang_attr(Some(&tr.lang)), b.html());
+            partial_note(&mut out, v, tr, "entry__note");
         }
         (tb, original) => {
             if let Some(o) = original {
@@ -784,6 +800,7 @@ pub fn entry_html(v: &View<'_>, e: &PublicEntry, newer: Option<&PublicEntry>, ol
                     lang_attr(Some(&tr.lang)),
                     b.html()
                 );
+                partial_note(&mut out, v, tr, "entry__note");
             }
         }
     }

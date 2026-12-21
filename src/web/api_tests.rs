@@ -2151,6 +2151,14 @@ async fn public_pages_use_kept_translations_as_set() {
     api.patch(&format!("/feeds/{feed}"), json!({"public_translation": true})).await;
     assert!(get("").await.contains("你好"));
 
+    // A translation that stops short of the end says so after the translated body.
+    api.sql("UPDATE entry_translations SET partial = 1").await;
+    let note = "<p class=\"tr-note row__note\">A long article: the rest is left in the original.</p>";
+    let page = get("").await;
+    assert!(page.contains(&format!("你好正文 &lt;b&gt;</p></div>\n{note}")), "{page}");
+    api.sql("UPDATE entry_translations SET partial = 0").await;
+    assert!(!get("").await.contains("tr-note"));
+
     // Public requests never reach the service nor count anything.
     assert_eq!(azure_calls(), 1);
     assert_eq!(api.get("/translation").await.body["usage"], usage);

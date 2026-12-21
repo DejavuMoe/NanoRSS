@@ -401,6 +401,9 @@ pub struct PublicTranslation {
     pub html: Option<String>,
     /// Plain text of `html`, as an entry's summary is made, where a summary is shown.
     pub summary: Option<String>,
+    /// `html` stops short of the end: the rest of the article was kept in the original (a summary starts at the
+    /// top, so this is only said of `html`).
+    pub partial: bool,
 }
 
 /// What one public request does with languages (docs/design.md §7.3): the Chinese conversion of the original text,
@@ -492,9 +495,9 @@ fn translated(
         return Ok(None);
     }
     // The translated body is read only where it is shown.
-    let Some((body, key, title, tr_html)) = conn
+    let Some((body, key, title, tr_html, partial)) = conn
         .prepare_cached(
-            "SELECT body, source_key, title, CASE WHEN ?4 THEN html END FROM entry_translations
+            "SELECT body, source_key, title, CASE WHEN ?4 THEN html END, partial FROM entry_translations
              WHERE entry_id = ?1 AND target = ?2 AND provider = ?3",
         )?
         .query_row(params![id, target, provider.as_str(), bodies], |r| {
@@ -504,6 +507,7 @@ fn translated(
                 r.get::<_, Vec<u8>>(1)?,
                 r.get::<_, String>(2)?,
                 r.get::<_, Option<String>>(3)?,
+                r.get::<_, bool>(4)?,
             ))
         })
         .optional()?
@@ -537,7 +541,8 @@ fn translated(
     if title.is_none() && html.is_none() && summary.is_none() {
         return Ok(None);
     }
-    Ok(Some(PublicTranslation { lang: target.clone(), title, html, summary }))
+    let partial = partial && html.is_some();
+    Ok(Some(PublicTranslation { lang: target.clone(), title, html, summary, partial }))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
