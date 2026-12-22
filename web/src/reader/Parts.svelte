@@ -10,6 +10,7 @@
   import { newPace, scrolled, type Geometry } from '../lib/model/ahead.ts';
   import { entries } from '../lib/stores/entries.svelte';
   import Icon from '../ui/Icon.svelte';
+  import { hold } from './hold.ts';
 
   let { translation }: { translation: Translation } = $props();
 
@@ -44,7 +45,8 @@
   $effect(() => {
     const s = scroller();
     if (!s) return;
-    pace = newPace(s.scrollTop, performance.now());
+    // once the article has put the reader back where the original was (Article.svelte)
+    void tick().then(() => (pace = newPace(s.scrollTop, performance.now())));
     let settled: ReturnType<typeof setTimeout> | undefined;
     const later = (): void => {
       clearTimeout(settled);
@@ -65,26 +67,13 @@
     };
   });
 
-  /* What is being read stays where it is while the parts and lines around it change height: the part at the top of
-     the window keeps its top edge. Done here, not by the browser's scroll anchoring (Safari has none), which is off
-     meanwhile so that the two do not add up. */
+  /* what is being read stays where it is while the parts and lines around it change height */
   $effect.pre(() => {
     void [translation.parts.map((p) => p.translated), now.busy, now.all, now.stopped, now.wait, Object.keys(now.failed)];
     untrack(() => {
       const s = scroller();
-      if (!s) return;
-      const edge = s.getBoundingClientRect().top;
-      const kept = pieces().filter((el) => el.getBoundingClientRect().top <= edge).pop();
-      if (!kept) return;
-      const before = kept.getBoundingClientRect().top;
-      s.style.overflowAnchor = 'none';
-      void tick().then(() => {
-        const moved = kept.isConnected ? kept.getBoundingClientRect().top - before : 0;
-        if (moved) s.scrollTop += moved;
-        // not something the reader did
-        pace = { ...pace, top: s.scrollTop };
-        requestAnimationFrame(() => (s.style.overflowAnchor = ''));
-      });
+      // what this scrolls is not something the reader did
+      if (s) void hold(s).then(() => (pace = { ...pace, top: s.scrollTop }));
     });
   });
 </script>

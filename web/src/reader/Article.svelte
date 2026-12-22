@@ -1,6 +1,7 @@
 <script lang="ts">
   // The open article: toolbar (one tab stop, arrow keys move), header, sanitised content,
   // enclosures, prev/next pager and the phone action bar. Nothing open: a quiet placeholder.
+  import { untrack } from 'svelte';
   import type { EntryDetail, EntrySummary, Translation } from '../lib/api/types';
   import { SERVICE, targetName } from '../lib/options';
   import Notice from '../ui/Notice.svelte';
@@ -14,6 +15,7 @@
   import Failure from '../ui/Failure.svelte';
   import FeedIcon from '../ui/FeedIcon.svelte';
   import Keys from '../ui/Keys.svelte';
+  import { hold } from './hold.ts';
   import Parts from './Parts.svelte';
 
   let {
@@ -83,6 +85,18 @@
   // incomplete and outdated: there is nothing of it to show but the notice
   const shown = $derived(translation && (translation.parts.length || !translation.pending) ? translation : null);
   const title = $derived(shown?.title || entry?.title || '');
+
+  /* going from the original to its translation, or back, what is being read stays where it is */
+  let pane = $state<HTMLElement>();
+  let was: number | undefined;
+  $effect.pre(() => {
+    void shown;
+    const id = entry?.id;
+    untrack(() => {
+      if (id === was && pane) void hold(pane);
+      was = id;
+    });
+  });
 
   const f = $derived(entry ? data.feedById.get(entry.feed_id) : undefined);
   const readLabel = $derived(entry?.read ? tr('标为未读') : tr('标为已读'));
@@ -237,7 +251,7 @@
       </div>
     </header>
     <!-- the bar is outside the scroller: the text scrolls under it -->
-    <div class="pane__scroll">
+    <div class="pane__scroll" bind:this={pane}>
     <div class="article">
       <header class="article__head">
         {#if f}<a class="article__feed" href="/feed/{f.id}"><FeedIcon feed={f} /><span dir="auto">{f.title}</span></a>{/if}
@@ -285,7 +299,7 @@
       {:else}
         <div class="prose" dir="auto">
           {#if shown?.parts.length}
-            <Parts translation={shown} />
+            {#key shown}<Parts translation={shown} />{/key}
           {:else if full && detail?.full_html}
             <!-- both fields are sanitised by the server (ammonia) before storage -->
             {@html detail.full_html}

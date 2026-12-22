@@ -27,7 +27,7 @@ const scrollTo = (page: Page, at: number) =>
 const reading = (page: Page) =>
   page.locator(SCROLLER).evaluate((s) => {
     const edge = s.getBoundingClientRect().top;
-    const p = Array.from(s.querySelectorAll('.part p')).find((el) => el.getBoundingClientRect().top >= edge)!;
+    const p = Array.from(s.querySelectorAll('.prose p')).find((el) => el.getBoundingClientRect().top >= edge)!;
     return { number: /¶\d+/.exec(p.textContent ?? '')?.[0], top: Math.round(p.getBoundingClientRect().top - edge) };
   });
 
@@ -63,11 +63,16 @@ test('a long article is translated a part at a time, the next one before the rea
 test('a translation starts where the reader is; the rest fills in around it without moving the text', async ({ page, app }) => {
   await openLong(page, app, () => ({ delay: 30 }));
   await scrollTo(page, 0.5);
+  const original = await reading(page);
   await page.keyboard.press('t');
   await expect(done(page).nth(1)).toBeVisible();
   await page.waitForTimeout(600);
   // that part and what is near below it, nothing above
   expect(await done(page).count()).toBeLessThanOrEqual(3);
+  const started = await reading(page);
+  // the paragraph across the top edge stays; the next one may be pushed down by the longer translation
+  expect(started.number).toBe(original.number);
+  expect(started.top - original.top).toBeLessThan(200);
   await expect(page.locator('.part').first()).not.toHaveAttribute('lang', /./);
   const before = await reading(page);
   // clicked where it is, not scrolled to
