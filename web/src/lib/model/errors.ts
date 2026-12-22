@@ -88,10 +88,16 @@ export function words(e: unknown, api: ApiLike | null, tr: Tr, zh = true): Words
     case 'translation_failed':
       // the service's own code and words: what to fix (a key, a quota) is in them
       return own(tr('翻译服务没有完成翻译（{reason}）', { reason: m }));
+    case 'translation_rate_limited':
+      return own(tr('翻译服务的请求太频繁（{reason}）', { reason: m }));
+    case 'translation_too_long':
+      return own(tr('这一部分太长，无法翻译'));
+    case 'stale':
+      return own(tr('文章或译文已经变化'));
     case 'translation_refused':
       return own(tr('翻译服务没有完成翻译（模型拒绝了这篇内容）'));
     case 'translation_truncated':
-      return own(tr('翻译服务没有完成翻译（回答超出长度上限，可调小“每篇最多送出”）'));
+      return own(tr('翻译服务没有完成翻译（回答超出长度上限）'));
     case 'translation_mismatch':
       return own(tr('翻译服务没有完成翻译（模型的回答没有保持原文结构）'));
     case 'no_model':

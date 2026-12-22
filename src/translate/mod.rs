@@ -1,8 +1,10 @@
 //! Translation on request (docs/design.md §5.9).
 //!
-//! Nothing is translated unless a reader asks: one click sends the entry's title and the body the reader shows to
-//! the configured service, in one request, and keeps the answer. Asking again returns what is kept until the
-//! entry's text changes; then the kept one is stale (still shown, with a notice) until the reader asks once more.
+//! Nothing is translated unless a reader asks. The body the reader shows is cut into parts ([`html::split`]): one
+//! click sends the entry's title and the part being looked at to the configured service; the reader asks for the
+//! others as they are about to be read. Every part is kept, and the whole once it is complete. Asking again returns
+//! what is kept until the entry's text changes; then a complete one is stale (still shown, with a notice) until the
+//! reader asks once more, and an incomplete one is not shown.
 //!
 //! * Azure Translator takes the body as HTML. The AI services (OpenAI-compatible Chat Completions, Anthropic
 //!   Messages) get only its text, in segments with numbered marks; the markup stays here ([`segment`]).
@@ -45,6 +47,8 @@ pub const TARGETS: [&str; 14] =
 pub const DEFAULT_TARGET: &str = "zh-Hans";
 /// Requests to services at the same time; more clicks wait their turn.
 const CONCURRENCY: usize = 2;
+/// How many of them may be for parts nobody waits for yet: a click always finds a free one, or one it waits for.
+const AHEAD: usize = 1;
 const MAX_KEY_LEN: usize = 256;
 /// What the connection test sends.
 const TEST_TEXT: &str = "Hello, world.";
@@ -131,11 +135,13 @@ impl Body {
 pub struct Failure {
     pub code: &'static str,
     pub message: String,
+    /// Seconds the service asked to wait.
+    pub retry_after: Option<i64>,
 }
 
 impl Failure {
     fn new(code: &'static str, message: impl Into<String>) -> Self {
-        Self { code, message: message.into() }
+        Self { code, message: message.into(), retry_after: None }
     }
     /// The service answered, and said no.
     fn rejected(message: String) -> Self {
@@ -160,6 +166,17 @@ impl Failure {
     fn unreachable(message: String) -> Self {
         Self::new("translation_unreachable", message)
     }
+    /// The service takes no more requests for now (HTTP 429). The reader waits, not a request here.
+    fn limited(self, retry_after: Option<i64>) -> Self {
+        Self { code: "translation_rate_limited", retry_after, ..self }
+    }
+    /// The entry, or its translation, is not what the reader has.
+    fn stale() -> Self {
+        Self::new("stale", "the article or its translation changed")
+    }
+    fn busy() -> Self {
+        Self::new("busy", "this entry is being translated")
+    }
     fn off() -> Self {
         Self::new("translation_off", "translation is not set up")
     }
@@ -167,24 +184,35 @@ impl Failure {
         Self::new("no_key", "no API key is saved for this translation service")
     }
     pub fn is_conflict(&self) -> bool {
-        matches!(self.code, "translation_off" | "no_key" | "no_model" | "key_origin" | "busy")
+        matches!(self.code, "translation_off" | "no_key" | "no_model" | "key_origin" | "busy" | "stale")
     }
+}
+
+/// A piece of the body as the reader gets it: translated, or the original it still is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PartView {
+    /// Sanitised.
+    pub html: String,
+    pub translated: bool,
+    /// Characters of text left to translate in it.
+    pub chars: usize,
 }
 
 /// The translation of an entry as the reader gets it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct View {
     pub title: String,
-    /// Sanitised. `None` when the entry has no body.
-    pub html: Option<String>,
+    /// The body in order; a complete one is a single part. Empty when the entry has no body, and when what is
+    /// kept is incomplete and no longer fits the entry (`stale`): there is nothing to show then.
+    pub parts: Vec<PartView>,
+    /// How many of them are not translated yet.
+    pub pending: i64,
     pub target: String,
     pub provider: Provider,
     /// The model of an AI service.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub body: Body,
-    /// The body was longer than the limit: its end is the original text.
-    pub partial: bool,
     /// The entry changed after it was translated.
     pub stale: bool,
     /// Another model is set now: the reader may ask for its translation.
@@ -211,16 +239,34 @@ pub fn view(conn: &Connection, entry: &EntryDetail, settings: &Settings) -> anyh
     let Some(row) = translations::get(conn, entry.summary.id, &settings.translate_target, provider)? else {
         return Ok(None);
     };
-    let stale = row.source_key != source_key(&entry.summary.title, row.body, &source_html(entry, row.body));
+    let source = source_html(entry, row.body);
+    let mut stale = row.source_key != source_key(&entry.summary.title, row.body, &source);
+    let parts = if row.pending > 0 {
+        stale |= row.split != html::SPLIT_VERSION;
+        if stale {
+            Vec::new()
+        } else {
+            let mut done = translations::parts(conn, row.entry_id, &row.target, provider)?;
+            (0..)
+                .zip(html::split(&source))
+                .map(|(i, p)| match done.remove(&i) {
+                    Some(html) => PartView { html, translated: true, chars: 0 },
+                    None => PartView { html: p.html, translated: false, chars: p.chars },
+                })
+                .collect()
+        }
+    } else {
+        row.html.into_iter().map(|html| PartView { html, translated: true, chars: 0 }).collect()
+    };
     let model_changed = ai_config(settings, provider).is_some_and(|(_, m)| row.model.as_deref() != Some(m));
     Ok(Some(View {
         title: row.title,
-        html: row.html,
+        parts,
+        pending: row.pending,
         target: row.target,
         provider: row.provider,
         model: row.model,
         body: row.body,
-        partial: row.partial,
         stale,
         model_changed,
         created_at: row.created_at,
@@ -234,6 +280,18 @@ fn source_html(entry: &EntryDetail, body: Body) -> String {
         Body::Content => entry.content_html.as_deref(),
     };
     body_source(body, html, entry.summary.summary_text.as_deref())
+}
+
+/// The part at fraction `at` of the text (0: the start).
+fn part_at(parts: &[html::Part], at: f64) -> usize {
+    let total: usize = parts.iter().map(|p| p.chars).sum();
+    let mut before = 0;
+    let last = parts.len().saturating_sub(1);
+    let found = parts.iter().position(|p| {
+        before += p.chars;
+        p.chars > 0 && before as f64 > at * total as f64
+    });
+    found.unwrap_or(if at > 0.0 { last } else { 0 })
 }
 
 /// The body that was sent: `html` (the full text or the feed's content, as `body` says), else for the feed's content
@@ -332,6 +390,33 @@ struct Call {
 struct Answer {
     texts: Result<Vec<String>, Failure>,
     tokens: (i64, i64),
+    /// How long the service took, without waiting for a turn.
+    elapsed_ms: u64,
+}
+
+impl Answer {
+    fn none(f: Failure) -> Self {
+        Self { texts: Err(f), tokens: (0, 0), elapsed_ms: 0 }
+    }
+}
+
+/// What a reader asks for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Ask {
+    /// The title and the part at this fraction of the body, or what is kept when it still fits. `force`: anew
+    /// (another model, a poor answer).
+    Start { at: f64, force: bool },
+    /// One more part of what is kept. `ahead`: nobody waits for it yet.
+    Part { idx: usize, ahead: bool },
+}
+
+/// What was done.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Done {
+    /// The part asked for, by [`Ask::Part`].
+    pub part: Option<(usize, String)>,
+    /// How long the service took; `None` when nothing was sent.
+    pub elapsed_ms: Option<u64>,
 }
 
 pub struct Translator {
@@ -343,6 +428,7 @@ pub struct Translator {
     /// Entries being translated right now: a second click waits for nothing and is told so.
     busy: Mutex<HashSet<i64>>,
     permits: Semaphore,
+    ahead: Semaphore,
 }
 
 struct BusyGuard<'a> {
@@ -367,6 +453,7 @@ impl Translator {
             endpoints,
             busy: Mutex::default(),
             permits: Semaphore::new(CONCURRENCY),
+            ahead: Semaphore::new(AHEAD),
         })
     }
 
@@ -379,11 +466,10 @@ impl Translator {
         ai::clean_endpoint(provider, raw, self.policy())
     }
 
-    /// Translate entry `id` as the reader shows it (`body`), unless what is kept still fits and `force` is off.
-    /// `None`: no such entry.
-    pub async fn translate(&self, id: i64, body: Body, force: bool) -> anyhow::Result<Option<Result<(), Failure>>> {
+    /// Translate entry `id`, or a part of it, as the reader shows it (`body`). `None`: no such entry.
+    pub async fn translate(&self, id: i64, body: Body, ask: Ask) -> anyhow::Result<Option<Result<Done, Failure>>> {
         if !self.busy.lock().unwrap_or_else(|e| e.into_inner()).insert(id) {
-            return Ok(Some(Err(Failure::new("busy", "this entry is being translated"))));
+            return Ok(Some(Err(Failure::busy())));
         }
         let _guard = BusyGuard { set: &self.busy, id };
         let loaded = self
@@ -396,11 +482,15 @@ impl Translator {
                     Provider::Off => None,
                     p => translations::get(c, id, &settings.translate_target, p)?,
                 };
+                let done = match &kept {
+                    Some(r) if r.pending > 0 => translations::parts(c, id, &r.target, provider)?,
+                    _ => Default::default(),
+                };
                 let key = provider.key_id().map(|k| translations::key(c, k)).transpose()?.flatten();
-                Ok(Some((settings, entry, kept, key)))
+                Ok(Some((settings, entry, kept, done, key)))
             })
             .await?;
-        let Some((settings, entry, kept, key)) = loaded else { return Ok(None) };
+        let Some((settings, entry, kept, mut done, key)) = loaded else { return Ok(None) };
         if settings.translate_provider == Provider::Off {
             return Ok(Some(Err(Failure::off())));
         }
@@ -408,44 +498,73 @@ impl Translator {
         let body = if body == Body::Full && entry.full_html.is_none() { Body::Content } else { body };
         let source = source_html(&entry, body);
         let fingerprint = source_key(&entry.summary.title, body, &source);
-        if !force && kept.is_some_and(|r| r.body == body && r.source_key == fingerprint) {
-            return Ok(Some(Ok(())));
-        }
+        let kept = kept.filter(|r| {
+            r.body == body && r.source_key == fingerprint && (r.pending == 0 || r.split == html::SPLIT_VERSION)
+        });
+        let parts = html::split(&source);
+        // The row to add to, if there is one, and the part to send.
+        let (kept, idx, ahead) = match (ask, kept) {
+            (Ask::Start { force: false, .. }, Some(_)) => return Ok(Some(Ok(Done::default()))),
+            (Ask::Start { at, .. }, _) => (None, part_at(&parts, at), false),
+            (Ask::Part { .. }, None) => return Ok(Some(Err(Failure::stale()))),
+            (Ask::Part { idx, .. }, Some(_)) if idx >= parts.len() => {
+                return Ok(Some(Err(Failure::new("invalid_part", "the article has no such part"))));
+            }
+            // complete meanwhile: the reader gets the whole
+            (Ask::Part { .. }, Some(r)) if r.pending == 0 => return Ok(Some(Ok(Done::default()))),
+            (Ask::Part { idx, ahead }, Some(r)) => {
+                if let Some(html) = done.remove(&i64::try_from(idx)?) {
+                    return Ok(Some(Ok(Done { part: Some((idx, html)), elapsed_ms: None })));
+                }
+                (Some(r), idx, ahead)
+            }
+        };
         let call = match self.prepare(&settings, key) {
             Ok(c) => c,
             Err(f) => return Ok(Some(Err(f))),
         };
+        let provider = call.provider;
+        let part = parts.get(idx).filter(|p| p.chars > 0);
+        if part.is_some_and(html::Part::too_long) && !provider.is_ai() {
+            return Ok(Some(Err(Failure::new("translation_too_long", "this part is too long for one request"))));
+        }
+        // One at a time; the next one is asked for again.
+        let _ahead = match ahead.then(|| self.ahead.try_acquire()) {
+            Some(Err(_)) => return Ok(Some(Err(Failure::busy()))),
+            permit => permit,
+        };
 
         let title = html::escape(&entry.summary.title);
-        let budget = usize::try_from(settings.translate_max_chars).unwrap_or(0).saturating_sub(title.chars().count());
-        let ai = call.provider.is_ai();
-        let split = html::split(&if ai { source.clone() } else { html::protect(&source) }, budget);
-        let segments = ai.then(|| segment::Segments::new(&split.head));
-        let mut texts = vec![title.as_str()];
-        match &segments {
-            Some(s) => texts.extend(s.texts.iter().map(String::as_str)),
-            None if !split.head.is_empty() => texts.push(&split.head),
-            None => {}
+        let segments = part.filter(|_| provider.is_ai()).map(|p| segment::Segments::new(&p.html));
+        let marked = part.filter(|_| !provider.is_ai()).map(|p| html::protect(&p.html));
+        let with_title = kept.is_none();
+        let mut texts = Vec::new();
+        if with_title {
+            texts.push(title.as_str());
         }
+        texts.extend(segments.iter().flat_map(|s| &s.texts).chain(&marked).map(String::as_str));
+        // The title and its translation go along with a later part, so that it uses the same words.
+        let about = kept.as_ref().map(|r| (entry.summary.title.as_str(), r.title.as_str()));
         let chars = texts.iter().map(|t| t.chars().count()).sum::<usize>();
-        let answer = self.call(&call, &settings.translate_target, &texts, chars).await?;
+        let answer = self.call(&call, &settings.translate_target, about, &texts, chars).await?;
         drop(call.key);
         let (tokens_in, tokens_out) = answer.tokens;
-        let provider = call.provider;
-        // What the answer says, as the title and the head of the body (HTML).
-        let parts = answer.texts.and_then(|mut got| match &segments {
-            None => {
-                let head = (got.len() > 1).then(|| got.swap_remove(1));
-                Ok((got.swap_remove(0), head.unwrap_or_default()))
-            }
-            Some(s) => {
-                let who = if provider == Provider::Openai { "OpenAI-compatible service" } else { "Anthropic API" };
-                let title = segment::plain(&got[0]).ok_or_else(|| Failure::mismatch(who))?;
-                let head = s.fill(&got[1..]).ok_or_else(|| Failure::mismatch(who))?;
-                Ok((title, head))
-            }
+        // What the answer says, as the title (when it was sent) and the part (HTML).
+        let answered = answer.texts.and_then(|mut got| {
+            let who = if provider == Provider::Openai { "OpenAI-compatible service" } else { "Anthropic API" };
+            let t = with_title.then(|| got.remove(0));
+            Ok(match &segments {
+                None if provider.is_ai() => {
+                    (t.map(|t| segment::plain(&t).ok_or_else(|| Failure::mismatch(who))).transpose()?, None)
+                }
+                None => (t, got.pop()),
+                Some(s) => (
+                    t.map(|t| segment::plain(&t).ok_or_else(|| Failure::mismatch(who))).transpose()?,
+                    Some(s.fill(&got).ok_or_else(|| Failure::mismatch(who))?),
+                ),
+            })
         });
-        let (t_title, head) = match parts {
+        let (t_title, t_html) = match answered {
             Ok(p) => p,
             Err(f) => {
                 if tokens_in + tokens_out > 0 {
@@ -459,41 +578,69 @@ impl Translator {
         };
 
         let base = entry.summary.url.as_deref().and_then(|u| Url::parse(u).ok());
-        let tail = split.tail;
-        let partial = !tail.is_empty() && !source.is_empty();
-        let has_body = !source.is_empty();
+        let original = parts.get(idx).map(|p| p.html.clone()).unwrap_or_default();
         let (t_title, t_html) = tokio::task::spawn_blocking(move || {
-            let title = sanitize::text(&t_title, feed::TITLE_CHARS);
+            let title = t_title.map(|t| sanitize::text(&t, feed::TITLE_CHARS));
             let base = base.unwrap_or_else(|| Url::parse("about:blank").expect("constant URL"));
-            // The tail is stored content (marked by `protect` for Azure): sanitising it again only drops the marks.
-            let html = has_body.then(|| sanitize::html(&format!("{head}{tail}"), &base));
-            (title, html)
+            (title, t_html.map(|h| html::renumber(&sanitize::html(&h, &base), &original)))
         })
         .await?;
+        let model = ai_config(&settings, provider).map(|(_, m)| m.to_owned());
+        let chars = i64::try_from(chars).unwrap_or(i64::MAX);
+        let now = store::now();
+        let elapsed_ms = Some(answer.elapsed_ms);
+        let usage = move |tx: &Connection| match tokens_in + tokens_out {
+            0 => Ok(()),
+            _ => translations::add_usage(tx, provider, now, 0, tokens_in, tokens_out),
+        };
+        if let Some(kept) = kept {
+            let html = t_html.unwrap_or_default();
+            let row = Row { model, ..kept };
+            let (at, add) = (i64::try_from(idx)?, html.clone());
+            let stored = self
+                .store
+                .write(move |tx| {
+                    usage(tx)?;
+                    translations::add(tx, &row, at, &add, chars, now)
+                })
+                .await?;
+            return Ok(Some(if stored {
+                Ok(Done { part: Some((idx, html)), elapsed_ms })
+            } else {
+                Err(Failure::stale())
+            }));
+        }
         let row = Row {
             entry_id: id,
             target: settings.translate_target.clone(),
             provider,
             body,
             source_key: fingerprint,
-            title: t_title,
-            html: t_html,
-            partial,
-            chars: i64::try_from(chars).unwrap_or(i64::MAX),
-            created_at: store::now(),
-            model: ai_config(&settings, provider).map(|(_, m)| m.to_owned()),
+            title: t_title.unwrap_or_default(),
+            html: None,
+            parts: i64::try_from(parts.len())?,
+            pending: 0,
+            split: html::SPLIT_VERSION,
+            chars,
+            created_at: now,
+            model,
         };
+        // Parts with nothing to translate (images, code) are done as they are.
+        let done: Vec<(i64, String)> = (0..)
+            .zip(parts)
+            .filter_map(|(i, p)| match &t_html {
+                Some(html) if usize::try_from(i) == Ok(idx) => Some((i, html.clone())),
+                _ => (p.chars == 0).then_some((i, p.html)),
+            })
+            .collect();
         let stored = self
             .store
             .write(move |tx| {
-                let stored = translations::put(tx, &row)?;
-                if stored && tokens_in + tokens_out > 0 {
-                    translations::add_usage(tx, provider, row.created_at, 0, tokens_in, tokens_out)?;
-                }
-                Ok(stored)
+                usage(tx)?;
+                translations::begin(tx, &row, &done)
             })
             .await?;
-        Ok(stored.then_some(Ok(())))
+        Ok(stored.then_some(Ok(Done { part: None, elapsed_ms })))
     }
 
     /// A short text through the configured service with the saved key.
@@ -513,9 +660,8 @@ impl Translator {
             Ok(c) => c,
             Err(f) => return Ok(Err(f)),
         };
-        let started = std::time::Instant::now();
-        let answer = self.call(&call, &settings.translate_target, &[TEST_TEXT], TEST_TEXT.len()).await?;
-        let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let answer = self.call(&call, &settings.translate_target, None, &[TEST_TEXT], TEST_TEXT.len()).await?;
+        let elapsed_ms = answer.elapsed_ms;
         let (tokens_in, tokens_out) = answer.tokens;
         let provider = call.provider;
         if tokens_in + tokens_out > 0 {
@@ -574,11 +720,19 @@ impl Translator {
         }
     }
 
-    /// One request to the service, over the global default network (a plain-http endpoint directly).
-    async fn call(&self, call: &Call, target: &str, texts: &[&str], chars: usize) -> anyhow::Result<Answer> {
+    /// One request to the service, over the global default network (a plain-http endpoint directly). `about`: the
+    /// article's title and its translation, for an AI service to keep to.
+    async fn call(
+        &self,
+        call: &Call,
+        target: &str,
+        about: Option<(&str, &str)>,
+        texts: &[&str],
+        chars: usize,
+    ) -> anyhow::Result<Answer> {
         let key = call.key.as_deref().map(String::as_str);
         let (who, req) = match call.provider {
-            Provider::Off => return Ok(Answer { texts: Err(Failure::off()), tokens: (0, 0) }),
+            Provider::Off => return Ok(Answer::none(Failure::off())),
             Provider::Azure => {
                 let key = key.unwrap_or_default();
                 let region = call.region.as_deref();
@@ -586,7 +740,7 @@ impl Translator {
             }
             Provider::Openai => (
                 "OpenAI-compatible service",
-                openai::request(&call.endpoint, key, &call.model, &ai::system(target), &ai::user(texts))?,
+                openai::request(&call.endpoint, key, &call.model, &ai::system(target), &ai::user(about, texts))?,
             ),
             Provider::Anthropic => (
                 "Anthropic API",
@@ -595,17 +749,17 @@ impl Translator {
                     key.unwrap_or_default(),
                     &call.model,
                     &ai::system(target),
-                    &ai::user(texts),
+                    &ai::user(about, texts),
                     anthropic::max_tokens(chars),
                 )?,
             ),
         };
-        let got = match self.send(call, req).await? {
+        let (got, elapsed_ms) = match self.send(call, req).await? {
             Ok(got) => got,
-            Err(e) => return Ok(Answer { texts: Err(Failure::unreachable(format!("{who}: {e}"))), tokens: (0, 0) }),
+            Err(e) => return Ok(Answer::none(Failure::unreachable(format!("{who}: {e}")))),
         };
         let status = got.status.as_u16();
-        Ok(match call.provider {
+        let mut answer = match call.provider {
             Provider::Openai | Provider::Anthropic => {
                 let reply = if call.provider == Provider::Openai {
                     openai::parse(status, &got.body, key)
@@ -615,13 +769,19 @@ impl Translator {
                 let tokens = (reply.tokens_in, reply.tokens_out);
                 let texts =
                     reply.text.and_then(|t| ai::parse_array(&t, texts.len()).ok_or_else(|| Failure::mismatch(who)));
-                Answer { texts, tokens }
+                Answer { texts, tokens, elapsed_ms }
             }
-            _ => Answer { texts: azure::parse(status, &got.body, texts.len()), tokens: (0, 0) },
-        })
+            _ => Answer { texts: azure::parse(status, &got.body, texts.len()), tokens: (0, 0), elapsed_ms },
+        };
+        if status == 429 {
+            let wait = got.headers.get(reqwest::header::RETRY_AFTER).and_then(|v| v.to_str().ok()?.trim().parse().ok());
+            answer.texts = answer.texts.map_err(|f| f.limited(wait));
+        }
+        Ok(answer)
     }
 
-    async fn send(&self, call: &Call, req: Request) -> anyhow::Result<Result<Fetched, String>> {
+    /// The answer, and how long the service took to give it.
+    async fn send(&self, call: &Call, req: Request) -> anyhow::Result<Result<(Fetched, u64), String>> {
         let local = call.provider.is_ai() && !ai::is_secure(&call.endpoint);
         let spec = if local {
             None
@@ -633,7 +793,9 @@ impl Translator {
         };
         let route = spec.as_ref().map_or(Route::Direct, Route::Proxy);
         let _permit = self.permits.acquire().await?;
-        Ok(self.http.send(route, req).await.map_err(|e| ai::translate_env(&e.to_string())))
+        let started = std::time::Instant::now();
+        let got = self.http.send(route, req).await.map_err(|e| ai::translate_env(&e.to_string()));
+        Ok(got.map(|got| (got, u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX))))
     }
 
     pub async fn status(&self) -> anyhow::Result<Status> {
