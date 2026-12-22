@@ -324,6 +324,10 @@ impl ZhRules {
         for html in [&mut e.content_html, &mut e.full_html].into_iter().flatten() {
             replace(html, |s| zh.html(s));
         }
+        // what a translation has not reached yet is the original too
+        for part in e.translation.iter_mut().flat_map(|t| &mut t.parts).filter(|p| !p.translated) {
+            replace(&mut part.html, |s| zh.html(s));
+        }
     }
 }
 

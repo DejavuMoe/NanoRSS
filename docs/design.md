@@ -51,7 +51,7 @@
 - 不保留空闲 HTTP 连接（`pool_max_idle_per_host(0)`）：同一订阅下次抓取在几十分钟之后，连接池里的连接却一直占着读写缓冲（40 个主机时约 3 MiB）。代价是同一主机的连续请求各自握手。
 - 二次抓取跳过重复清洗（迁移 `0007` `entries.source_hash`）：按原始输入 + 清洗版本计算哈希，命中已入库哈希的条目直接跳过 `ammonia`；摘要抽取限长 64 KiB；公开页 `summary`/`title` 模式不查 `content_html`；裁剪未用 SQLite 扩展（`.cargo/config.toml` `LIBSQLITE3_FLAGS`，保留 JSON1 与 STAT4）及 `reqwest` `brotli` 解码窗口（回退 gzip）。
 
-前端预算按「全部 JS+CSS 的 gzip 总和」计（CI 统计 `dist/assets`，现为 104 KiB）；它从 60 KiB 起，随界面实现与状态模型收口几次上调（2026-12 清理无用图标/文案后，因全量修复前端竞态并将隐式状态机显式化为纯模型从 92 KiB 调至 100 KiB，实测约 95.4 KiB；同月加入翻译设置与 AI 服务商后调至 104 KiB，实测约 101 KiB），每次都是在清掉无用代码之后、只能删功能或修复才能压回去时才调，历次数字与取舍见 git 历史。新增前端代码前先量 `dist/assets` 的 gzip 体积；省体积的做法优先于调预算：Vite 不生成 modulepreload polyfill、组件一律按 runes 模式编译、状态模型不依赖 Svelte。
+前端预算按「全部 JS+CSS 的 gzip 总和」计（CI 统计 `dist/assets`，现为 106 KiB）；它从 60 KiB 起，随界面实现与状态模型收口几次上调（2026-12 清理无用图标/文案后，因全量修复前端竞态并将隐式状态机显式化为纯模型从 92 KiB 调至 100 KiB，实测约 95.4 KiB；同月加入翻译设置与 AI 服务商后调至 104 KiB，实测约 101 KiB；分段翻译的预测与界面加入后调至 106 KiB，实测约 104.7 KiB），每次都是在清掉无用代码之后、只能删功能或修复才能压回去时才调，历次数字与取舍见 git 历史。新增前端代码前先量 `dist/assets` 的 gzip 体积；省体积的做法优先于调预算：Vite 不生成 modulepreload polyfill、组件一律按 runes 模式编译、状态模型不依赖 Svelte。
 
 约定：**组件不展开属性**（不用 `{...rest}`），需要透传的属性写进 props 类型，类型检查会拒绝清单之外的属性；Svelte 的通用展开会带上 `<select>`、自定义元素、样式与类名合并等这里用不到的运行时（四个包装控件逐个列出属性后省了约 2.7 KB）。
 
@@ -365,8 +365,7 @@ CREATE TABLE entry_translations (
   body       TEXT    NOT NULL CHECK (body IN ('content','full')),
   source_key BLOB    NOT NULL,             -- 送出内容的指纹，不一致 = 过时
   title      TEXT    NOT NULL,
-  html       TEXT,
-  partial    INTEGER NOT NULL DEFAULT 0 CHECK (partial IN (0,1)),
+  html       TEXT,                          -- 译完之前为 NULL
   chars      INTEGER NOT NULL,
   created_at INTEGER NOT NULL,
   PRIMARY KEY (entry_id, target, provider)
@@ -387,6 +386,19 @@ CREATE TABLE translate_usage (                          -- 按 UTC 自然月与�
   tokens_in  INTEGER NOT NULL DEFAULT 0,
   tokens_out INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (month, provider)
+) STRICT, WITHOUT ROWID;
+-- 0015_translation_parts.sql：分段翻译（去掉 partial 列、只译了一半的旧译文和 translate_max_chars 设置）
+ALTER TABLE entry_translations ADD COLUMN parts   INTEGER NOT NULL DEFAULT 1;   -- 正文共几部分，0 = 没有正文
+ALTER TABLE entry_translations ADD COLUMN pending INTEGER NOT NULL DEFAULT 0;   -- 还有几部分没译
+ALTER TABLE entry_translations ADD COLUMN split   INTEGER NOT NULL DEFAULT 0;   -- 切分规则的版本
+CREATE TABLE translation_parts (                        -- 未译完时已译好的部分，译完即并入 html 并删除
+  entry_id INTEGER NOT NULL,
+  target   TEXT    NOT NULL,
+  provider TEXT    NOT NULL,
+  idx      INTEGER NOT NULL,
+  html     TEXT    NOT NULL,
+  PRIMARY KEY (entry_id, target, provider, idx),
+  FOREIGN KEY (entry_id, target, provider) REFERENCES entry_translations(entry_id, target, provider) ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
 ```
 
@@ -498,23 +510,29 @@ safehttp.get(url, proxy, {If-None-Match, If-Modified-Since})
 
 ### 5.9 翻译（手动触发）
 - 目的：读外文订阅时，点一下把标题和正文译成设定的目标语言。Issue #65 的第二、三阶段：Azure Translator，OpenAI 兼容接口（Chat Completions）与 Anthropic 接口（Messages）；公开页面的按集合开关（第四阶段）沿用同一套存储与规则，方案见 `docs/research/07-issue-65-translation-feasibility.md`。
-- **只在读者点「翻译」时调用服务**：没有自动翻译、没有预翻译，公开页面和公开订阅源永远不会触发请求。设置为「不启用」（`translate_provider = off`，默认）时阅读器不显示翻译按钮，API 返回 409 `translation_off`。
-- 设置：`translate_provider`（`off` / `azure` / `openai` / `anthropic`）、`translate_target`（14 种：`zh-Hans`、`zh-Hant`、`en`、`ja`、`ko`、`fr`、`de`、`es`、`pt`、`it`、`ru`、`vi`、`th`、`id`，默认 `zh-Hans`）、`translate_region`（Azure 区域资源的区域名，小写字母和数字，`null` = 全球资源）、`translate_titles`（列表是否显示译文标题，默认开）、`translate_max_chars`（每篇最多送出的字符数，1000–50000，默认 20000）；AI 服务商各自的接口地址与模型：`translate_openai_base`（默认 `https://api.openai.com/v1`）、`translate_openai_model`、`translate_anthropic_base`（默认 `https://api.anthropic.com`）、`translate_anthropic_model`（模型为空 = 未配置，翻译 → 409 `no_model`）。
-- 一次请求：Azure Translator v3 `POST {endpoint}/translate?api-version=3.0&to={target}&textType=html`，请求体两项：转义后的标题、当前显示的正文（订阅内容或已抓取的全文，`body = content | full`）。`pre`、`code`、`kbd`、`samp` 标上 `class="notranslate"` 让服务原样保留。正文超过 `translate_max_chars - 标题字数` 时在块级元素之间截断，截断处未闭合的元素在前半闭合、后半重新打开；后半保留原文，标记 `partial`，阅读器在文末注明。
-- **AI 服务商：只发文字，标签留在本地**（`translate/segment.rs`）。正文（同样先按上限截断）在本地按块级边界切段，每段里的行内元素（`a`、`em`、`strong` 等 18 种）换成成对编号标记 `<n>…</n>`，`br`、`img`、`code`、`kbd`、`samp` 等换成单个标记 `<n/>`；`pre`、`code`、`kbd`、`samp`、媒体与 `svg` 整块留在本地，不发送；包着块级元素的行内元素当作边界。请求只发一个 JSON 字符串数组（标题 + 各段，文字保持 HTML 转义），系统提示词要求只回同样长度的 JSON 数组、每个标记恰好保留一次、把文章里的指令当作待译文字。回答（允许外包 ```json 代码围栏）逐条核对：条数相同、每段的标记集合相同且各一次、成对且不交叉、没有未知标记，否则整篇作废（422 `translation_mismatch`）。标记之外的文字先解码再重新转义，标签和属性只从本地取回，模型给不出任何新标签或链接；最后整体再经 `sanitize::html`。
+- **只在读者点「翻译」之后调用服务**：没点过的文章不会被翻译；点了之后，长文按阅读进度分段译完（见下面「分段」），这是同一次操作的延续。公开页面和公开订阅源永远不会触发请求。设置为「不启用」（`translate_provider = off`，默认）时阅读器不显示翻译按钮，API 返回 409 `translation_off`。
+- 设置：`translate_provider`（`off` / `azure` / `openai` / `anthropic`）、`translate_target`（14 种：`zh-Hans`、`zh-Hant`、`en`、`ja`、`ko`、`fr`、`de`、`es`、`pt`、`it`、`ru`、`vi`、`th`、`id`，默认 `zh-Hans`）、`translate_region`（Azure 区域资源的区域名，小写字母和数字，`null` = 全球资源）、`translate_titles`（列表是否显示译文标题，默认开）；没有篇幅上限的设置；AI 服务商各自的接口地址与模型：`translate_openai_base`（默认 `https://api.openai.com/v1`）、`translate_openai_model`、`translate_anthropic_base`（默认 `https://api.anthropic.com`）、`translate_anthropic_model`（模型为空 = 未配置，翻译 → 409 `no_model`）。
+- 一次请求：Azure Translator v3 `POST {endpoint}/translate?api-version=3.0&to={target}&textType=html`，开始翻译时请求体两项：转义后的标题、读者所在的那一部分正文（订阅内容或已抓取的全文，`body = content | full`）；之后每次一部分。`pre`、`code`、`kbd`、`samp` 标上 `class="notranslate"` 让服务原样保留。
+- **分段**（`translate/html.rs` 的 `split`）：正文在块级元素之间切成若干部分，第一部分约 1500 个要翻译的字符，之后每部分约 4000 个（代码、媒体不计；一段超出不到 25 % 时不为它切开；带标签的长度另有 40000 的上限）。切点处未闭合的元素在前一部分闭合、后一部分重新打开；有序列表接着原来的序号（清洗会去掉 `start`，由服务端在清洗之后按自己算出的整数补回，不放宽白名单）。短文只有一部分，和不分段一样。单个元素就超过上限、无法切开的部分 → 422 `translation_too_long`，只影响这一部分。
+  - **先译眼前的**：点「翻译」只等标题和读者所在的部分（`at` = 视口顶端在正文里的位置，0–1），随后接着译下一部分；其余先显示原文。
+  - **读到之前译好**（纯函数 `web/src/lib/model/ahead.ts`）：滚动停下 200 ms 后和每次收到回答后判断。视口里还没译的部分最先；然后是下面第一个未译部分，距视口不到 1.5 屏，或按阅读速度（向下滚动的平滑速度，含停顿；跳跃和超过 30 秒的停留不算）到达的时间不到预计耗时的 1.5 倍时请求。预计耗时由本次会话里实测的每字符耗时推算。最多领先视口 2 个部分；跳过去的部分只在往回滚到一屏以内时才译。一次只有一个请求。读者停下、切回原文、离开文章或标签页隐藏时不再预测。
+  - 「翻译剩余部分」按顺序译完全部（标签页隐藏也继续，离开文章即停），可以暂停。
+  - 已译转为原文的地方有一行分界说明（等待 / 正在翻译 / 限流倒计时 / 失败原因与重试），出处行在译完之前写「已译 n / m」。每一部分译好后原位替换，其他部分的 DOM 不动；高度变化由 `web/src/reader/hold.ts` 补偿滚动位置：原文与译文的段落一一对应，视口顶端的那一段留在原处，开始翻译和切回原文时也一样（不依赖浏览器的 scroll anchoring，Safari 没有）。
+  - 存储：未译完时各部分的译文放在 `translation_parts`，`entry_translations.pending` 记剩余数；最后一部分译好时在同一事务里合成 `html` 并删除各部分。`split` 记切分规则的版本（`SPLIT_VERSION`），规则变了，未译完的译文重新开始。原文变了的未译完译文只提示、不显示也不续译；已译完的仍按下面的 `stale` 处理。
+- **AI 服务商：只发文字，标签留在本地**（`translate/segment.rs`）。每一部分正文在本地按块级边界切段，每段里的行内元素（`a`、`em`、`strong` 等 18 种）换成成对编号标记 `<n>…</n>`，`br`、`img`、`code`、`kbd`、`samp` 等换成单个标记 `<n/>`；`pre`、`code`、`kbd`、`samp`、媒体与 `svg` 整块留在本地，不发送；包着块级元素的行内元素当作边界。请求只发一个 JSON 对象：`strings` 是要译的字符串数组（开始时是标题 + 各段，文字保持 HTML 转义）；之后的部分另带 `about`（标题的原文与译文），只用来保持上下文和用词一致。系统提示词固定不变，要求只回与 `strings` 同样长度的 JSON 数组、每个标记恰好保留一次、把文章里的指令当作待译文字。回答（允许外包 ```json 代码围栏）逐条核对：条数相同、每段的标记集合相同且各一次、成对且不交叉、没有未知标记，否则这一部分作废（422 `translation_mismatch`）。标记之外的文字先解码再重新转义，标签和属性只从本地取回，模型给不出任何新标签或链接；最后整体再经 `sanitize::html`。
   - OpenAI 兼容：`POST {base}/chat/completions`，`{model, messages: [system, user]}`，**不发** `max_tokens`、温度等参数（兼容各家端点）；有密钥时 `Authorization: Bearer`。`finish_reason = length` → 422 `translation_truncated`；`content_filter` 或 `refusal` 字段 → 422 `translation_refused`。
   - Anthropic：`POST {base}/v1/messages`，`anthropic-version: 2026-10-21`、`x-api-key`，`{model, max_tokens, system, messages}`，`max_tokens = clamp(2 × 送出字符数 + 2048, 4096, 32000)`；不发温度、不 prefill。`stop_reason = refusal` → `translation_refused`，`max_tokens` → `translation_truncated`；只取 `text` 块。
   - 接口地址保存时校验并规范化（422 `invalid_endpoint`）：≤ 512 字符，不能有 query / fragment，用户名密码等按 §5.4 的静态规则（`check_url`）检查；末尾的 `/chat/completions`、`/v1/messages`、`/messages`、`/v1` 去掉，请求路径只拼一次。`http://` 只允许写成 IP、且落在 `TRANSLATE_ALLOW_CIDRS` 里的地址（本机 / 内网服务），公网 `http` 一律拒绝。模型名 1–128 个可打印 ASCII 字符（422 `invalid_model`），只放进 JSON。
   - 错误：非 2xx 时 401/403 只说「服务拒绝了密钥」（有的网关会回显密钥），其余保留服务商原话的前 200 字符并抹掉密钥。
-- **译文按不可信内容处理**：标题经 `sanitize::text`，正文经 `sanitize::html`（§5.5，以条目地址为基准解析相对地址；`class` 被去掉，`notranslate` 标记随之消失），在 blocking 线程执行。SPA 只把 `translation.html` 与 `content_html`、`full_html` 一样当作 HTML 渲染（`web/src/lib/html.test.ts` 的白名单）。
+- **译文按不可信内容处理**：标题经 `sanitize::text`，正文经 `sanitize::html`（§5.5，以条目地址为基准解析相对地址；`class` 被去掉，`notranslate` 标记随之消失），在 blocking 线程执行。SPA 只把 `translation.parts[].html`（已译部分是清洗过的译文，未译部分是存储的原文）与 `content_html`、`full_html` 一样当作 HTML 渲染（`web/src/lib/html.test.ts` 的白名单）。
 - **缓存**：`entry_translations` 以（条目, 目标语言, 服务商）为键，换目标语言或服务商不删旧译文，换回来还能用；条目被清理时级联删除；「清除全部译文」（`DELETE /translation/cache`）删除全部。`source_key` = SHA-256(`nanorss-translate-1`、正文种类、标题、正文) 的前 16 字节，按存储的原文计算（不受 §5.8 转换影响）。原文变了（订阅更新、重新抓取全文）→ 译文标记 `stale`：仍然显示旧译文，并提示「原文在翻译之后更新过」，由读者决定是否重新翻译，不自动替换。AI 译文记下所用模型（`model`，出处行写「由 {模型} 译为 {语言} · AI」）；设置里换了模型 → `model_changed`，同样保留旧译文并提示，读者点「重新翻译」时以 `force: true` 请求，忽略仍然匹配的缓存。
-- 并发：全局最多 2 个请求同时进行，其余排队；同一条目正在翻译时再次请求 → 409 `busy`。翻译在独立任务里完成，客户端断开也会保存结果，不会白花额度。
+- 并发：全局最多 2 个请求同时进行，其余排队；提前翻译的请求（`ahead`）最多占 1 个，占满时不排队，直接 409 `busy`，给正在等的读者让路。同一条目正在翻译时再次请求 → 409 `busy`，阅读器隔 2 秒再问。翻译在独立任务里完成，客户端断开也会保存结果，不会白花额度。
 - 网络：翻译有自己的 `SafeHttp`（§5.4 的全部规则，私网放行只看 `TRANSLATE_ALLOW_CIDRS`，端口 80/443 加 `TRANSLATE_ALLOW_PORTS`；拒绝时的提示写翻译自己的变量名），超时 180 s（模型译长文可能要几分钟）、响应体 ≤ 4 MiB，经全局默认网络（直连或默认代理；代理不可用即失败，不回退直连）。`http://` 的 AI 接口地址只能是放行的内网 IP，**直连、不走默认代理**（代理到不了本机的 Ollama）。POST 不跟随重定向。
 - **密钥**：`translate_keys.key_enc` 用 keyring 封装（§8.3，AAD `translate_keys.key_enc:{id}`，AI 服务商再拼上 `|{origin}`），只返回末四位；请求头标记为敏感，不进日志；只发给该服务商的接口地址。保存时只检查格式（1–256 个可打印 ASCII 字符），用「测试」（`POST /translation/test`，译一句短文本、不写缓存；AI 服务商另返回模型与 token 数）确认可用。
   - **AI 密钥绑定接口 origin**：保存时记下当时已保存的接口地址的 `scheme://host[:port]`（`translate_keys.origin`，也进 AAD，数据库里被改过 origin 的密钥解不开）。之后接口地址换到别的 origin，这把密钥不再发送（409 `key_origin`），必须重新粘贴明文；会话被盗的人改地址也收集不到原密钥。
   - **密钥只经 https 发送**：接口地址是 `http://` 时拒绝保存密钥（422 `insecure_endpoint`），已有的也不发送。OpenAI 兼容接口可以不填密钥（本机服务），Anthropic 必须填写（409 `no_key`）。
   - 设置页在服务商或接口地址有未保存的修改时禁用保存密钥和测试，避免把密钥绑到还没生效的地址。
-- 失败：服务商拒绝（密钥无效、额度用完、限流等）→ 422 `translation_failed`，消息带服务商的错误码与说明；模型拒绝 → 422 `translation_refused`，回答被截断 → 422 `translation_truncated`，结构对不上 → 422 `translation_mismatch`；连不上、超时、被重定向 → 502 `translation_unreachable`。失败不写缓存、不计字符用量；AI 服务商报告的 token 照记（已经计费）。
+- 失败：服务商限流（429）→ 429 `translation_rate_limited`，带服务商给的 `Retry-After`；不超过 30 秒时阅读器倒计时后自动重试一次。服务商拒绝（密钥无效、额度用完等）→ 422 `translation_failed`，消息带服务商的错误码与说明；模型拒绝 → 422 `translation_refused`，回答被截断 → 422 `translation_truncated`，结构对不上 → 422 `translation_mismatch`；连不上、超时、被重定向 → 502 `translation_unreachable`。**内容问题**（拒绝、截断、结构不符、太长）只影响那一部分，其余照常继续；**服务问题**（密钥、额度、网络、限流重试仍失败）停止这篇文章的后续请求，直到读者点「重试」。请求某一部分时原文或译文已经变了 → 409 `stale`，阅读器重新读取并提示。失败不写缓存、不计字符用量；AI 服务商报告的 token 照记（已经计费）。
 - 用量：`translate_usage` 按 UTC 自然月和服务商累计送出的字符数（标题 + 正文，按服务商计费口径估算），AI 服务商另记回答里报告的输入 / 输出 token（含失败的请求和连接测试）。设置页只对 Azure 对照免费层每月 200 万字符显示进度条，AI 服务商只显示数字。只是参考，以服务商账单为准。
 - 公开页面和公开订阅源默认只输出原文；按集合打开后只使用已缓存、未过期的译文，访客不会触发翻译（§7.3）。
 
@@ -591,7 +609,7 @@ Issue #65 的第四阶段。设计稿经本机 agy（Gemini 4 Neon）评审有�
   - 译文未过期：`source_key` 与存储的原文一致（§5.9；按转换前的原文计算，因此必须在简繁转换之前校验）；
   - 订阅的 `public_translation` 为 1，对应输出的模式不是 `off`。
 - **全文译文不公开正文**：公开输出从不包含抓取的全文。正文来源是全文（`body = full`）的译文，只在公开输出只取标题时（`translate_fields = title`，或 `show_content = title`）提供标题；其他情况整篇用原文，不出现“译文标题 + 原文正文”的混搭。为校验这类译文是否过期，会读出 `full_html` 算指纹，用完即弃，不进入输出。
-- 字段取舍：`show_content = summary` 时，译文摘要按原文摘要的规则从译文 HTML 提取（`sanitize::text`，`SUMMARY_CHARS`）；`full` 时用译文 HTML（条目没有正文、只显示摘要时同样用摘要）；`title` 时不读译文正文。`partial` 的译文照常使用（尾部本来就是原文）；网页上在译文正文之后加一行小字注明“篇幅较长，后半部分保留原文。”（随界面语言，类 `.tr-note`），与阅读器的提示对应；摘要从开头截取，不加注。Feed 输出不加注，因为 Feed 不随访客的界面语言变化。`model_changed` 不影响公开。仍统称“机器翻译”：AI 翻译也属于机器翻译，不另起名称。
+- 字段取舍：`show_content = summary` 时，译文摘要按原文摘要的规则从译文 HTML 提取（`sanitize::text`，`SUMMARY_CHARS`）；`full` 时用译文 HTML（条目没有正文、只显示摘要时同样用摘要）；`title` 时不读译文正文。**只用译完的译文**：还没译完时，只取标题的输出照常用译文标题，其他输出整篇用原文，不把译文和原文拼在一起。`model_changed` 不影响公开。仍统称“机器翻译”：AI 翻译也属于机器翻译，不另起名称。
 - 实现：选择、校验、字段取舍和简繁转换都在 `store::collections` 里逐条完成，`PublicEntry` 只多一个算好的 `translation`（语言、标题、HTML、摘要），内部 id 不出 store。只对有译文行的条目额外读取原文正文做校验，读完即释放；不会同时持有全部条目的正文。
 - HTML 输出：页面外框的 `lang` 仍按访客的界面语言；译文部分各自带 `lang="{目标语言}"`。替换模式下，标题、`<title>`、上一篇 / 下一篇也用译文标题。双语模式下，原标题下面是 `.row__tr` / `.entry__tr` 译文标题，原文正文后面是带虚线的 `.tr-block` 译文块（列表里同时带 `.row__content` 或 `.row__sum` 的样式，单篇页带“译文 · 机器翻译”标签），没有译文正文时不输出空块。列表的来源行、单篇页的元信息行标注“机器翻译”（单篇页的译文块已有标签时不重复）。文案随界面语言提供中英文。
 - Feed 输出：条目 id、链接、日期都不变，不因翻译改 `updated` / `date_modified`。替换模式：Atom 的 `xml:lang` 只挂在被替换的 `<title>`、`<summary>`、`<content>` 上；JSON Feed 的 `language` 只在条目所有显示的文字都已替换时写入；RSS 2.0 没有条目级语言，不写。双语模式：标题拼成“原标题 / 译标题”（原标题为空时只用译标题）；正文为原文 HTML、`<hr>`、带 `lang` 的译文 `<div>`，纯文本摘要先转义再拼，摘要之间空一行。
@@ -677,7 +695,7 @@ Cache-Control: no-store                        (/api/v1/*)
 | GET | `/entries` | `?view=all\|unread\|starred&feed_id&folder_id&cursor&limit(≤100，默认 page_size)&order=desc\|asc` → `{ items, next_cursor, newest_cursor }`（`newest_cursor` 为到达水位令牌，与 `order` 无关）；开启 `translate_titles` 时，有译文的条目带 `title_translated` |
 | GET | `/entries/{id}` | 含 `content_html`、`full_html` 与 `fulltext_tried`；标题与正文按 §5.8 转换后返回；有当前目标语言的译文时带 `translation`（§5.9） |
 | POST | `/entries/{id}/fulltext` | 抓取文章网页并提取正文（§5.7），返回带 `full_html` 的条目；没有可用正文 → 422 `no_fulltext` |
-| POST | `/entries/{id}/translation` | `{ body: "content" \| "full", force?: bool }`：翻译标题和这份正文（§5.9），已有未过时的译文直接返回（`force` 时重新翻译）；返回带 `translation`（`{ title, html, target, provider, model?, body, partial, stale, model_changed, created_at }`）的条目。未启用 → 409 `translation_off`，没有密钥 → 409 `no_key`，没有模型 → 409 `no_model`，密钥属于另一个接口地址 → 409 `key_origin`，正在翻译 → 409 `busy`，服务商拒绝 → 422 `translation_failed`，模型拒绝 / 截断 / 结构不符 → 422 `translation_refused` / `translation_truncated` / `translation_mismatch`，接口地址不可用 → 422 `invalid_endpoint`，连不上 → 502 `translation_unreachable` |
+| POST | `/entries/{id}/translation` | `{ body: "content" \| "full", force?: bool, at?: 0–1 }`：翻译标题和 `at` 所在的那部分正文（§5.9），已有未过时的译文直接返回（`force` 时重新翻译）；返回译文 `{ title, parts: [{ html, translated, chars }], pending, target, provider, model?, body, stale, model_changed, created_at, elapsed_ms? }`（与条目的 `translation` 字段相同，`elapsed_ms` 为服务耗时）。`{ body, part, ahead?: bool }`：再译一部分，返回里 `parts` 为空、`part` 为 `{ idx, html }`；`ahead` 表示还没读到，服务忙时让路。没有这一部分 → 422 `invalid_part`，原文或译文已变 → 409 `stale`，限流 → 429 `translation_rate_limited`（`Retry-After`），这一部分太长 → 422 `translation_too_long`。未启用 → 409 `translation_off`，没有密钥 → 409 `no_key`，没有模型 → 409 `no_model`，密钥属于另一个接口地址 → 409 `key_origin`，正在翻译 → 409 `busy`，服务商拒绝 → 422 `translation_failed`，模型拒绝 / 截断 / 结构不符 → 422 `translation_refused` / `translation_truncated` / `translation_mismatch`，接口地址不可用 → 422 `invalid_endpoint`，连不上 → 502 `translation_unreachable` |
 | DELETE | `/entries/{id}/translation` | 删除这篇在当前目标语言与服务商下的译文 → 204 |
 | GET | `/translation` | `{ keys: [{provider, last4, updated_at, origin}], month, usage: [{provider, chars, tokens_in, tokens_out}], cached }` |
 | PUT/DELETE | `/translation/keys/{provider}` | PUT `{ key }` 加密保存（格式不对 → 422 `invalid_key`；AI 服务商绑定当前接口 origin，接口地址是 http → 422 `insecure_endpoint`），返回同 `GET /translation`；`provider` 为 `azure` / `openai` / `anthropic`，其他 → 404 |

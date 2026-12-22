@@ -22,7 +22,6 @@
   import Group from '../../ui/Group.svelte';
   import Icon from '../../ui/Icon.svelte';
   import Notice from '../../ui/Notice.svelte';
-  import NumInput from '../../ui/NumInput.svelte';
   import PageHead from '../../ui/PageHead.svelte';
   import PassInput from '../../ui/PassInput.svelte';
   import Savebar from '../../ui/Savebar.svelte';
@@ -229,9 +228,6 @@
   </Group>
   <Group title={tr('显示')}>
     <SwitchRow label={tr('列表显示译文标题')} hint={tr('翻译过的文章，在列表里用译文标题')} bind:checked={s.translate_titles} />
-    <Srow id="tr-max" label={tr('每篇最多送出')} hint={tr('超出部分保留原文，并在文末注明')} error={v.errors['tr-max']}>
-      <NumInput id="tr-max" unit={tr('字符')} min="1000" max="50000" required bind:value={s.translate_max_chars} />
-    </Srow>
   </Group>
 </div>
 <Savebar

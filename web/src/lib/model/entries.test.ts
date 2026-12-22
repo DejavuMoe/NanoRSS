@@ -31,6 +31,7 @@ const ioOf = (h: { entries: object }): EntriesIO => ioByHarness.get(h.entries) ?
 function harness(markReadOnOpen = false) {
   const calls: { method: string; path: string; body?: unknown; resolve: (v: unknown) => void; reject: (e: unknown) => void }[] = [];
   const counters = { unread: 10, starred: 0, recounts: 0 };
+  const slept: number[] = [];
   const io: EntriesIO = {
     api: <T>(method: string, path: string, body?: unknown) => {
       const d = deferred<unknown>();
@@ -43,6 +44,7 @@ function harness(markReadOnOpen = false) {
       counters.recounts++;
     },
     markReadOnOpen: () => markReadOnOpen,
+    sleep: async (seconds) => void slept.push(seconds),
   };
   const entries = createEntries(io);
   ioByHarness.set(entries, io);
@@ -53,7 +55,7 @@ function harness(markReadOnOpen = false) {
     calls.splice(calls.indexOf(c), 1);
     return c;
   };
-  return { entries, call, calls, counters };
+  return { entries, call, calls, counters, slept };
 }
 
 test('load: the first page arrives and the list is ready', async () => {
@@ -638,11 +640,11 @@ test('F-03 & F-13: activeEntryId picks a single cursor highlight and refreshKey 
 
 const translation = (body: 'content' | 'full' = 'content') => ({
   title: '标题',
-  html: '<p>正文</p>',
+  parts: [{ html: '<p>正文</p>', translated: true, chars: 0 }],
+  pending: 0,
   target: 'zh-Hans',
   provider: 'azure' as const,
   body,
-  partial: false,
   stale: false,
   model_changed: false,
   created_at: 1,
@@ -659,8 +661,8 @@ test('translate: the body that is shown is sent, the answer is kept and shown, t
   const done = entries.toggleTranslation();
   assert.equal(entries.tr.is, 'translating');
   const c = call('POST /entries/5/translation');
-  assert.deepEqual(c.body, { body: 'content', force: false });
-  c.resolve(entry(5, { translation: translation() }));
+  assert.deepEqual(c.body, { body: 'content', force: false, at: 0 });
+  c.resolve(translation());
   await done;
   assert.equal(entries.tr.is, 'idle');
   assert.equal(entries.translationOf(entries.detailOf(5))?.title, '标题');
@@ -674,8 +676,8 @@ test('translate: the body that is shown is sent, the answer is kept and shown, t
   // asked again (stale, or another model): a new one is requested even though one is kept
   const again = entries.toggleTranslation(true);
   const c2 = call('POST /entries/5/translation');
-  assert.deepEqual(c2.body, { body: 'content', force: true });
-  c2.resolve(entry(5, { translation: { ...translation(), model: 'm-2', title: '标题二' } }));
+  assert.deepEqual(c2.body, { body: 'content', force: true, at: 0 });
+  c2.resolve({ ...translation(), model: 'm-2', title: '标题二' });
   await again;
   assert.equal(entries.translationOf(entries.detailOf(5))?.model, 'm-2');
 });
@@ -692,4 +694,128 @@ test('translate: a translation of the other body is not shown, and a failure is 
   call('POST /entries/5/translation').reject(err);
   await done;
   assert.deepEqual(entries.tr, { is: 'failed', error: err });
+});
+
+const parts = (done: boolean[]) => done.map((translated, i) => ({ html: `<p>${i}</p>`, translated, chars: translated ? 0 : 100 }));
+const inParts = (...done: boolean[]) => ({ ...translation(), parts: parts(done), pending: done.filter((x) => !x).length });
+const failure = (code: string, retryAfter: number | null = null) => Object.assign(new Error(code), { code, retryAfter });
+/** Every part 1000 px high in a 500 px window at `top`. */
+const at = (n: number, top = 0) => ({ height: 500, parts: Array.from({ length: n }, (_, i) => ({ top: i * 1000 - top, bottom: (i + 1) * 1000 - top })) });
+const still = { speed: 0, up: false, downAt: -Infinity, top: 0, at: 0 };
+
+/** An entry whose translation has these parts done, open. */
+async function opened(...done: boolean[]) {
+  const h = harness();
+  const o = h.entries.open(5);
+  h.call('GET /entries/5').resolve(entry(5, { translation: inParts(...done) }));
+  await o;
+  const { entries } = h;
+  const next = (top = 0, hidden = false) => entries.partToAsk(at(done.length, top), still, 0, hidden);
+  const state = () => entries.translationOf(entries.detailOf(5))!.parts.map((p) => p.translated);
+  return { ...h, next, state };
+}
+
+test('parts: a start leads to the next part, whose answer goes in its place', async () => {
+  const { entries, call, next, state } = await opened(false, false, false, false);
+  const started = entries.toggleTranslation(true, 0.3);
+  assert.equal(next(), null, 'nothing beside the start');
+  call('POST /entries/5/translation').resolve({ ...inParts(false, true, false, false), elapsed_ms: 500 });
+  await started;
+  // looking at the second part; the third comes along though it is not near
+  assert.deepEqual(next(1000), { idx: 2, ahead: true });
+  const asked = entries.translatePart({ idx: 2, ahead: true });
+  const c = call('POST /entries/5/translation');
+  assert.deepEqual(c.body, { body: 'content', part: 2, ahead: true });
+  assert.equal(next(1000), null, 'one at a time');
+  const first = entries.detailOf(5)!.translation!.parts[1];
+  c.resolve({ ...inParts(), pending: 2, part: { idx: 2, html: '<p>二</p>' }, elapsed_ms: 900 });
+  await asked;
+  assert.deepEqual(state(), [false, true, true, false]);
+  assert.equal(entries.detailOf(5)!.translation!.pending, 2);
+  assert.equal(entries.detailOf(5)!.translation!.parts[1], first, 'the others are untouched');
+  assert.equal(next(1000), null, 'standing still: no further');
+  assert.deepEqual(next(3000), { idx: 3, ahead: false });
+});
+
+test('parts: a problem with one part leaves the others going; one with the service stops', async () => {
+  const { entries, call, next } = await opened(true, false, false);
+  let asked = entries.translatePart({ idx: 1, ahead: false });
+  call('POST').reject(failure('translation_mismatch'));
+  await asked;
+  assert.ok(1 in entries.parts.failed);
+  assert.deepEqual(next(1000), { idx: 2, ahead: true }, 'the failed one waits for the reader');
+  asked = entries.translatePart({ idx: 2, ahead: true });
+  call('POST').reject(failure('translation_failed'));
+  await asked;
+  assert.equal(entries.parts.stopped?.idx, 2);
+  assert.equal(next(2000), null);
+  asked = entries.retryPart(2);
+  assert.equal(entries.parts.stopped, null);
+  call('POST').resolve({ ...inParts(), pending: 1, part: { idx: 2, html: 'x' } });
+  await asked;
+  assert.equal(next(1000), null);
+});
+
+test('parts: a rate limit is waited out once, by the reader', async () => {
+  const { entries, call, slept } = await opened(true, false);
+  const asked = entries.translatePart({ idx: 1, ahead: false });
+  call('POST').reject(failure('translation_rate_limited', 3));
+  await tick();
+  assert.deepEqual(slept, [1, 1, 1]);
+  call('POST').reject(failure('translation_rate_limited', 3));
+  await asked;
+  assert.equal(entries.parts.stopped?.idx, 1);
+  // longer than is worth waiting
+  const again = entries.retryPart(1);
+  call('POST').reject(failure('translation_rate_limited', 60));
+  await again;
+  assert.deepEqual([slept.length, entries.parts.stopped?.idx], [3, 1]);
+});
+
+test('parts: a busy server is asked again, except for a part nobody waits for', async () => {
+  const { entries, call, calls, slept } = await opened(true, false);
+  let asked = entries.translatePart({ idx: 1, ahead: true });
+  call('POST').reject(failure('busy'));
+  await asked;
+  assert.deepEqual([entries.parts.busy, calls.length, slept], [null, 0, [2]]);
+  asked = entries.translatePart({ idx: 1, ahead: false });
+  call('POST').reject(failure('busy'));
+  await tick();
+  call('POST').resolve({ ...inParts(), pending: 0, parts: [{ html: '<p>all</p>', translated: true, chars: 0 }] });
+  await asked;
+  // completed elsewhere: the whole
+  assert.deepEqual(entries.detailOf(5)!.translation!.parts.map((p) => p.html), ['<p>all</p>']);
+});
+
+test('parts: the rest is translated in order, also in a hidden tab, until paused', async () => {
+  const { entries, next } = await opened(true, false, false);
+  assert.equal(next(1000, true), null, 'nothing ahead of a reader who is not there');
+  entries.translateRest(true);
+  assert.deepEqual(next(0, true), { idx: 1, ahead: false });
+  entries.translateRest(false);
+  assert.equal(next(0, true), null);
+  // the original is shown: nothing is asked for
+  entries.translateRest(true);
+  await entries.toggleTranslation();
+  assert.deepEqual([entries.showTr, entries.parts.all, next(1000)], [false, false, null]);
+});
+
+test('parts: an article that changed is read again; one that was left gets no late answer', async () => {
+  const { entries, call, next } = await opened(true, false);
+  let asked = entries.translatePart({ idx: 1, ahead: false });
+  call('POST').reject(failure('stale'));
+  await tick();
+  call('GET /entries/5').resolve(entry(5, { title: 'new', translation: { ...inParts(), pending: 1, stale: true } }));
+  await asked;
+  assert.deepEqual([entries.detailOf(5)!.title, next(1000), entries.parts.busy], ['new', null, null]);
+  // nothing of it can be shown: the button starts a new one
+  const started = entries.toggleTranslation();
+  call('POST').resolve(inParts(true, false));
+  await started;
+  asked = entries.translatePart({ idx: 1, ahead: false });
+  const late = call('POST');
+  entries.close();
+  late.resolve({ ...inParts(), part: { idx: 1, html: 'x' } });
+  await asked;
+  assert.equal(entries.parts.busy, null);
 });

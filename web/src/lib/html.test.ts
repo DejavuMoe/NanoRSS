@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 // The SPA renders HTML only from fields the server sanitised (ammonia): before storing them, or, for a translation,
 // after the service answered and before keeping it. A new `{@html}` needs a
 // new entry here, and so a reviewer's eyes.
-const SANITISED = new Set(['detail.full_html', 'detail.content_html', 'translation.html']);
+const SANITISED = new Set(['detail.full_html', 'detail.content_html', 'part.html']);
 
 const src = new URL('../', import.meta.url);
 
