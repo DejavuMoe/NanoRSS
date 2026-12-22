@@ -2001,13 +2001,13 @@ async fn entries_are_translated_on_request() {
     api.serve(AZURE, answer(&["<b>你好</b>", "<p>你好正文</p><script>alert(1)</script>"]));
     let r = api.post(&translate, json!({"body": "content"})).await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
-    let t = &r.body["translation"];
-    assert_eq!((&t["title"], &t["html"]), (&json!("你好"), &json!("<p>你好正文</p>")));
+    let t = &r.body;
+    let whole = json!([{"html": "<p>你好正文</p>", "translated": true, "chars": 0}]);
+    assert_eq!((&t["title"], &t["parts"], &t["pending"]), (&json!("你好"), &whole, &json!(0)));
     assert_eq!(
-        (&t["stale"], &t["partial"], &t["provider"], &t["target"]),
-        (&json!(false), &json!(false), &json!("azure"), &json!("zh-Hans"))
+        (&t["stale"], &t["provider"], &t["target"], t["elapsed_ms"].is_u64()),
+        (&json!(false), &json!("azure"), &json!("zh-Hans"), true)
     );
-    assert_eq!(r.body["title"], "Hello", "the original stays");
     let sent = api.heads.lock().unwrap().iter().rfind(|h| path(h) == AZURE).cloned().unwrap();
     assert_eq!(head_header(&sent, "ocp-apim-subscription-key"), Some("secret-key-1234"));
     assert_eq!(head_header(&sent, "ocp-apim-subscription-region"), Some("eastasia"));
@@ -2015,7 +2015,7 @@ async fn entries_are_translated_on_request() {
     assert_eq!(body, json!([{"Text": "Hello"}, {"Text": "<p>Hello body</p>"}]));
 
     // Asked again, the kept one is returned without a request; the list shows the translated title.
-    assert_eq!(api.post(&translate, json!({})).await.body["translation"]["title"], "你好");
+    assert_eq!(api.post(&translate, json!({})).await.body["title"], "你好");
     assert_eq!(azure_calls(), 1);
     assert_eq!(api.get(&format!("/entries/{entry}")).await.body["translation"]["title"], "你好");
     let list = format!("/entries?view=all&feed_id={feed}");
@@ -2030,7 +2030,7 @@ async fn entries_are_translated_on_request() {
     api.sql("UPDATE entries SET content_html = '<p>Changed</p>'").await;
     assert_eq!(api.get(&format!("/entries/{entry}")).await.body["translation"]["stale"], true);
     let r = api.post(&translate, json!({})).await;
-    assert_eq!((&r.body["translation"]["stale"], azure_calls()), (&json!(false), 2));
+    assert_eq!((&r.body["stale"], azure_calls()), (&json!(false), 2));
 
     // Failures say why and keep nothing new.
     assert_eq!(api.delete(&translate).await.status, StatusCode::NO_CONTENT);
@@ -2038,8 +2038,11 @@ async fn entries_are_translated_on_request() {
     let limited = json!({"error": {"code": 429000, "message": "too many requests"}}).to_string();
     api.serve(AZURE, resp("429 Too Many Requests", "", limited.as_bytes()));
     let r = api.post(&translate, json!({})).await;
-    assert_eq!((r.status, r.code()), (StatusCode::UNPROCESSABLE_ENTITY, "translation_failed"));
+    assert_eq!((r.status, r.code()), (StatusCode::TOO_MANY_REQUESTS, "translation_rate_limited"));
     assert!(r.body["error"]["message"].as_str().unwrap().contains("429000"), "{:?}", r.body);
+    assert!(r.headers.get("retry-after").is_none());
+    api.serve(AZURE, resp("429 Too Many Requests", "Retry-After: 7\r\n", limited.as_bytes()));
+    assert_eq!(api.post(&translate, json!({})).await.headers["retry-after"], "7", "the reader waits, not the server");
     api.serve(AZURE, resp("302 Found", "Location: http://feeds.test/elsewhere\r\n", b""));
     let r = api.post(&translate, json!({})).await;
     assert_eq!(
@@ -2144,20 +2147,21 @@ async fn public_pages_use_kept_translations_as_set() {
     assert!(item.get("language").is_none() && item["content_html"].as_str().unwrap().contains("Hello body"));
     set(json!({"translate_fields": "both"})).await;
 
+    // Half a translation is not public: like one of the full text, it lends its title where only titles are used.
+    api.sql("UPDATE entry_translations SET pending = 1").await;
+    assert!(!get("").await.contains("你好"));
+    set(json!({"translate_fields": "title"})).await;
+    let page = get("").await;
+    assert!(page.contains("你好") && !page.contains("你好正文") && page.contains("Hello body"), "{page}");
+    set(json!({"translate_fields": "both"})).await;
+    api.sql("UPDATE entry_translations SET pending = 0").await;
+
     // A feed can keep its entries original everywhere public.
     let r = api.patch(&format!("/feeds/{feed}"), json!({"public_translation": false})).await;
     assert_eq!(r.body["public_translation"], false, "{:?}", r.body);
     assert!(!get("").await.contains("你好") && !get("feed.json").await.contains("你好"));
     api.patch(&format!("/feeds/{feed}"), json!({"public_translation": true})).await;
     assert!(get("").await.contains("你好"));
-
-    // A translation that stops short of the end says so after the translated body.
-    api.sql("UPDATE entry_translations SET partial = 1").await;
-    let note = "<p class=\"tr-note row__note\">A long article: the rest is left in the original.</p>";
-    let page = get("").await;
-    assert!(page.contains(&format!("你好正文 &lt;b&gt;</p></div>\n{note}")), "{page}");
-    api.sql("UPDATE entry_translations SET partial = 0").await;
-    assert!(!get("").await.contains("tr-note"));
 
     // Public requests never reach the service nor count anything.
     assert_eq!(azure_calls(), 1);
@@ -2173,7 +2177,7 @@ async fn public_pages_use_kept_translations_as_set() {
     api.sql("UPDATE entries SET full_html = '<p>Full text secret</p>' WHERE title = 'Hello'").await;
     api.serve(AZURE, answer(&["你好", "<p>全文译文</p>"]));
     let r = api.post(&translate, json!({"body": "full"})).await;
-    assert_eq!(r.body["translation"]["body"], "full", "{:?}", r.body);
+    assert_eq!(r.body["body"], "full", "{:?}", r.body);
     for file in ["", "feed.json"] {
         let body = get(file).await;
         assert!(!body.contains("你好") && !body.contains("全文译文") && !body.contains("Full text secret"), "{file}");
@@ -2197,6 +2201,98 @@ async fn public_pages_use_kept_translations_as_set() {
     assert!(get("").await.contains("簡體中文"));
     api.patch(&format!("/feeds/{other}"), json!({"zh_convert": "off"})).await;
     assert!(get("").await.contains("简体中文"), "a feed's own setting wins");
+}
+
+#[tokio::test]
+async fn long_entries_are_translated_in_parts() {
+    let api = Api::new().await;
+    let feed = api.subscribe("/long", &["Hello"]).await;
+    let entry = api.get(&format!("/entries?view=all&feed_id={feed}")).await.body["items"][0]["id"].as_i64().unwrap();
+    // Four parts: 1,500, 4,000 and 4,000 characters of text, then what is left.
+    let p = |c: &str, n: usize| format!("<p>{}</p>", c.repeat(n));
+    api.sql(
+        "UPDATE entries SET content_html =
+           '<p>' || replace(hex(zeroblob(750)), '0', 'a') || '</p><p>' || replace(hex(zeroblob(2000)), '0', 'b') ||
+           '</p><p>' || replace(hex(zeroblob(2000)), '0', 'c') || '</p><p>' ||
+           replace(hex(zeroblob(1000)), '0', 'd') || '</p>'",
+    )
+    .await;
+    const CHAT: &str = "/v1/chat/completions";
+    let chat = |texts: Value| {
+        let reply = json!({"choices": [{"message": {"content": texts.to_string()}, "finish_reason": "stop"}]});
+        resp("200 OK", "Content-Type: application/json\r\n", reply.to_string().as_bytes())
+    };
+    let sent = || {
+        let heads = api.heads.lock().unwrap();
+        let bodies = heads.iter().filter(|h| path(h) == CHAT).map(|h| {
+            let body: Value = serde_json::from_str(request_body(h)).unwrap();
+            serde_json::from_str::<Value>(body["messages"][1]["content"].as_str().unwrap()).unwrap()
+        });
+        bodies.collect::<Vec<_>>()
+    };
+    let base = format!("http://127.0.0.1:{}/v1", api.port);
+    let set = json!({"translate_provider": "openai", "translate_openai_base": base, "translate_openai_model": "m"});
+    api.patch("/settings", set).await;
+    let translate = format!("/entries/{entry}/translation");
+    let detail = format!("/entries/{entry}");
+    let stored = || api.get(&detail);
+
+    // Nothing to add a part to yet.
+    let r = api.post(&translate, json!({"part": 1})).await;
+    assert_eq!((r.status, r.code()), (StatusCode::CONFLICT, "stale"));
+
+    // The title and the first part; the rest comes as the original, in order.
+    api.serve(CHAT, chat(json!(["你好", "甲"])));
+    let r = api.post(&translate, json!({})).await;
+    assert_eq!((&r.body["title"], &r.body["pending"]), (&json!("你好"), &json!(3)), "{:?}", r.body);
+    let parts = r.body["parts"].as_array().unwrap();
+    assert_eq!(parts[0], json!({"html": "<p>甲</p>", "translated": true, "chars": 0}));
+    assert_eq!(parts[1], json!({"html": p("b", 4_000), "translated": false, "chars": 4_000}));
+    assert_eq!(sent()[0], json!({"strings": ["Hello", "a".repeat(1_500)]}));
+
+    // A later part, out of order: only that one comes back; the title goes along as context, not to be translated.
+    api.serve(CHAT, chat(json!(["丙"])));
+    let r = api.post(&translate, json!({"part": 2, "ahead": true})).await;
+    assert_eq!((&r.body["part"], &r.body["pending"]), (&json!({"idx": 2, "html": "<p>丙</p>"}), &json!(2)));
+    assert_eq!(r.body["parts"], json!([]));
+    let about = json!({"title": "Hello", "translation": "你好"});
+    assert_eq!(sent()[1], json!({"about": about, "strings": ["c".repeat(4_000)]}));
+    assert_eq!(
+        api.post(&translate, json!({"part": 2})).await.body["part"]["html"],
+        "<p>丙</p>",
+        "kept: not sent again"
+    );
+    assert_eq!(api.post(&translate, json!({"part": 9})).await.code(), "invalid_part");
+    assert_eq!(sent().len(), 2);
+    let flags = |t: &Value| t["parts"].as_array().unwrap().iter().map(|p| p["translated"] == true).collect::<Vec<_>>();
+    assert_eq!(flags(&stored().await.body["translation"]), [true, false, true, false]);
+
+    // What is not translated is the original, converted as the feed's Chinese is.
+    api.patch("/settings", json!({"zh_convert": "s2t"})).await;
+    api.sql("UPDATE entries SET content_html = replace(content_html, 'dddddddd', '软件软件软件软件')").await;
+    let t = stored().await.body["translation"].clone();
+    assert_eq!((&t["stale"], &t["parts"], &t["pending"]), (&json!(true), &json!([]), &json!(2)), "nothing to show");
+    let r = api.post(&translate, json!({"part": 1})).await;
+    assert_eq!((r.status, r.code()), (StatusCode::CONFLICT, "stale"), "no part of the new text joins the old");
+    // Started again from where the reader is: with the title, and without the old parts.
+    api.serve(CHAT, chat(json!(["你好二", "丙二"])));
+    let r = api.post(&translate, json!({"force": true, "at": 0.6})).await;
+    assert_eq!((&r.body["title"], flags(&r.body)), (&json!("你好二"), vec![false, false, true, false]));
+    assert!(r.body["parts"][3]["html"].as_str().unwrap().contains("軟件"), "{:?}", r.body["parts"][3]);
+
+    // A failure of one part keeps the others.
+    api.serve(CHAT, chat(json!(["甲", "one too many"])));
+    assert_eq!(api.post(&translate, json!({"part": 0})).await.code(), "translation_mismatch");
+    for (idx, text) in [(0, "甲"), (1, "乙"), (3, "丁")] {
+        api.serve(CHAT, chat(json!([text])));
+        assert_eq!(api.post(&translate, json!({"part": idx})).await.status, StatusCode::OK);
+    }
+    // Complete: one whole, in order, and no parts left.
+    let t = stored().await.body["translation"].clone();
+    assert_eq!((&t["pending"], &t["parts"][0]["html"]), (&json!(0), &json!("<p>甲</p><p>乙</p><p>丙二</p><p>丁</p>")));
+    assert_eq!(api.sql_count("SELECT count(*) FROM translation_parts").await, 0);
+    let r = api.post(&translate, json!({"part": 1})).await;
+    assert_eq!((&r.body["pending"], r.body.get("part")), (&json!(0), None), "the whole, for a reader that lagged");
 }
 
 #[tokio::test]
@@ -2242,8 +2338,8 @@ async fn entries_are_translated_by_ai_services() {
     api.serve(CHAT, chat(json!(["你好", "阅读<1>文档</1>，<script>alert(1)</script>"])));
     let r = api.post(&translate, json!({})).await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
-    let t = &r.body["translation"];
-    let html = t["html"].as_str().unwrap();
+    let t = &r.body;
+    let html = t["parts"][0]["html"].as_str().unwrap();
     assert_eq!((&t["title"], &t["provider"], &t["model"]), (&json!("你好"), &json!("openai"), &json!("m-1")));
     assert!(html.contains("<a href=\"https://example.com/x\"") && html.contains(">文档</a>"), "{html}");
     assert!(html.contains("&lt;script&gt;") && !html.contains("<script"), "{html}");
@@ -2254,7 +2350,7 @@ async fn entries_are_translated_by_ai_services() {
     let body: Value = serde_json::from_str(request_body(&sent)).unwrap();
     assert_eq!(body["model"], "m-1");
     assert!(body.get("max_tokens").is_none() && body.get("temperature").is_none());
-    assert_eq!(body["messages"][1]["content"], r#"["Hello","Read <1>the docs</1> now."]"#);
+    assert_eq!(body["messages"][1]["content"], r#"{"strings":["Hello","Read <1>the docs</1> now."]}"#);
     assert_eq!(tokens(&api.get("/translation").await.body, "openai"), (50, 20));
 
     // Another model: the kept one says so, and is replaced only when asked.
@@ -2268,10 +2364,7 @@ async fn entries_are_translated_by_ai_services() {
     assert_eq!(tokens(&api.get("/translation").await.body, "openai"), (100, 40), "a failed answer still costs");
     api.serve(CHAT, chat(json!(["你好二", "阅读<1>文档</1>。"])));
     let r = api.post(&translate, json!({"force": true})).await;
-    assert_eq!(
-        (&r.body["translation"]["model"], &r.body["translation"]["model_changed"]),
-        (&json!("m-2"), &json!(false))
-    );
+    assert_eq!((&r.body["model"], &r.body["model_changed"]), (&json!("m-2"), &json!(false)));
 
     // A key is bound to the origin it was saved for.
     let r = api.put("/translation/keys/openai", json!({"key": "sk-local-5678"})).await;
@@ -2304,10 +2397,7 @@ async fn entries_are_translated_by_ai_services() {
             "stop_reason": "end_turn", "usage": {"input_tokens": 30, "output_tokens": 10}})),
     );
     let r = api.post(&translate, json!({})).await;
-    assert_eq!(
-        (&r.body["translation"]["provider"], &r.body["translation"]["model"]),
-        (&json!("anthropic"), &json!("claude-haiku-5-5"))
-    );
+    assert_eq!((&r.body["provider"], &r.body["model"]), (&json!("anthropic"), &json!("claude-haiku-5-5")));
     let sent = last(MESSAGES);
     assert_eq!(head_header(&sent, "x-api-key"), Some("sk-ant-9999"));
     assert!(head_header(&sent, "anthropic-version").is_some());

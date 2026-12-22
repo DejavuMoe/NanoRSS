@@ -3,7 +3,7 @@
 use crate::translate::{Body, Provider};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// One stored translation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,8 +14,13 @@ pub struct Row {
     pub body: Body,
     pub source_key: Vec<u8>,
     pub title: String,
+    /// The whole body, once it is complete (`None` as well when there is no body).
     pub html: Option<String>,
-    pub partial: bool,
+    /// Parts of the body (0: none), and how many are not translated yet.
+    pub parts: i64,
+    pub pending: i64,
+    /// The rules that cut it.
+    pub split: i64,
     pub chars: i64,
     pub created_at: i64,
     /// The model of an AI service.
@@ -25,8 +30,8 @@ pub struct Row {
 pub fn get(conn: &Connection, entry_id: i64, target: &str, provider: Provider) -> anyhow::Result<Option<Row>> {
     Ok(conn
         .prepare_cached(
-            "SELECT body, source_key, title, html, partial, chars, created_at, model FROM entry_translations
-             WHERE entry_id = ?1 AND target = ?2 AND provider = ?3",
+            "SELECT body, source_key, title, html, parts, pending, split, chars, created_at, model
+             FROM entry_translations WHERE entry_id = ?1 AND target = ?2 AND provider = ?3",
         )?
         .query_row(params![entry_id, target, provider.as_str()], |r| {
             let body: String = r.get(0)?;
@@ -38,18 +43,35 @@ pub fn get(conn: &Connection, entry_id: i64, target: &str, provider: Provider) -
                 source_key: r.get(1)?,
                 title: r.get(2)?,
                 html: r.get(3)?,
-                partial: r.get(4)?,
-                chars: r.get(5)?,
-                created_at: r.get(6)?,
-                model: r.get(7)?,
+                parts: r.get(4)?,
+                pending: r.get(5)?,
+                split: r.get(6)?,
+                chars: r.get(7)?,
+                created_at: r.get(8)?,
+                model: r.get(9)?,
             })
         })
         .optional()?)
 }
 
-/// Store a translation (replacing the one for the same entry, target and provider) and count what it cost.
-/// `false` when the entry is gone meanwhile.
-pub fn put(conn: &Connection, row: &Row) -> anyhow::Result<bool> {
+/// The parts done so far of a translation that is not complete.
+pub fn parts(
+    conn: &Connection,
+    entry_id: i64,
+    target: &str,
+    provider: Provider,
+) -> anyhow::Result<BTreeMap<i64, String>> {
+    let mut st = conn.prepare_cached(
+        "SELECT idx, html FROM translation_parts WHERE entry_id = ?1 AND target = ?2 AND provider = ?3",
+    )?;
+    let rows = st.query_map(params![entry_id, target, provider.as_str()], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Start a translation of `row.parts` parts with `done` of them (in the place of the one for the same entry, target
+/// and provider) and count what it cost. `row.html` and `row.pending` follow from the parts. `false` when the entry
+/// is gone meanwhile.
+pub fn begin(conn: &Connection, row: &Row, done: &[(i64, String)]) -> anyhow::Result<bool> {
     let exists = conn
         .prepare_cached("SELECT 1 FROM entries WHERE id = ?1")?
         .query_row([row.entry_id], |_| Ok(()))
@@ -58,26 +80,86 @@ pub fn put(conn: &Connection, row: &Row) -> anyhow::Result<bool> {
     if !exists {
         return Ok(false);
     }
+    let provider = row.provider.as_str();
+    conn.prepare_cached("DELETE FROM translation_parts WHERE entry_id = ?1 AND target = ?2 AND provider = ?3")?
+        .execute(params![row.entry_id, row.target, provider])?;
     conn.prepare_cached(
-        "INSERT OR REPLACE INTO entry_translations
-         (entry_id, target, provider, body, source_key, title, html, partial, chars, created_at, model)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        "INSERT INTO entry_translations
+         (entry_id, target, provider, body, source_key, title, html, parts, pending, split, chars, created_at, model)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?7, ?8, ?9, ?10, ?11)
+         ON CONFLICT(entry_id, target, provider) DO UPDATE SET body = excluded.body,
+           source_key = excluded.source_key, title = excluded.title, html = NULL, parts = excluded.parts,
+           pending = excluded.pending, split = excluded.split, chars = excluded.chars,
+           created_at = excluded.created_at, model = excluded.model",
     )?
     .execute(params![
         row.entry_id,
         row.target,
-        row.provider.as_str(),
+        provider,
         row.body.as_str(),
         row.source_key,
         row.title,
-        row.html,
-        row.partial,
+        row.parts,
+        row.split,
         row.chars,
         row.created_at,
         row.model,
     ])?;
+    keep(conn, row, done)?;
     add_usage(conn, row.provider, row.created_at, row.chars, 0, 0)?;
     Ok(true)
+}
+
+/// Add part `idx` to the translation `row` was read from and count `chars` sent for it at `now`; `false`, and
+/// nothing kept, when that translation is gone, complete or another one meanwhile.
+pub fn add(conn: &Connection, row: &Row, idx: i64, html: &str, chars: i64, now: i64) -> anyhow::Result<bool> {
+    add_usage(conn, row.provider, now, chars, 0, 0)?;
+    let same =
+        conn.prepare_cached(
+            "UPDATE entry_translations SET chars = chars + ?4, model = ?5
+             WHERE entry_id = ?1 AND target = ?2 AND provider = ?3
+               AND body = ?6 AND source_key = ?7 AND split = ?8 AND created_at = ?9 AND pending > 0",
+        )?
+        .execute(params![
+            row.entry_id,
+            row.target,
+            row.provider.as_str(),
+            chars,
+            row.model,
+            row.body.as_str(),
+            row.source_key,
+            row.split,
+            row.created_at,
+        ])? > 0;
+    if same {
+        keep(conn, row, &[(idx, html.to_owned())])?;
+    }
+    Ok(same)
+}
+
+/// Keep `done` parts of `row`; with the last one, join them into the whole.
+fn keep(conn: &Connection, row: &Row, done: &[(i64, String)]) -> anyhow::Result<()> {
+    let provider = row.provider.as_str();
+    let mut st = conn.prepare_cached(
+        "INSERT INTO translation_parts (entry_id, target, provider, idx, html) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(entry_id, target, provider, idx) DO UPDATE SET html = excluded.html",
+    )?;
+    for (idx, html) in done {
+        st.execute(params![row.entry_id, row.target, provider, idx, html])?;
+    }
+    let have = parts(conn, row.entry_id, &row.target, row.provider)?;
+    let pending = row.parts - i64::try_from(have.len())?;
+    let whole = (pending <= 0 && row.parts > 0).then(|| have.into_values().collect::<String>());
+    if whole.is_some() {
+        conn.prepare_cached("DELETE FROM translation_parts WHERE entry_id = ?1 AND target = ?2 AND provider = ?3")?
+            .execute(params![row.entry_id, row.target, provider])?;
+    }
+    conn.prepare_cached(
+        "UPDATE entry_translations SET pending = ?4, html = ?5
+         WHERE entry_id = ?1 AND target = ?2 AND provider = ?3",
+    )?
+    .execute(params![row.entry_id, row.target, provider, pending, whole])?;
+    Ok(())
 }
 
 /// Drop the translation of one entry for this target and provider; whether there was one.
@@ -244,15 +326,18 @@ mod tests {
             source_key: vec![1, 2],
             title: format!("标题{id}"),
             html: Some("<p>正文</p>".into()),
-            partial: false,
+            parts: 1,
+            pending: 0,
+            split: 1,
             chars: 100,
             created_at: 1_798_761_599,
             model: None,
         };
-        assert!(put(&c, &row(1, "zh-Hans")).unwrap());
-        assert!(put(&c, &row(1, "ja")).unwrap());
-        assert!(put(&c, &row(2, "zh-Hans")).unwrap());
-        assert!(!put(&c, &row(9, "zh-Hans")).unwrap(), "no such entry");
+        let whole = [(0, "<p>正文</p>".to_owned())];
+        assert!(begin(&c, &row(1, "zh-Hans"), &whole).unwrap());
+        assert!(begin(&c, &row(1, "ja"), &whole).unwrap());
+        assert!(begin(&c, &row(2, "zh-Hans"), &whole).unwrap());
+        assert!(!begin(&c, &row(9, "zh-Hans"), &whole).unwrap(), "no such entry");
         assert_eq!(get(&c, 1, "zh-Hans", Provider::Azure).unwrap(), Some(row(1, "zh-Hans")));
         add_usage(&c, Provider::Anthropic, 1_798_761_599, 40, 12, 30).unwrap();
         let azure = Usage { provider: Provider::Azure, chars: 300, tokens_in: 0, tokens_out: 0 };
@@ -261,7 +346,33 @@ mod tests {
         assert!(usage(&c, 1_798_761_600).unwrap().is_empty());
         let t = titles(&c, &[1, 2, 3], "zh-Hans", Provider::Azure).unwrap();
         assert_eq!((t.len(), t[&2].as_str()), (2, "标题2"));
+
+        // In parts, in any order: joined and done once the last one is there.
+        let get = |target: &str| get(&c, 2, target, Provider::Azure).unwrap().unwrap();
+        let count_parts = || c.query_row("SELECT count(*) FROM translation_parts", [], |r| r.get::<_, i64>(0)).unwrap();
+        let long = Row { parts: 3, ..row(2, "ja") };
+        assert!(begin(&c, &long, &[(2, "c".into())]).unwrap());
+        assert_eq!((get("ja").pending, get("ja").html), (2, None));
+        assert!(add(&c, &long, 0, "a", 10, 0).unwrap());
+        assert!(add(&c, &long, 0, "A", 10, 0).unwrap(), "the same part again is not another one");
+        assert_eq!((get("ja").pending, count_parts()), (1, 2));
+        let other = Row { source_key: vec![9], ..long.clone() };
+        assert!(!add(&c, &other, 1, "x", 10, 0).unwrap(), "a part of another text");
+        assert!(add(&c, &long, 1, "b", 10, 0).unwrap());
+        assert_eq!((get("ja").pending, get("ja").html.as_deref(), count_parts()), (0, Some("Abc"), 0));
+        assert_eq!(get("ja").chars, 130);
+        assert!(!add(&c, &long, 1, "b", 10, 0).unwrap(), "it is complete");
+        // Started again: what was kept goes.
+        begin(&c, &long, &[(0, "a".into())]).unwrap();
+        begin(&c, &long, &[(1, "b".into())]).unwrap();
+        assert_eq!((get("ja").pending, count_parts()), (2, 1));
+        // A title alone is complete.
+        begin(&c, &Row { parts: 0, ..row(2, "ko") }, &[]).unwrap();
+        assert_eq!((get("ko").pending, get("ko").html), (0, None));
+        assert!(delete(&c, 2, "ko", Provider::Azure).unwrap());
         assert!(delete(&c, 2, "zh-Hans", Provider::Azure).unwrap());
+        assert!(delete(&c, 2, "ja", Provider::Azure).unwrap());
+        assert_eq!(count_parts(), 0, "parts go with their translation");
         c.execute("DELETE FROM entries WHERE id = 1", []).unwrap();
         assert_eq!(count(&c).unwrap(), 0, "a purged entry takes its translations along");
     }

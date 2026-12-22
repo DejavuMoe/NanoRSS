@@ -155,6 +155,12 @@
     if (s.feedId == null && s.folderId == null) router.navigate(`/${v}`);
     else router.navigate(href({ view: v, entry: null }));
   }
+  /** How far down the article's text the top of the window is, 0 to 1: a translation starts there. */
+  function readingAt(): number {
+    const pane = root?.querySelector('.pane--article .pane__scroll')?.getBoundingClientRect();
+    const text = root?.querySelector('.pane--article .prose')?.getBoundingClientRect();
+    return pane && text?.height ? Math.min(Math.max((pane.top - text.top) / text.height, 0), 1) : 0;
+  }
   function open(id: number): void {
     router.navigate(entryHref(id), { replace: entryId != null });
   }
@@ -277,7 +283,7 @@
         return;
       case 'translate':
         if (entry && canTranslate)
-          void entries.toggleTranslation().then((done) => {
+          void entries.toggleTranslation(false, readingAt()).then((done) => {
             if (done) announce(entries.tr.is === 'failed' ? tr('无法翻译') : translation ? tr('已显示译文') : tr('已显示原文'));
           });
         return;
@@ -375,6 +381,6 @@
     trBusy={entries.tr.is === 'translating'}
     trError={entries.tr.is === 'failed' ? errorLead(entries.tr.error) : null}
     ontranslate={() => act('translate')}
-    onretranslate={() => void entries.toggleTranslation(true)}
+    onretranslate={() => void entries.toggleTranslation(true, readingAt())}
   />
 </main>

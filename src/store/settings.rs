@@ -33,7 +33,6 @@ pub struct Settings {
     pub translate_region: Option<String>,
     /// The list shows the translated title of entries that have one.
     pub translate_titles: bool,
-    pub translate_max_chars: i64,
     /// The AI services: where each is reached (checked again on every use) and which model it runs; an empty model
     /// is not set up yet.
     pub translate_openai_base: String,
@@ -60,7 +59,6 @@ impl Default for Settings {
             translate_target: translate::DEFAULT_TARGET.to_owned(),
             translate_region: None,
             translate_titles: true,
-            translate_max_chars: 20_000,
             translate_openai_base: translate::OPENAI_DEFAULT.to_owned(),
             translate_openai_model: String::new(),
             translate_anthropic_base: translate::ANTHROPIC_DEFAULT.to_owned(),
@@ -73,8 +71,6 @@ pub const INTERVAL_RANGE: (i64, i64) = (300, 86_400);
 pub const RETAIN_RANGE: (i64, i64) = (1, 3650);
 pub const TOMBSTONE_RANGE: (i64, i64) = (30, 3650);
 pub const PAGE_SIZE_RANGE: (i64, i64) = (10, 100);
-/// Azure takes at most 50,000 characters in one request, title and markup included.
-pub const TRANSLATE_CHARS_RANGE: (i64, i64) = (1_000, 50_000);
 
 impl Settings {
     /// One query over the whole (small) table: it runs on every fetch. A missing or malformed value keeps the
@@ -118,7 +114,6 @@ impl Settings {
                 "zh_convert" => set_from(&mut s.zh_convert, &raw),
                 "translate_provider" => set_from(&mut s.translate_provider, &raw),
                 "translate_titles" => set_from(&mut s.translate_titles, &raw),
-                "translate_max_chars" => set_from(&mut s.translate_max_chars, &raw),
                 // Kept only while they still pass the API's checks.
                 "translate_target" => {
                     if let Ok(t) = serde_json::from_str::<String>(&raw)
@@ -151,7 +146,6 @@ impl Settings {
         clamp(&mut s.retain_unread_days, RETAIN_RANGE);
         clamp(&mut s.tombstone_days, TOMBSTONE_RANGE);
         clamp(&mut s.page_size, PAGE_SIZE_RANGE);
-        clamp(&mut s.translate_max_chars, TRANSLATE_CHARS_RANGE);
         Ok(s)
     }
 }
@@ -179,7 +173,6 @@ pub struct Patch {
     #[serde(default, deserialize_with = "crate::store::double_option")]
     pub translate_region: Option<Option<String>>,
     pub translate_titles: Option<bool>,
-    pub translate_max_chars: Option<i64>,
     pub translate_openai_base: Option<String>,
     pub translate_openai_model: Option<String>,
     pub translate_anthropic_base: Option<String>,
@@ -195,7 +188,6 @@ impl Patch {
             ("retain_unread_days", self.retain_unread_days, RETAIN_RANGE),
             ("tombstone_days", self.tombstone_days, TOMBSTONE_RANGE),
             ("page_size", self.page_size, PAGE_SIZE_RANGE),
-            ("translate_max_chars", self.translate_max_chars, TRANSLATE_CHARS_RANGE),
         ];
         checks
             .into_iter()
@@ -226,7 +218,6 @@ impl Patch {
             translate_target,
             translate_region,
             translate_titles,
-            translate_max_chars,
             translate_openai_base,
             translate_openai_model,
             translate_anthropic_base,
@@ -311,7 +302,6 @@ mod tests {
         raw("translate_provider", "\"deepl\"");
         raw("translate_target", "\"xx\"");
         raw("translate_region", "\"East Asia\"");
-        raw("translate_max_chars", "5");
         raw("translate_openai_base", "\"ftp://x\"");
         raw("translate_anthropic_model", "\"has space\"");
         raw("unrelated", "1");
@@ -326,7 +316,7 @@ mod tests {
         assert_eq!(s.user_agent, None);
         assert_eq!(s.zh_convert, Zh::Off);
         assert_eq!((s.translate_provider, s.translate_target.as_str()), (Provider::Off, "zh-Hans"));
-        assert_eq!((s.translate_region, s.translate_max_chars), (None, TRANSLATE_CHARS_RANGE.0));
+        assert_eq!(s.translate_region, None);
         assert_eq!(s.translate_openai_base, translate::OPENAI_DEFAULT);
         assert_eq!(s.translate_anthropic_model, "");
         raw("default_proxy_id", "null");

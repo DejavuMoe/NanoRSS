@@ -77,7 +77,15 @@ export function feedShape(n: number): FeedShape {
 const changes = (n: number, round: number): boolean => round > 0 && (n + round) % 3 === 0;
 
 const HOUR = 3_600_000;
-const FIXED = { a: ['Local First Weekly', 12] } as const;
+const FIXED = { a: ['Local First Weekly', 12], long: ['Long Reads', 1] } as const;
+export type FixedKey = keyof typeof FIXED;
+
+/** What the made-up translation service does with a request: a failure, or an answer after `delay` ms. */
+export interface Reply {
+  delay?: number;
+  status?: number;
+  retryAfter?: number;
+}
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
   'base64',
@@ -95,8 +103,16 @@ export interface OriginStats {
 export interface Origin {
   port: number;
   url: string;
-  /** Address of a small fixed feed for the browser tests: `a` (Local First Weekly, 12 articles). */
-  fixed(key: 'a'): string;
+  /**
+   * Address of a small fixed feed for the browser tests: `a` (Local First Weekly, 12 articles) or `long` (one article
+   * of 100 numbered paragraphs, about 30,000 characters).
+   */
+  fixed(key: FixedKey): string;
+  /**
+   * The OpenAI-compatible service at `${url}/v1`: how many requests it got since `reply` was set, and what it does
+   * with the n-th (from 1). It answers with every string marked 译 and made longer.
+   */
+  translator: { calls: number; reply: (n: number) => Reply };
   /** OPML of feeds 0..count-1 in `folders` folders (every tenth feed without one). */
   opml(count: number, folders: number): string;
   /** Start the next round: about a third of the feeds publish a new article. */
@@ -222,10 +238,12 @@ export async function startOrigin(options: OriginOptions = {}): Promise<Origin> 
   }
 
   /** The browser tests' feeds: `count` articles, the newest first, each long enough to scroll. */
-  function fixedFeed(key: 'a'): string {
+  function fixedFeed(key: FixedKey): string {
     const [title, count] = FIXED[key];
+    const r = random(65);
+    const long = (): string => Array.from({ length: 100 }, (_, i) => `<p>¶${i + 1} ${words(r, 45)}.</p>`).join('');
     const items = Array.from({ length: count }, (_, i) => {
-      const body = `<p>Article ${i + 1} of ${title}, first paragraph.</p>${'<p>Synthetic text to give the article some height. </p>'.repeat(40)}`;
+      const body = key === 'long' ? long() : `<p>Article ${i + 1} of ${title}, first paragraph.</p>${'<p>Synthetic text to give the article some height. </p>'.repeat(40)}`;
       return (
         `<item><title>${title} ${i + 1}</title><link>${url}/fixed/${key}/${i + 1}</link><guid>${key}-${i + 1}</guid>` +
         `<pubDate>${new Date(started - (i + 1) * HOUR).toUTCString()}</pubDate><description><![CDATA[${body}]]></description></item>`
@@ -245,12 +263,35 @@ export async function startOrigin(options: OriginOptions = {}): Promise<Origin> 
     return [body, 'identity'];
   }
 
+  const translator: Origin['translator'] = { calls: 0, reply: () => ({}) };
+  function translate(req: http.IncomingMessage, res: http.ServerResponse): void {
+    const { delay = 0, status = 200, retryAfter } = translator.reply(++translator.calls);
+    let body = '';
+    req.on('data', (c: Buffer) => (body += c.toString('latin1')));
+    req.on('end', () => {
+      const { messages } = JSON.parse(Buffer.from(body, 'latin1').toString()) as { messages: { content: string }[] };
+      const { strings } = JSON.parse(messages[1].content) as { strings: string[] };
+      const content = JSON.stringify(strings.map((s) => `译 ${s} ${'译文比原文长。'.repeat(8)}`));
+      const headers: http.OutgoingHttpHeaders = { 'Content-Type': 'application/json' };
+      if (retryAfter != null) headers['Retry-After'] = retryAfter;
+      setTimeout(() => {
+        res
+          .writeHead(status, headers)
+          .end(JSON.stringify(status === 200 ? { choices: [{ message: { content }, finish_reason: 'stop' }] } : { error: { message: 'made up' } }));
+      }, delay);
+    });
+  }
+
   const handle = (req: http.IncomingMessage, res: http.ServerResponse): void => {
     const path = (req.url ?? '/').split('?')[0];
     const accept = String(req.headers['accept-encoding'] ?? '');
     let m: RegExpExecArray | null;
-    if ((m = /^\/fixed\/(a)\/feed\.xml$/.exec(path))) {
-      res.writeHead(200, { 'Content-Type': 'application/rss+xml; charset=utf-8' }).end(fixedFeed(m[1] as 'a'));
+    if (req.method === 'POST' && path === '/v1/chat/completions') {
+      translate(req, res);
+      return;
+    }
+    if ((m = /^\/fixed\/(a|long)\/feed\.xml$/.exec(path))) {
+      res.writeHead(200, { 'Content-Type': 'application/rss+xml; charset=utf-8' }).end(fixedFeed(m[1] as FixedKey));
       return;
     }
     let type = 'text/html; charset=utf-8';
@@ -316,6 +357,7 @@ export async function startOrigin(options: OriginOptions = {}): Promise<Origin> 
     port,
     url,
     stats,
+    translator,
     fixed: (key) => `${url}/fixed/${key}/feed.xml`,
     opml(count, folders) {
       const outline = (n: number): string =>

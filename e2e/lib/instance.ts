@@ -10,7 +10,7 @@ export interface StartOptions {
   bin: string;
   /** Port to listen on; a free one when omitted. */
   port?: number;
-  /** Ports besides 80/443 the fetcher may reach (the made-up origin's). */
+  /** Ports besides 80/443 the fetcher and translations may reach (the made-up origin's). */
   allowPorts?: number[];
   /** Pin the process to these CPUs (`taskset -c`), e.g. `0-3`: the runtime sizes its threads by them. */
   cpus?: string;
@@ -67,6 +67,8 @@ async function startOnPort(o: StartOptions, port: number): Promise<Instance> {
     // the made-up web is on this machine, which the fetcher refuses unless told otherwise
     NANORSS_FETCH_ALLOW_CIDRS: '127.0.0.0/8',
     NANORSS_FETCH_ALLOW_PORTS: ['80', '443', ...(o.allowPorts ?? []).map(String)].join(','),
+    NANORSS_TRANSLATE_ALLOW_CIDRS: '127.0.0.0/8',
+    NANORSS_TRANSLATE_ALLOW_PORTS: (o.allowPorts ?? []).map(String).join(','),
   };
   const t0 = performance.now();
   // taskset execs the binary, so the pid stays the server's
