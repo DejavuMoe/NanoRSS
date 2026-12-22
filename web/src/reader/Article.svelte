@@ -1,6 +1,7 @@
 <script lang="ts">
   // The open article: toolbar (one tab stop, arrow keys move), header, sanitised content,
   // enclosures, prev/next pager and the phone action bar. Nothing open: a quiet placeholder.
+  import { untrack } from 'svelte';
   import type { EntryDetail, EntrySummary, Translation } from '../lib/api/types';
   import { SERVICE, targetName } from '../lib/options';
   import Notice from '../ui/Notice.svelte';
@@ -14,6 +15,8 @@
   import Failure from '../ui/Failure.svelte';
   import FeedIcon from '../ui/FeedIcon.svelte';
   import Keys from '../ui/Keys.svelte';
+  import { hold } from './hold.ts';
+  import Parts from './Parts.svelte';
 
   let {
     entry,
@@ -79,7 +82,21 @@
     /** Translate again (the kept translation is stale). */
     onretranslate: () => void;
   } = $props();
-  const title = $derived(translation?.title || entry?.title || '');
+  // incomplete and outdated: there is nothing of it to show but the notice
+  const shown = $derived(translation && (translation.parts.length || !translation.pending) ? translation : null);
+  const title = $derived(shown?.title || entry?.title || '');
+
+  /* going from the original to its translation, or back, what is being read stays where it is */
+  let pane = $state<HTMLElement>();
+  let was: number | undefined;
+  $effect.pre(() => {
+    void shown;
+    const id = entry?.id;
+    untrack(() => {
+      if (id === was && pane) void hold(pane);
+      was = id;
+    });
+  });
 
   const f = $derived(entry ? data.feedById.get(entry.feed_id) : undefined);
   const readLabel = $derived(entry?.read ? tr('标为未读') : tr('标为已读'));
@@ -212,10 +229,10 @@
           <button
             type="button"
             class="act tr-btn"
-            class:is-on={!!translation}
-            aria-pressed={!!translation}
+            class:is-on={!!shown}
+            aria-pressed={!!shown}
             aria-busy={trBusy || undefined}
-            data-tip={translation ? tr('显示原文') : tr('翻译')}
+            data-tip={shown ? tr('显示原文') : tr('翻译')}
             data-tip-key="t"
             aria-keyshortcuts="t"
             onclick={ontranslate}
@@ -234,7 +251,7 @@
       </div>
     </header>
     <!-- the bar is outside the scroller: the text scrolls under it -->
-    <div class="pane__scroll">
+    <div class="pane__scroll" bind:this={pane}>
     <div class="article">
       <header class="article__head">
         {#if f}<a class="article__feed" href="/feed/{f.id}"><FeedIcon feed={f} /><span dir="auto">{f.title}</span></a>{/if}
@@ -246,11 +263,10 @@
           <time datetime={iso(entry.published_at ?? entry.sort_at)}>{dateTime(entry.published_at ?? entry.sort_at)}</time>
           {#if url && hostname(url)}<span>{tr('来自 {host}', { host: hostname(url) })}</span>{/if}
           {#if full}<span>{tr('已抓取全文')}</span>{/if}
-          {#if translation?.model}<span
-              >{tr('由 {model} 译为 {lang} · AI', { model: translation.model, lang: targetName(translation.target) })}</span
-            >{:else if translation}<span
-              >{tr('由 {service} 译为 {lang}', { service: SERVICE[translation.provider], lang: targetName(translation.target) })}</span
+          {#if shown?.model}<span>{tr('由 {model} 译为 {lang} · AI', { model: shown.model, lang: targetName(shown.target) })}</span
+            >{:else if shown}<span>{tr('由 {service} 译为 {lang}', { service: SERVICE[shown.provider], lang: targetName(shown.target) })}</span
             >{/if}
+          {#if shown?.pending}<span>{tr('已译 {n} / {total}', { n: shown.parts.length - shown.pending, total: shown.parts.length })}</span>{/if}
         </p>
       </header>
       <!-- What the list knows (source, title, time) is shown at once. The text is a skeleton while it loads; when
@@ -282,9 +298,8 @@
         {@render skeleton()}
       {:else}
         <div class="prose" dir="auto">
-          {#if translation?.html}
-            <!-- sanitised by the server after the translation service answered -->
-            {@html translation.html}
+          {#if shown?.parts.length}
+            {#key shown}<Parts translation={shown} />{/key}
           {:else if full && detail?.full_html}
             <!-- both fields are sanitised by the server (ammonia) before storage -->
             {@html detail.full_html}
@@ -294,7 +309,6 @@
           {:else if detail}<p class="muted">{tr('（没有正文）')}</p>
           {/if}
         </div>
-        {#if translation?.partial}<p class="article__note muted">{tr('篇幅超过每篇上限，后半部分保留原文。')}</p>{/if}
       {/if}
       {#if entry.enclosures?.length}
         <section class="enclosures">

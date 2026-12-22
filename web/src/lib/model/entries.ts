@@ -3,7 +3,8 @@
 // The store (../stores/entries.svelte.ts) wraps the object in $state; errors are kept as thrown and worded by
 // the view (errorText), so they follow the interface language.
 
-import type { EntryDetail, EntryPage, EntrySummary, Translation, View } from '../api/types';
+import type { EntryDetail, EntryPage, EntrySummary, Translated, Translation, View } from '../api/types';
+import { learn, nextPart, type Geometry, type Next, type Pace } from './ahead.ts';
 import { latest } from './async.ts';
 
 export interface Scope {
@@ -33,6 +34,33 @@ export type FullState = { is: 'idle' } | { is: 'fetching' } | { is: 'failed'; er
 /** Translating the open entry. Whether a translation is shown once it exists is `showTr`. */
 export type TrState = { is: 'idle' } | { is: 'translating' } | { is: 'failed'; error: unknown };
 
+/** The other parts of a translation that has started, one request at a time. */
+export interface PartsState {
+  /** on its way */
+  busy: number | null;
+  /** `busy` waits this many seconds before it is asked for again (the service is rate limited) */
+  wait: number | null;
+  /** the reader asked for all that is left */
+  all: boolean;
+  /** the part after the one just started with: it does not wait for the reader to come near */
+  lead: number | null;
+  /** parts the service could not translate; the others go on */
+  failed: Record<number, unknown>;
+  /** the service itself failed (a key, a quota, the network): nothing more is asked for until the reader does */
+  stopped: { idx: number; error: unknown } | null;
+}
+const noParts = (): PartsState => ({ busy: null, wait: null, all: false, lead: null, failed: {}, stopped: null });
+
+/** The answer was no use for this part, whatever the others do. */
+const ABOUT_ONE_PART = new Set(['translation_refused', 'translation_mismatch', 'translation_truncated', 'translation_too_long']);
+/** Longest wait a rate limit may ask for before it counts as a failure (s). */
+const MAX_WAIT = 30;
+/** Between two looks at an entry the server is still translating (s). */
+const BUSY_WAIT = 2;
+/** The server gives up a request after three minutes: longer than that nothing is on its way. */
+const BUSY_TRIES = 100;
+const codeOf = (e: unknown): string | undefined => (e as { code?: string } | null)?.code;
+
 export interface EntriesIO {
   api: <T>(method: 'GET' | 'POST' | 'PATCH', path: string, body?: unknown) => Promise<T>;
   /** Optimistic counter changes, and the server's numbers when a guess has to be thrown away. */
@@ -40,6 +68,8 @@ export interface EntriesIO {
   starred: (delta: number) => void;
   recount: () => Promise<void>;
   markReadOnOpen: () => boolean;
+  /** Resolves after this many seconds. */
+  sleep: (seconds: number) => Promise<void>;
   /** The folder a feed is in, to tell whether an open entry belongs to a folder's scope. */
   folderOf?: (feedId: number) => number | null | undefined;
 }
@@ -80,6 +110,9 @@ export function createEntries(io: EntriesIO) {
   const details = latest();
   const fulltext = latest();
   const translating = latest();
+  const parting = latest();
+  /** How long the service takes for a character, as far as this session knows. */
+  let msPerChar: number | null = null;
   let listRevision = 0;
   let epoch = 0;
   /** Per entry and field (`read12`), the changes that are on their way. */
@@ -121,6 +154,7 @@ export function createEntries(io: EntriesIO) {
     showFull: true,
     tr: { is: 'idle' } as TrState,
     showTr: true,
+    parts: noParts(),
 
     /** Load the first page of a scope; `keep` leaves the current list visible until the new one arrives. */
     async load(scope: Scope, keep = false): Promise<void> {
@@ -202,6 +236,7 @@ export function createEntries(io: EntriesIO) {
       translating.cancel();
       this.tr = { is: 'idle' };
       this.showTr = true;
+      this.dropParts();
       const changes = reading();
       try {
         const entry = await io.api<EntryDetail>('GET', `/entries/${id}`);
@@ -225,6 +260,7 @@ export function createEntries(io: EntriesIO) {
       this.full = { is: 'idle' };
       translating.cancel();
       this.tr = { is: 'idle' };
+      this.dropParts();
     },
 
     reset(): void {
@@ -273,36 +309,169 @@ export function createEntries(io: EntriesIO) {
       return d && t && t.body === this.shownBody(d) ? t : null;
     },
 
+    /** Forget what is known about the parts on their way: their answers are kept by the server, not shown here. */
+    dropParts(): void {
+      parting.cancel();
+      this.parts = noParts();
+    },
+
     /**
      * The translate button: translate what is shown, or switch between a kept translation and the original (no
      * request). `again`: ask for a new one even if the kept one still fits (it is stale, or by another model).
+     * `at`: where in the body the reader is, 0 to 1; only the title and the part there are waited for.
      */
-    async toggleTranslation(again = false): Promise<boolean> {
+    async toggleTranslation(again = false, at = 0): Promise<boolean> {
       const d = this.detail.is === 'ready' ? this.detail.entry : null;
       if (!d || this.tr.is === 'translating') return false;
-      if (!again && this.translationOf(d)) {
+      // incomplete and outdated, there is nothing of it to show: a new one starts
+      const kept = this.translationOf(d);
+      if (!again && kept && (kept.parts.length || !kept.pending)) {
         this.showTr = !this.showTr;
         this.tr = { is: 'idle' };
+        // the original is read now: what is on its way is kept, nothing more is asked for
+        this.parts.all = false;
+        if (!this.showTr && this.parts.wait != null) this.dropParts();
         return true;
       }
       this.tr = { is: 'translating' };
+      this.dropParts();
       const mine = translating.begin();
-      try {
-        const got = await io.api<EntryDetail>('POST', `/entries/${d.id}/translation`, {
-          body: this.shownBody(d),
-          force: again,
-        });
-        if (!mine()) return false;
-        d.translation = got.translation;
-        const item = this.find(d.id);
-        if (item && got.translation) item.title_translated = got.translation.title;
-        this.showTr = true;
-        this.tr = { is: 'idle' };
-      } catch (error) {
-        if (!mine()) return false;
-        this.tr = { is: 'failed', error };
+      const body = { body: this.shownBody(d), force: again, at };
+      for (let tries = 0; ; tries++) {
+        try {
+          const { part: _, elapsed_ms, ...got } = await io.api<Translated>('POST', `/entries/${d.id}/translation`, body);
+          if (!mine()) return false;
+          d.translation = got;
+          const item = this.find(d.id);
+          if (item) item.title_translated = got.title;
+          this.showTr = true;
+          this.tr = { is: 'idle' };
+          // it was translated just now: the reader starts here and goes on to the next part
+          const here = elapsed_ms == null ? -1 : got.parts.findIndex((p) => p.translated);
+          this.parts.lead = here < 0 ? null : here + 1;
+          return true;
+        } catch (error) {
+          if (!mine()) return false;
+          // a request of an earlier visit is still running: its answer, or a turn, is a moment away
+          if (codeOf(error) === 'busy' && tries < BUSY_TRIES) {
+            await io.sleep(BUSY_WAIT);
+            if (!mine()) return false;
+            continue;
+          }
+          this.tr = { is: 'failed', error };
+          return true;
+        }
       }
-      return true;
+    },
+
+    /** The part to ask for now, if any (see `nextPart`); all that is left, in order, once the reader asked for that. */
+    partToAsk(geo: Geometry, pace: Pace, now: number, hidden: boolean): Next | null {
+      const t = this.showTr ? this.translationOf(this.detail.is === 'ready' ? this.detail.entry : null) : null;
+      const p = this.parts;
+      if (!t?.pending || !t.parts.length || p.busy != null || p.stopped || this.tr.is === 'translating') return null;
+      const skip = (i: number): boolean => i in p.failed;
+      if (p.all) {
+        const idx = t.parts.findIndex((x, i) => !x.translated && !skip(i));
+        return idx < 0 ? null : { idx, ahead: false };
+      }
+      return hidden ? null : nextPart(t.parts, geo, pace, now, msPerChar, p.lead, skip);
+    },
+
+    /** Translate one part. `ahead`: nobody is waiting for it, so it gives way to other requests. */
+    async translatePart({ idx, ahead }: Next): Promise<void> {
+      const d = this.detail.is === 'ready' ? this.detail.entry : null;
+      const t = this.translationOf(d);
+      const piece = t?.parts[idx];
+      if (!d || !t || !piece || piece.translated || this.parts.busy != null) return;
+      const mine = parting.begin();
+      this.parts.busy = idx;
+      this.parts.stopped = null;
+      delete this.parts.failed[idx];
+      let limited = false;
+      for (let tries = 0; ; tries++) {
+        try {
+          const got = await io.api<Translated>('POST', `/entries/${d.id}/translation`, { body: t.body, part: idx, ahead });
+          if (got.elapsed_ms != null) msPerChar = learn(msPerChar, got.elapsed_ms, piece.chars);
+          if (!mine()) return;
+          const { part, elapsed_ms: _, parts, ...meta } = got;
+          // in place: the parts on screen stay as they are. Without `part`, it was completed elsewhere: the whole
+          Object.assign(t, meta);
+          if (part) t.parts[part.idx] = { html: part.html, translated: true, chars: 0 };
+          else t.parts = parts;
+          this.parts.busy = null;
+          if (this.parts.lead === idx) this.parts.lead = null;
+          if (!t.pending) this.parts.all = false;
+          return;
+        } catch (error) {
+          if (!mine()) return;
+          const code = codeOf(error);
+          if (code === 'busy' && tries < BUSY_TRIES) {
+            await io.sleep(BUSY_WAIT);
+            if (!mine()) return;
+            // the reader may be elsewhere by now: what to ask for is decided again
+            if (!ahead) continue;
+            this.parts.busy = null;
+            return;
+          }
+          const wait = (error as { retryAfter?: number | null }).retryAfter;
+          if (code === 'translation_rate_limited' && !limited && wait && wait <= MAX_WAIT) {
+            limited = true;
+            for (let left = Math.ceil(wait); left > 0; left--) {
+              this.parts.wait = left;
+              await io.sleep(1);
+              if (!mine()) return;
+            }
+            this.parts.wait = null;
+            continue;
+          }
+          this.parts.busy = null;
+          if (code === 'stale') return this.renewTranslation(d);
+          if (code && ABOUT_ONE_PART.has(code)) {
+            this.parts.failed[idx] = error;
+            if (t.parts.every((p, i) => p.translated || i in this.parts.failed)) this.parts.all = false;
+          } else {
+            this.parts.stopped = { idx, error };
+            this.parts.all = false;
+          }
+          return;
+        }
+      }
+    },
+
+    /** Try a part again: after a failure, or without waiting out a rate limit. */
+    retryPart(idx: number): Promise<void> {
+      if (this.parts.wait != null) {
+        parting.cancel();
+        this.parts.busy = this.parts.wait = null;
+      }
+      return this.translatePart({ idx, ahead: false });
+    },
+
+    /** "Translate the rest", and its Pause. Parts that failed before get another try. */
+    translateRest(on: boolean): void {
+      this.parts.all = on;
+      if (on) {
+        this.parts.failed = {};
+        this.parts.stopped = null;
+      }
+    },
+
+    /** The article changed under its translation: show it as the server has it now (with the notice that says so). */
+    async renewTranslation(d: EntryDetail): Promise<void> {
+      const mine = parting.begin();
+      this.parts.all = false;
+      try {
+        const now = await io.api<EntryDetail>('GET', `/entries/${d.id}`);
+        if (!mine()) return;
+        d.translation = now.translation;
+        d.title = now.title;
+        d.content_html = now.content_html;
+        d.full_html = now.full_html;
+        this.dropParts();
+      } catch (error) {
+        const idx = this.translationOf(d)?.parts.findIndex((p) => !p.translated) ?? -1;
+        if (mine()) this.parts.stopped = { idx, error };
+      }
     },
 
     /**

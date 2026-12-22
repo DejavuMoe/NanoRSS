@@ -122,23 +122,39 @@ export interface EntryDetail extends EntrySummary {
 
 export type TranslateProvider = 'off' | 'azure' | 'openai' | 'anthropic';
 
-/** A translation the reader asked for; `html` is sanitised by the server. */
+/** A piece of a translated body: the translation, or the original it still is. `html` is sanitised by the server. */
+export interface TranslationPart {
+  html: string;
+  translated: boolean;
+  /** characters left to translate in it */
+  chars: number;
+}
+
+/** A translation the reader asked for. */
 export interface Translation {
   title: string;
-  html: string | null;
+  /** the body in order; a complete one is a single part. Empty: no body, or (`pending`) nothing that fits any more */
+  parts: TranslationPart[];
+  /** parts not translated yet */
+  pending: number;
   target: string;
   provider: TranslateProvider;
   /** the model of an AI service */
   model?: string;
   /** which body was translated: what the feed sent, or the full text */
   body: 'content' | 'full';
-  /** the body was longer than the limit: its end is the original */
-  partial: boolean;
   /** the entry changed after it was translated */
   stale: boolean;
   /** another model is set now: the reader may ask for its translation */
   model_changed: boolean;
   created_at: number;
+}
+
+/** The answer to `POST /entries/{id}/translation`: `parts` is empty when `part` says what is new. */
+export interface Translated extends Translation {
+  part?: { idx: number; html: string };
+  /** how long the service took, when it was asked */
+  elapsed_ms?: number;
 }
 
 /** What one service used this month: characters sent, and the tokens an AI service reported. */
@@ -224,7 +240,6 @@ export interface Settings {
   translate_region: string | null;
   /** the list shows translated titles */
   translate_titles: boolean;
-  translate_max_chars: number;
   /** The AI services: endpoint (normalised by the server) and model ('' = not set up). */
   translate_openai_base: string;
   translate_openai_model: string;

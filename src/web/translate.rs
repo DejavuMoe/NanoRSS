@@ -2,10 +2,9 @@
 
 use super::reading::detail;
 use super::{ApiError, ApiId, ApiJson, AppState};
-use crate::store::reading::EntryDetail;
 use crate::store::settings::Settings;
 use crate::store::translations;
-use crate::translate::{Body, Failure, Provider, Status, TestResult};
+use crate::translate::{Ask, Body, Failure, Provider, Status, TestResult, View};
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -15,6 +14,10 @@ use zeroize::Zeroizing;
 fn failure(f: Failure) -> ApiError {
     match f.code {
         "translation_unreachable" => ApiError::new(StatusCode::BAD_GATEWAY, f.code, f.message),
+        "translation_rate_limited" => match f.retry_after {
+            Some(secs) => ApiError::rate_limited(f.code, f.message, secs),
+            None => ApiError::new(StatusCode::TOO_MANY_REQUESTS, f.code, f.message),
+        },
         _ if f.is_conflict() => ApiError::conflict(f.code, f.message),
         _ => ApiError::invalid(f.code, f.message),
     }
@@ -29,26 +32,60 @@ pub struct TranslateBody {
     /// Translate again even when what is kept still fits (another model, a poor answer).
     #[serde(default)]
     force: bool,
+    /// Where in the body the reader is, 0 to 1: a new translation starts there.
+    #[serde(default)]
+    at: f64,
+    /// One more part of what is kept, instead of starting.
+    part: Option<usize>,
+    /// The part is not on screen yet.
+    #[serde(default)]
+    ahead: bool,
 }
 
-/// Translate the entry (or return what is kept, when it still fits) and return the entry with it.
+#[derive(Serialize)]
+pub struct Piece {
+    idx: usize,
+    html: String,
+}
+
+/// The translation after the request.
+#[derive(Serialize)]
+pub struct Translated {
+    /// Without its `parts` when `part` says what is new.
+    #[serde(flatten)]
+    translation: View,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    part: Option<Piece>,
+    /// How long the service took, when it was asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    elapsed_ms: Option<u64>,
+}
+
+/// Translate the entry's title and the part being read (or return what is kept, when it still fits), or one more
+/// part.
 pub async fn translate(
     State(state): State<AppState>,
     ApiId(id): ApiId,
     ApiJson(req): ApiJson<TranslateBody>,
-) -> Result<Json<EntryDetail>, ApiError> {
+) -> Result<Json<Translated>, ApiError> {
+    let ask = match req.part {
+        Some(idx) => Ask::Part { idx, ahead: req.ahead },
+        None => Ask::Start { at: req.at, force: req.force },
+    };
     let translator = state.inner.translator.clone();
     // In a task of its own: a reader who moves on before the answer still gets it kept (it was paid for).
-    let done = tokio::spawn(async move { translator.translate(id, req.body, req.force).await })
+    let done = tokio::spawn(async move { translator.translate(id, req.body, ask).await })
         .await
         .map_err(anyhow::Error::from)??;
-    match done {
-        None => return Err(ApiError::not_found()),
-        Some(Err(f)) => return Err(failure(f)),
-        Some(Ok(())) => {}
+    let done = done.ok_or_else(ApiError::not_found)?.map_err(failure)?;
+    let entry = state.inner.store.read(move |c| detail(c, id)).await?.ok_or_else(ApiError::not_found)?;
+    // dropped, or the service switched off, since
+    let mut translation = entry.translation.ok_or_else(|| ApiError::conflict("stale", "the translation is gone"))?;
+    let part = done.part.map(|(idx, html)| Piece { idx, html });
+    if part.is_some() {
+        translation.parts.clear();
     }
-    let entry = state.inner.store.read(move |c| detail(c, id)).await?;
-    entry.map(Json).ok_or_else(ApiError::not_found)
+    Ok(Json(Translated { translation, part, elapsed_ms: done.elapsed_ms }))
 }
 
 /// Forget the entry's translation for the configured target and service.
