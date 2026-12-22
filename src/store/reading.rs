@@ -369,9 +369,12 @@ pub fn mark_read_ids(conn: &Connection, ids: &[i64], now: i64) -> anyhow::Result
 
 /// Mark everything in `scope` read, up to `up_to`, so entries that arrived after the list was loaded stay unread
 /// (see [`MarkBefore`]). `None` marks the whole scope.
+///
+/// Entry by entry, in the caller's transaction: since 3.55 SQLite keeps a statement journal for an `UPDATE` of many
+/// rows, which `temp_store = MEMORY` holds in memory, a copy of every page it touches (the bodies' too).
 pub fn mark_read_scope(conn: &Connection, scope: &Scope, up_to: Option<MarkBefore>, now: i64) -> anyhow::Result<usize> {
     let mut sql = vec!["e.read_at IS NULL".to_owned()];
-    let mut args = vec![Value::Integer(now)];
+    let mut args = Vec::new();
     scope_filter(scope, &mut sql, &mut args);
     match up_to {
         Some(MarkBefore::Arrived { first_seen_at, id }) => {
@@ -384,8 +387,10 @@ pub fn mark_read_scope(conn: &Connection, scope: &Scope, up_to: Option<MarkBefor
         }
         None => {}
     }
-    let query = format!("UPDATE entries AS e SET read_at = ? WHERE {}", sql.join(" AND "));
-    Ok(conn.execute(&query, params_from_iter(args))?)
+    let query = format!("SELECT e.id FROM entries AS e WHERE {}", sql.join(" AND "));
+    let ids: Vec<i64> =
+        conn.prepare(&query)?.query_map(params_from_iter(args), |r| r.get(0))?.collect::<Result<_, _>>()?;
+    mark_read_ids(conn, &ids, now)
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
