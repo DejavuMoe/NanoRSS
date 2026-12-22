@@ -6,6 +6,24 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 ## [Unreleased]
 
+## [0.2.11] - 2026-12-22
+
+### English
+
+**Changed**
+- Update dependencies: SQLite 3.55.0 (`rusqlite` 0.44), `rustls` 0.23.49, `tokio` 1.54.2 and Svelte 5.61. "Mark all read" now marks entries one by one in the same transaction, because the new SQLite would otherwise hold a copy of every changed page in memory. Nothing changes in how the app is used, and there is no new migration.
+
+**Development**
+- Update Playwright to 1.66, Vite to 8.4.3, the mise build image and the CI actions.
+
+### 中文
+
+**变更**
+- 更新依赖：SQLite 3.55.0（`rusqlite` 0.44）、`rustls` 0.23.49、`tokio` 1.54.2、Svelte 5.61。「全部标为已读」改为在同一事务里逐条标记，否则新版 SQLite 会把改动的每一页都在内存里留一份副本。使用方式不变，也没有新的数据库迁移。
+
+**开发**
+- 更新 Playwright 1.66、Vite 8.4.3、mise 构建镜像和 CI 所用的 Actions。
+
 ## [0.2.10] - 2026-12-22
 
 ### English
@@ -716,7 +734,8 @@ First public release. / 首个正式版本。
 - amd64 / arm64 静态 musl 二进制，GHCR 上的 distroless 镜像附带 SBOM 和 provenance；Release 附带二进制和 SHA-256 校验和。
 - CI 预算：镜像 ≤ 12 MiB（gzip）、空闲内存 ≤ 25 MiB、冷启动 ≤ 300 ms、前端 ≤ 85 KiB（gzip）、500 订阅 / 50 万条目下时间线 p95 < 50 ms。
 
-[Unreleased]: https://github.com/DejavuMoe/NanoRSS/compare/v0.2.10...HEAD
+[Unreleased]: https://github.com/DejavuMoe/NanoRSS/compare/v0.2.11...HEAD
+[0.2.11]: https://github.com/DejavuMoe/NanoRSS/compare/v0.2.10...v0.2.11
 [0.2.10]: https://github.com/DejavuMoe/NanoRSS/compare/v0.2.9...v0.2.10
 [0.2.9]: https://github.com/DejavuMoe/NanoRSS/compare/v0.2.8...v0.2.9
 [0.2.8]: https://github.com/DejavuMoe/NanoRSS/compare/v0.2.7...v0.2.8
