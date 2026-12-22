@@ -234,8 +234,10 @@ pub fn is_unique_violation(err: &anyhow::Error) -> bool {
     matches!(
         err.downcast_ref::<rusqlite::Error>(),
         Some(rusqlite::Error::SqliteFailure(f, _))
-            if f.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
-                || f.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY
+            if matches!(
+                f.extended_code.get(),
+                rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE | rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY
+            )
     )
 }
 
