@@ -6,15 +6,23 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 ## [Unreleased]
 
+## [0.2.12] - 2027-01-01
+
 ### English
 
 **Fixed**
-- Atom feeds whose out-of-line `<content src="..." type="image"/>` uses a bare type instead of a MIME type no longer fail to parse; that element is ignored and the rest of the entry is kept (#122).
+- Atom feeds with an empty `<content src="..." type="image"/>` thumbnail can be added and refreshed again. NanoRSS skips that malformed thumbnail and keeps the article body, summary and inline images. Thanks to [@xm-18y](https://github.com/xm-18y) for the report and sample feed (#122) and [@DBrotkatze](https://github.com/DBrotkatze) for the fix and regression tests (#123).
+
+**Changed**
+- Update ammonia to 4.2.7, Tokio to 1.55 and quick-xml to 0.43 for OPML and public feeds. Refresh tracing, httpdate, Playwright, the mise build image and CI actions (#124). No database migration is needed.
 
 ### 中文
 
 **修复**
-- Atom 订阅中外链 `<content src="..." type="image"/>` 使用裸类型而非 MIME 类型时，不再导致整个订阅解析失败；该元素会被忽略，条目其余内容照常保留（#122）。
+- 部分 Atom 源用空的 `<content src="..." type="image"/>` 标记外链缩略图，导致整个订阅添加或刷新失败。现在会跳过这种格式有误的缩略图，保留文章正文、摘要和正文里的图片。感谢 [@xm-18y](https://github.com/xm-18y) 报告问题并提供示例订阅（#122），感谢 [@DBrotkatze](https://github.com/DBrotkatze) 提交修复和回归测试（#123）。
+
+**变更**
+- 更新 ammonia 至 4.2.7、Tokio 至 1.55，OPML 和公开订阅输出使用的 quick-xml 升至 0.43。同时更新 tracing、httpdate、Playwright、mise 构建镜像和 CI 所用的 Actions（#124）。无需数据库迁移。
 
 ## [0.2.11] - 2026-12-22
 
@@ -744,7 +752,8 @@ First public release. / 首个正式版本。
 - amd64 / arm64 静态 musl 二进制，GHCR 上的 distroless 镜像附带 SBOM 和 provenance；Release 附带二进制和 SHA-256 校验和。
 - CI 预算：镜像 ≤ 12 MiB（gzip）、空闲内存 ≤ 25 MiB、冷启动 ≤ 300 ms、前端 ≤ 85 KiB（gzip）、500 订阅 / 50 万条目下时间线 p95 < 50 ms。
 
-[Unreleased]: https://github.com/DejavuMoe/NanoRSS/compare/v0.2.11...HEAD
+[Unreleased]: https://github.com/DejavuMoe/NanoRSS/compare/v0.2.12...HEAD
+[0.2.12]: https://github.com/DejavuMoe/NanoRSS/compare/v0.2.11...v0.2.12
 [0.2.11]: https://github.com/DejavuMoe/NanoRSS/compare/v0.2.10...v0.2.11
 [0.2.10]: https://github.com/DejavuMoe/NanoRSS/compare/v0.2.9...v0.2.10
 [0.2.9]: https://github.com/DejavuMoe/NanoRSS/compare/v0.2.8...v0.2.9
