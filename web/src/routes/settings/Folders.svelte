@@ -150,7 +150,7 @@
 </script>
 
 <PageHead title={tr('文件夹')} desc={tr('按文件夹整理和阅读订阅；整个文件夹也可以加入公开页面')} />
-<form method="post" novalidate class="inlineform" bind:this={form} use:v.attach onsubmit={create}>
+<form method="post" novalidate class="inlineform" bind:this={form} {@attach v.attach} onsubmit={create}>
   <Field id="new-folder" label={tr('新建文件夹')} error={v.errors['new-folder']}>
     <div class="inlinerow">
       <input class="input" id="new-folder" name="name" maxlength="100" required bind:value={name} />

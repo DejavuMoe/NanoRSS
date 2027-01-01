@@ -127,7 +127,7 @@
   {:else if token}
     <div class="srow"><span class="srow__hint">{tr('未配置。没有 Token 时仅使用 Atom（最近约 10 条）。')}</span></div>
   {/if}
-  <form method="post" novalidate class="srow srow--stack" bind:this={form} use:v.attach onsubmit={save}>
+  <form method="post" novalidate class="srow srow--stack" bind:this={form} {@attach v.attach} onsubmit={save}>
     <Field id="gh-token" label={token?.configured ? tr('替换 Token') : tr('添加 Token')} error={v.errors['gh-token']}>
       <div class="inlinerow">
         <PassInput

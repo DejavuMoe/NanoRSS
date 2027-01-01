@@ -30,8 +30,8 @@
     >{:else if st === 'paused' || st === 'disabled'}<Icon id="pause" cls="navitem__flag navitem__flag--paused" /><span class="sr">{tr('（已暂停）')}</span>{/if}
 {/snippet}
 {#snippet feedItem(f: Feed)}
-  {@const st = health(f).is}
-  {@const n = badge(data.feedUnread[f.id])}
+  {const st = $derived(health(f).is)}
+  {const n = $derived(badge(data.feedUnread[f.id]))}
   <!-- with no count to show, the flag stands in the count column, so flags line up with the counts -->
   <li>
     <a class="navitem" href="/feed/{f.id}" aria-current={cur(scope.feedId === f.id)}
@@ -76,8 +76,8 @@
         <h2 class="navgroup__label">{tr('订阅')}</h2>
         <ul class="navlist">
           {#each data.folders as fo (fo.id)}
-            {@const open = !collapsed[fo.id]}
-            {@const kids = data.feedsIn(fo.id)}
+            {const open = $derived(!collapsed[fo.id])}
+            {const kids = $derived(data.feedsIn(fo.id))}
             <li>
               <div class="folder">
                 <!-- an empty folder has nothing to open: no twisty, its slot stays so the names line up -->

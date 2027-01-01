@@ -725,7 +725,7 @@ Cache-Control: no-store                        (/api/v1/*)
 ## 10. 前端（`web/`）
 
 ### 10.1 技术
-Svelte 5（runes）+ TypeScript 6 + Vite 8；pnpm；无 UI 框架、无 CSS 框架；手写 CSS（CSS 变量主题）。
+Svelte 5（runes）+ TypeScript 7 + Vite 8。通过 `@sveltejs/ts-content-mapper` 将 `.svelte` 文件纳入 TypeScript 类型检查。使用 pnpm 管理依赖，无 UI 框架、无 CSS 框架，手写 CSS（CSS 变量主题）。
 
 构建后由 `web/scripts/precompress.mjs` 为 ≥ 1 KiB 的 JS/CSS/HTML/SVG/JSON 生成 `.br`（brotli 11）与 `.gz`（gzip 9）同名文件（仅在更小时保留），随 `web/dist` 一起嵌入。服务端按 `Accept-Encoding` 优先返回 br、其次 gzip，`Content-Type` 取原文件，并带 `Vary: Accept-Encoding`；运行时不做压缩，不增加 CPU 与内存开销。
 

@@ -52,8 +52,8 @@ export class Validator {
     if (err && err !== was && speak) announce(tr('{label}：{error}', { label: labelOf(el), error: err }), 400);
   }
 
-  /** Svelte action for the form (or any container of fields). */
-  attach = (root: HTMLElement): { destroy: () => void } => {
+  /** Attachment for a form or any container of fields. */
+  attach = (root: HTMLElement): (() => void) => {
     const input = (ev: Event): void => {
       const el = ev.target as Control;
       if (!el.id || !el.willValidate) return;
@@ -74,11 +74,9 @@ export class Validator {
     };
     root.addEventListener('input', input);
     root.addEventListener('focusout', out);
-    return {
-      destroy: () => {
-        root.removeEventListener('input', input);
-        root.removeEventListener('focusout', out);
-      },
+    return () => {
+      root.removeEventListener('input', input);
+      root.removeEventListener('focusout', out);
     };
   };
 

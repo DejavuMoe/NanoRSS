@@ -170,7 +170,7 @@
 </script>
 
 <PageHead title={tr('翻译')} desc={tr('只有读者点「翻译」时才会调用翻译服务')} />
-<div class="settings__set" bind:this={root} use:v.attach>
+<div class="settings__set" bind:this={root} {@attach v.attach}>
   <Group title={tr('翻译服务')}>
     <Srow id="tr-provider" label={tr('服务商')} hint={tr('选「不启用」时，阅读器不显示翻译按钮')}>
       <Dropdown id="tr-provider" options={PROVIDERS} bind:value={s.translate_provider} />
@@ -263,7 +263,7 @@
           <div class="srow"><Notice kind="warn" title={tr('密钥是为另一个接口地址保存的，请重新填写')} /></div>
         {/if}
       {/if}
-      <form method="post" novalidate class="srow srow--stack" bind:this={keyForm} use:v.attach onsubmit={saveKey}>
+      <form method="post" novalidate class="srow srow--stack" bind:this={keyForm} {@attach v.attach} onsubmit={saveKey}>
         <Field id="tr-key" label={key ? tr('更换密钥') : tr('添加密钥')} error={v.errors['tr-key']} hint={dirty ? tr('先保存上面的更改') : undefined}>
           <div class="inlinerow">
             <PassInput id="tr-key" name="key" autocomplete="off" required bind:value />

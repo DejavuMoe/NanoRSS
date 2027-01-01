@@ -183,7 +183,7 @@
       {/if}
     </div>
   {:else}
-    {@const url = entry.url}
+    {const url = $derived(entry.url)}
     <!-- svelte-ignore a11y_interactive_supports_focus -->
     <header class="artbar" role="toolbar" aria-label={tr('文章工具栏')} bind:this={bar} onkeydown={keys}>
       <button type="button" class="act back-btn" onclick={onclose}><Icon id="chevron-left" /><span class="btn__label">{tr('返回列表')}</span></button>
@@ -200,8 +200,7 @@
         >
         <button
           type="button"
-          class="act"
-          class:is-on={entry.starred}
+          class={['act', { 'is-on': entry.starred }]}
           aria-pressed={entry.starred}
           data-tip={entry.starred ? tr('取消星标') : tr('加星标')}
           data-tip-key="s"
@@ -212,8 +211,7 @@
           <!-- fetched from the article's own page on request; pressed while it is what is shown -->
           <button
             type="button"
-            class="act full-btn"
-            class:is-on={full}
+            class={['act full-btn', { 'is-on': full }]}
             aria-pressed={full}
             aria-busy={fullBusy || undefined}
             data-tip={full ? tr('显示订阅原文') : tr('抓取全文')}
@@ -228,8 +226,7 @@
           <!-- translated on request (title and the body that is shown); pressed while the translation is shown -->
           <button
             type="button"
-            class="act tr-btn"
-            class:is-on={!!shown}
+            class={['act tr-btn', { 'is-on': !!shown }]}
             aria-pressed={!!shown}
             aria-busy={trBusy || undefined}
             data-tip={shown ? tr('显示原文') : tr('翻译')}
@@ -255,7 +252,7 @@
     <div class="article">
       <header class="article__head">
         {#if f}<a class="article__feed" href="/feed/{f.id}"><FeedIcon feed={f} /><span dir="auto">{f.title}</span></a>{/if}
-        <h1 class="article__title" class:article__title--long={isLongTitle(title)} dir="auto">
+        <h1 class={['article__title', { 'article__title--long': isLongTitle(title) }]} dir="auto">
           {#if url}<a href={url} target="_blank" rel="noopener noreferrer">{title || tr('（无标题）')}</a>{:else}{title || tr('（无标题）')}{/if}
         </h1>
         <p class="article__meta">
@@ -316,7 +313,7 @@
           <!-- a feed may list the same file twice: the position keeps the keys apart -->
           {#each entry.enclosures as x, i (`${i}\u0000${x.url}`)}
             <!-- the file's name first; its type, size and host are notes -->
-            {@const name = fileName(x.url)}
+            {const name = $derived(fileName(x.url))}
             <a class="enclosure" href={x.url} target="_blank" rel="noopener noreferrer"
               ><Icon id="paperclip" /><span class="enclosure__name" dir="auto">{name || x.type || tr('附件')}</span
               >{#if name && x.type}<span class="muted">{x.type}</span>{/if}{#if x.length}<span class="muted">{bytes(x.length)}</span>{/if}<span
@@ -332,7 +329,7 @@
     <nav class="mobile-actions" aria-label={tr('文章操作')}>
       <button type="button" class="mact" disabled={!prev} onclick={() => onstep(-1)}><Icon id="arrow-left" /><span>{tr('上一篇')}</span></button>
       <button type="button" class="mact" onclick={onread}><Icon id={entry.read ? 'unread' : 'check'} /><span>{readLabel}</span></button>
-      <button type="button" class="mact" class:is-on={entry.starred} aria-pressed={entry.starred} onclick={onstar}
+      <button type="button" class={['mact', { 'is-on': entry.starred }]} aria-pressed={entry.starred} onclick={onstar}
         ><Icon id="star" /><span>{tr('星标')}</span></button
       >
       {#if url}

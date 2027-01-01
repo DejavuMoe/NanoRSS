@@ -69,7 +69,7 @@
 
 <PageHead title="OPML" desc={tr('从其他阅读器迁入或迁出订阅')} />
 <Group title={tr('导入')} pad note={tr('已存在的订阅会被跳过；导入的订阅会在后台陆续抓取。文件夹按 OPML 中最近的分类创建。')}>
-  <label class="dropzone" class:is-drag={over}
+  <label class={['dropzone', { 'is-drag': over }]}
     ><Icon id="file-up" cls="dropzone__icon" /><strong>{over ? tr('松开以导入') : tr('选择 OPML 文件，或把文件拖到这里')}</strong><span
       >{#if busy}<span class="spinner" aria-hidden="true"></span>{tr('正在导入…')}{:else}{tr('UTF-8 · 最大 2 MiB')}{/if}</span
     ><input class="sr" type="file" accept=".opml,.xml,text/x-opml,application/xml,text/xml" disabled={busy}
@@ -82,7 +82,7 @@
   {#if job.is === 'failed'}
     <Notice kind="danger" role="alert" body={job.error} />
   {:else if job.is === 'done'}
-    {@const stats = job.stats}
+    {const stats = $derived(job.stats)}
     <Notice
       kind="ok"
       role="status"

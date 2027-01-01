@@ -79,9 +79,9 @@
 </script>
 
 {#snippet line(i: number, edge: boolean)}
-  {@const error = now.failed[i] ?? (now.stopped?.idx === i ? now.stopped.error : null)}
-  {@const busy = now.busy === i}
-  <div class="gap" class:gap--failed={!!error}>
+  {const error = $derived(now.failed[i] ?? (now.stopped?.idx === i ? now.stopped.error : null))}
+  {const busy = $derived(now.busy === i)}
+  <div class={['gap', { 'gap--failed': !!error }]}>
     <span class="gap__text">
       {#if error}<Icon id="alert" /><span>{tr('这一部分没有译好：{reason}', { reason: errorLead(error) })}</span>
       {:else if busy && now.wait != null}<span>{tr('翻译服务的请求太频繁，{n} 秒后重试', { n: now.wait })}</span>
@@ -105,7 +105,7 @@
 
 <div class="parts" bind:this={box}>
   {#each translation.parts as part, i (i)}
-    {@const edge = !part.translated && (i === 0 || translation.parts[i - 1]!.translated)}
+    {const edge = $derived(!part.translated && (i === 0 || translation.parts[i - 1]!.translated))}
     {#if !part.translated && (edge || now.busy === i || i in now.failed || now.stopped?.idx === i)}{@render line(i, edge)}{/if}
     <!-- the translation was sanitised by the server after the service answered, the original before storage -->
     <div class="part" dir="auto" lang={part.translated ? translation.target : undefined}>{@html part.html}</div>

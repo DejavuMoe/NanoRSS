@@ -142,7 +142,7 @@
     />
   </Srow>
 </Group>
-<div class="settings__set" bind:this={root} use:v.attach>
+<div class="settings__set" bind:this={root} {@attach v.attach}>
   <Group title={tr('阅读')}>
     <SwitchRow label={tr('打开文章时标为已读')} bind:checked={s.mark_read_on_open} />
     <SwitchRow label={tr('键盘快捷键')} bind:checked={s.keyboard_shortcuts}>

@@ -319,7 +319,7 @@
 </script>
 
 <!-- an article asked for by its address is on screen while it loads or fails too (phones show one pane at a time) -->
-<main class="reader" class:has-entry={entryId != null} class:nav-open={navOpen} class:is-zen={zenOn} bind:this={root}>
+<main class={['reader', { 'has-entry': entryId != null, 'nav-open': navOpen, 'is-zen': zenOn }]} bind:this={root}>
   <!-- a click on any link in the drawer navigates, so the drawer closes -->
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div

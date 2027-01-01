@@ -34,7 +34,7 @@
     } else topLayer(box, false);
   });
 
-  function timer(node: HTMLElement, id: number): { destroy: () => void } {
+  function timer(node: HTMLElement, id: number): () => void {
     let left = 5000;
     let start = 0;
     let t = 0;
@@ -71,14 +71,12 @@
     node.addEventListener('focusin', hold);
     node.addEventListener('focusout', blur);
     arm();
-    return {
-      destroy: () => {
-        clearTimeout(t);
-        node.removeEventListener('pointerenter', pointerHold);
-        node.removeEventListener('pointerleave', pointerLeave);
-        node.removeEventListener('focusin', hold);
-        node.removeEventListener('focusout', blur);
-      },
+    return () => {
+      clearTimeout(t);
+      node.removeEventListener('pointerenter', pointerHold);
+      node.removeEventListener('pointerleave', pointerLeave);
+      node.removeEventListener('focusin', hold);
+      node.removeEventListener('focusout', blur);
     };
   }
   // a leaving toast is removed once its exit transition has settled
@@ -109,7 +107,7 @@
 
 <div class="toasts" id="toasts" role="region" aria-label={tr('通知')} popover={POPOVER ? 'manual' : undefined} bind:this={box}>
   {#each toasts as t (t.id)}
-    <div class="toast" class:is-leaving={t.leaving} data-toast={t.id} use:timer={t.id}>
+    <div class={['toast', { 'is-leaving': t.leaving }]} data-toast={t.id} {@attach (node) => timer(node, t.id)}>
       <span class="toast__text">{t.text}</span>
       {#if t.action}
         <button

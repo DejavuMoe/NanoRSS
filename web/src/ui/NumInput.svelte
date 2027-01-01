@@ -12,7 +12,7 @@
     $props();
 </script>
 
-<span class="num" class:is-disabled={disabled}
+<span class={['num', { 'is-disabled': disabled }]}
   ><input
     class="num__input"
     {id}

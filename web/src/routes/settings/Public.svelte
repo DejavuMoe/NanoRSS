@@ -205,7 +205,7 @@
 </script>
 
 {#snippet member(f: Feed, viaFolder: boolean)}
-  <label class="member member--child" class:is-disabled={priv(f) || viaFolder}
+  <label class={['member member--child', { 'is-disabled': priv(f) || viaFolder }]}
     ><input
       type="checkbox"
       class="box"
@@ -242,7 +242,7 @@
 {:else if view.is === 'failed'}
   <Failure title={tr('无法加载公开页面的设置')} body={errorText(view.error)} detail={errorDetail(view.error)} retry={load} />
 {:else}
-<div class="settings__set" bind:this={root} use:v.attach>
+<div class="settings__set" bind:this={root} {@attach v.attach}>
   <Group title={tr('发布')}>
     <SwitchRow label={tr('公开这个页面')} hint={tr('关闭后，页面和 RSS 输出都返回 404')} bind:checked={c.enabled} />
     <div class="srow srow--stack">
@@ -271,9 +271,9 @@
       </Field>
     </div>
     {#each links as [name, url, shown] (name)}
-      {@const on = live && shown}
-      <div class="srow srow--link" class:is-off={!on}>
-        <span class="srow__label">{name}</span><span class="srow__url" class:srow__url--none={!shown || !col}
+      {const on = $derived(live && shown)}
+      <div class={['srow srow--link', { 'is-off': !on }]}>
+        <span class="srow__label">{name}</span><span class={['srow__url', { 'srow__url--none': !shown || !col }]}
           >{shown && col ? url : tr('未公开')}</span
         >
         <span class="srow__actions">
@@ -307,7 +307,7 @@
     {:else}
     <div class="members">
       {#each data.folders as fo (fo.id)}
-        {@const on = folderIds.has(fo.id)}
+        {const on = $derived(folderIds.has(fo.id))}
         <label class="member member--folder"
           ><input type="checkbox" class="box" checked={on} onchange={(ev) => toggle('folder_ids', fo.id, ev.currentTarget.checked)} /><Icon
             id="folder"

@@ -175,7 +175,7 @@
           {#if flashes[`f${feed.id}`]}
             <span class="status status--ok"><span class="status__dot" aria-hidden="true"></span>{flashes[`f${feed.id}`]}</span>
           {:else}
-            {@const status = feedStatus(feed)}
+            {const status = $derived(feedStatus(feed))}
             <span class="status {STATUS_CLASS[status.kind]}"><span class="status__dot" aria-hidden="true"></span><span class="status__text">{status.text}</span></span>
           {/if}
         </div>
@@ -194,7 +194,7 @@
       {/each}
     </div>
   {:else if data.failure(['feeds']) != null}
-    {@const err = data.failure(['feeds'])}
+    {const err = $derived(data.failure(['feeds']))}
     <Failure title={tr('无法读取订阅列表')} body={errorText(err)} detail={errorDetail(err)} retry={() => data.loadAll(['feeds', 'folders', 'counters'])} />
   {:else if !data.feeds.length}
     <div class="empty">
@@ -209,8 +209,8 @@
       </div>
     </div>
   {:else if !entries.items.length}
-    {@const unread = scope.view === 'unread'}
-    {@const st = feed ? feedStatus(feed) : null}
+    {const unread = $derived(scope.view === 'unread')}
+    {const st = $derived(feed ? feedStatus(feed) : null)}
     {#if feed && st && (st.kind === 'error' || st.kind === 'paused')}
       <!-- an empty feed that cannot fetch: say why, and offer what fixes it -->
       <div class="empty">
@@ -251,13 +251,13 @@
   {:else}
     <ol class="entries" aria-label={tr('文章')}>
       {#each entries.items as e, i (e.id)}
-        {@const day = dayLabel(e.sort_at)}
+        {const day = $derived(dayLabel(e.sort_at))}
         {#if i === 0 || day !== dayLabel(entries.items[i - 1]!.sort_at)}<li class="daygroup" aria-hidden="true">{day}</li>{/if}
-        {@const f = data.feedById.get(e.feed_id)}
-        {@const summary = e.summary_text && !repeatsTitle(e.title, e.summary_text) ? e.summary_text : ''}
+        {const f = $derived(data.feedById.get(e.feed_id))}
+        {const summary = $derived(e.summary_text && !repeatsTitle(e.title, e.summary_text) ? e.summary_text : '')}
         <!-- the kept translation's title, when the list is set to show it -->
-        {@const tt = data.settings?.translate_titles ? e.title_translated : undefined}
-        <li class="entry" class:is-read={e.read} class:is-selected={activeId === e.id} id="entry-{e.id}">
+        {const tt = $derived(data.settings?.translate_titles ? e.title_translated : undefined)}
+        <li class={['entry', { 'is-read': e.read, 'is-selected': activeId === e.id }]} id="entry-{e.id}">
           <a class="entry__link" href={entryHref(e.id)} aria-current={entryId === e.id ? 'true' : undefined}>
             <span class="entry__dot" aria-hidden="true"></span>
             <span class="entry__top"

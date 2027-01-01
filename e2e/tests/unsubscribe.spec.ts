@@ -28,7 +28,12 @@ test('unsubscribing one subscription from its editor removes it', async ({ page,
   await page.goto('/settings/feeds');
   await page.getByRole('button', { name: `编辑 ${TITLE}` }).click();
   const form = page.locator('form.table__edit');
-  await form.getByRole('button', { name: '退订', exact: true }).click();
+  const unsubscribe = form.getByRole('button', { name: '退订', exact: true });
+  await unsubscribe.click();
+  await expect(form.getByRole('group', { name: '确认退订' }).getByRole('button', { name: '取消' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(unsubscribe).toBeFocused();
+  await unsubscribe.click();
   const go = form.getByRole('button', { name: '确认退订' });
   await expect(go).toBeVisible();
   await page.waitForTimeout(GUARD);

@@ -153,7 +153,7 @@
   }
 </script>
 
-<form method="post" novalidate class="table__edit" bind:this={form} use:v.attach onsubmit={save}>
+<form method="post" novalidate class="table__edit" bind:this={form} {@attach v.attach} onsubmit={save}>
   {#if unsubFailed}
     <Notice kind="danger" role="alert" title={tr('退订失败')} body={tr('订阅没有变化，可以再试一次')} />
   {/if}
@@ -285,7 +285,13 @@
       aria-disabled={tested === 'running' || undefined}
       onclick={testFetch}><Icon id="activity" /><span class="btn__label">{tr('测试抓取')}</span></button
     >
-    <p class="formtest__result status" class:status--ok={tested !== 'running' && tested?.ok} class:status--danger={tested !== 'running' && tested?.ok === false} role="status">
+    <p
+      class={['formtest__result status', {
+        'status--ok': tested !== 'running' && tested?.ok,
+        'status--danger': tested !== 'running' && tested?.ok === false,
+      }]}
+      role="status"
+    >
       {#if tested === 'running'}
         <span class="spinner" aria-hidden="true"></span><span class="formtest__text">{tr('测试中…')}</span>
       {:else if tested}
@@ -301,10 +307,10 @@
       class="formactions formactions--armed"
       role="group"
       aria-label={tr('确认退订')}
-      use:armed={{
+      {@attach (node) => armed(node, {
         refocus: () => void tick().then(() => document.querySelector<HTMLElement>('.table__edit [data-unsub]')?.focus()),
         running: () => op.is === 'deleting',
-      }}
+      })}
     >
       <span class="arm__note">{tr('退订后，它的文章和阅读记录会一并删除')}</span>
       <span class="spacer"></span>

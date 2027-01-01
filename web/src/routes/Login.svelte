@@ -59,7 +59,7 @@
 </script>
 
 <main class="auth">
-  <form method="post" novalidate class="auth__card" bind:this={form} use:v.attach onsubmit={submit}>
+  <form method="post" novalidate class="auth__card" bind:this={form} {@attach v.attach} onsubmit={submit}>
     <div class="auth__head">
       <span class="auth__mark" aria-hidden="true"><Icon id="logo" /></span>
       <h1>{tr('登录 NanoRSS')}</h1>
