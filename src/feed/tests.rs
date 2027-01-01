@@ -217,6 +217,10 @@ fn empty_construct_scrub_is_targeted() {
     drop("<e><title>\n </title><x/></e>", "<e><x/></e>");
     // Out-of-line content, namespaced media elements, real text and CDATA stay.
     keep(r#"<e><content type="image/png" src="https://x.example/a.png"></content></e>"#);
+    keep(r#"<content src="pic" type="image">real text</content>"#);
+    keep(r#"<media:content src="pic" type="image"/>"#);
+    keep(r#"<content type="xhtml"><div><content src="pic" type="image"/></div></content>"#);
+    drop(r#"<atom:content type="image" src="pic"> <!-- thumbnail --> </atom:content>"#, "");
     keep(r#"<e><media:content url="https://x.example/v.mp4"/><media:title></media:title></e>"#);
     keep("<e><content>hi</content><contents></contents></e>");
     keep("<e><![CDATA[<content></content>]]><!-- <summary/> --></e>");
@@ -660,4 +664,59 @@ proptest::proptest! {
             proptest::prop_assert_eq!(out, collapsed);
         }
     }
+}
+
+#[test]
+fn atom_out_of_line_image_content_with_bare_type_is_ignored() {
+    let body = br#"<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Blog</title>
+  <link href="https://blog.example/"/>
+  <updated>2025-06-15T03:07:21Z</updated>
+  <id>https://blog.example/</id>
+  <entry>
+    <title>With picture</title>
+    <link href="https://blog.example/a"/>
+    <id>https://blog.example/a</id>
+    <updated>2025-06-15T03:07:21Z</updated>
+    <summary type="html">&lt;p&gt;Hello&lt;/p&gt;</summary>
+    <content src="https://cdn.example/pic.webp" type="image"/>
+  </entry>
+  <entry>
+    <title>Second</title>
+    <link href="https://blog.example/b"/>
+    <id>https://blog.example/b</id>
+    <updated>2025-06-15T03:07:21Z</updated>
+    <content type="html">&lt;p&gt;Body&lt;/p&gt;</content>
+    <content src="https://cdn.example/b.png" type="image"></content>
+  </entry>
+</feed>"#;
+    let parsed = parse(body, &url()).expect("bare type on out-of-line content must not fail the feed");
+    assert_eq!(parsed.entries.len(), 2);
+    assert!(parsed.entries[0].summary_text.as_deref().unwrap_or("").contains("Hello"));
+    assert!(parsed.entries[1].content_html.as_deref().unwrap().contains("Body"));
+}
+
+#[test]
+fn atom_empty_summary_and_bare_image_are_handled_in_either_order() {
+    let image = r#"<content src="pic" type="image"/>"#;
+    for pair in [format!("<summary/>{image}"), format!("{image}<summary/>")] {
+        let doc = GITHUB_TAGS.replace("<content></content>", &pair);
+        assert_eq!(parse(doc.as_bytes(), &url()).unwrap().entries.len(), 2);
+    }
+}
+
+#[test]
+fn atom_out_of_line_content_with_mime_type_still_parses() {
+    let body = br#"<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Blog</title><id>https://blog.example/</id><updated>2025-06-15T03:07:21Z</updated>
+  <entry>
+    <title>Mime</title><id>https://blog.example/c</id><updated>2025-06-15T03:07:21Z</updated>
+    <summary>Sum</summary>
+    <content src="https://cdn.example/pic.webp" type="image/webp"/>
+  </entry>
+</feed>"#;
+    let parsed = parse(body, &url()).unwrap();
+    assert_eq!(parsed.entries.len(), 1);
 }

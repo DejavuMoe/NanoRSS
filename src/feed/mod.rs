@@ -75,17 +75,19 @@ pub fn parse_owned_with(body: Vec<u8>, feed_url: &Url, known: &Known) -> Result<
 }
 
 fn document(body: &[u8], feed_url: &Url) -> Result<model::Feed, ParseError> {
+    use feed_rs::parser::{ParseErrorKind, ParseFeedError};
+
     reject_entity_declarations(body)?;
     let parser = feed_rs::parser::Builder::new()
         .base_uri(Some(feed_url.as_str()))
         .id_generator(|_, _, _| GENERATED_ID.to_owned())
         .build();
-    // Parse as is first; only a document feed-rs rejects for an empty text
-    // element is scrubbed and parsed again, so well-formed feeds never pay
-    // for (or are altered by) the scrub.
+    // Scrub both kinds of empty Atom elements in one pass, whichever error comes first.
     match parser.parse(body) {
         Err(
-            e @ feed_rs::parser::ParseFeedError::ParseError(feed_rs::parser::ParseErrorKind::MissingContent { .. }),
+            e @ ParseFeedError::ParseError(
+                ParseErrorKind::MissingContent { .. } | ParseErrorKind::UnknownMimeType { .. },
+            ),
         ) => match drop_empty_text_constructs(body) {
             std::borrow::Cow::Owned(scrubbed) => parser.parse(&scrubbed[..]),
             // Nothing to scrub: parsing the same bytes again would only fail the same way.
@@ -442,7 +444,7 @@ const TEXT_CONSTRUCTS: &[&[u8]] = &[b"content", b"summary", b"title", b"subtitle
 /// whole document; GitHub's tags feeds, for one, always carry an empty
 /// `<content>`. Only unprefixed or `atom:` elements are touched (never
 /// `media:content`), an element with a `src` attribute (out-of-line content)
-/// is kept, and comments, CDATA and processing instructions are skipped.
+/// is kept except for a bare image type, and comments, CDATA and processing instructions are skipped.
 /// JSON Feed passes through unchanged.
 ///
 /// Runs in linear time: the cursor only moves forward past every construct
@@ -489,7 +491,10 @@ fn drop_empty_text_constructs(body: &[u8]) -> std::borrow::Cow<'_, [u8]> {
         let attrs = &rest[1 + name_len..gt];
         let self_closing = attrs.ends_with(b"/");
         let attrs = attributes(attrs);
-        if attrs.iter().any(|(k, _)| *k == b"src") {
+        // Some Atom generators put a bare "image" instead of a MIME type on an external thumbnail.
+        let bare_image = local == b"content"
+            && attrs.iter().any(|(k, v)| *k == b"type" && v.trim_ascii().eq_ignore_ascii_case(b"image"));
+        if attrs.iter().any(|(k, _)| *k == b"src") && !bare_image {
             continue;
         }
         if !self_closing && attrs.iter().any(|(k, v)| *k == b"type" && v.trim_ascii() == b"xhtml") {

@@ -6,6 +6,16 @@ All notable changes are recorded here, in English and Chinese. Versions follow [
 
 ## [Unreleased]
 
+### English
+
+**Fixed**
+- Atom feeds whose out-of-line `<content src="..." type="image"/>` uses a bare type instead of a MIME type no longer fail to parse; that element is ignored and the rest of the entry is kept (#122).
+
+### 中文
+
+**修复**
+- Atom 订阅中外链 `<content src="..." type="image"/>` 使用裸类型而非 MIME 类型时，不再导致整个订阅解析失败；该元素会被忽略，条目其余内容照常保留（#122）。
+
 ## [0.2.11] - 2026-12-22
 
 ### English

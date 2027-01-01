@@ -437,7 +437,7 @@ safehttp.get(url, proxy, {If-None-Match, If-Modified-Since})
   200 → 读取 body（解压后 ≤ FETCH_MAX_BODY）
       → body_hash = SHA-256(二进制版本, 最终 URL, body)；与上次成功入库的相同 → 按 304 处理（仍更新 ETag/Last-Modified），跳过解析、清洗与写入；版本参与哈希，升级后每个订阅会重新处理一次
       → 编码：HTTP charset > XML 声明 > BOM > UTF-8（feed-rs 内部处理 + 预检）
-      → feed-rs 解析（拒绝带内部子集 `[` 或 `<!ENTITY` 的 DOCTYPE，放行 RSS 0.91 的纯 `PUBLIC` DOCTYPE；条目上限 1000；仅当 feed-rs 因空 Atom 文本元素报 `MissingContent` 时，线性扫描剔除空的 `content/summary/title/subtitle/rights`（含仅空白、注释、空 CDATA）后重试一次）
+      → feed-rs 解析（拒绝带内部子集 `[` 或 `<!ENTITY` 的 DOCTYPE，放行 RSS 0.91 的纯 `PUBLIC` DOCTYPE；条目上限 1000；仅当 feed-rs 报 `MissingContent` 或 `UnknownMimeType` 时，线性扫描一次，剔除空的 Atom 文本元素 `content/summary/title/subtitle/rights`（含仅空白、注释、空 CDATA）后重试一次。带 `src` 的元素只剔除空的 `<content src="..." type="image"/>`，保留 `image/webp` 等完整 MIME 类型）
       → 每条：规范化 → 相对链接以 entry/feed base 解析 → ammonia 清洗 → 纯文本摘要
       → Writer 事务：upsert entries、更新 feed 元数据与 ETag/Last-Modified
   永久重定向(301/308) → 连续 3 次一致后更新 feeds.url
