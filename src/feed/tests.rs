@@ -217,6 +217,10 @@ fn empty_construct_scrub_is_targeted() {
     drop("<e><title>\n </title><x/></e>", "<e><x/></e>");
     // Out-of-line content, namespaced media elements, real text and CDATA stay.
     keep(r#"<e><content type="image/png" src="https://x.example/a.png"></content></e>"#);
+    keep(r#"<content src="pic" type="image">real text</content>"#);
+    keep(r#"<media:content src="pic" type="image"/>"#);
+    keep(r#"<content type="xhtml"><div><content src="pic" type="image"/></div></content>"#);
+    drop(r#"<atom:content type="image" src="pic"> <!-- thumbnail --> </atom:content>"#, "");
     keep(r#"<e><media:content url="https://x.example/v.mp4"/><media:title></media:title></e>"#);
     keep("<e><content>hi</content><contents></contents></e>");
     keep("<e><![CDATA[<content></content>]]><!-- <summary/> --></e>");
@@ -690,6 +694,16 @@ fn atom_out_of_line_image_content_with_bare_type_is_ignored() {
     let parsed = parse(body, &url()).expect("bare type on out-of-line content must not fail the feed");
     assert_eq!(parsed.entries.len(), 2);
     assert!(parsed.entries[0].summary_text.as_deref().unwrap_or("").contains("Hello"));
+    assert!(parsed.entries[1].content_html.as_deref().unwrap().contains("Body"));
+}
+
+#[test]
+fn atom_empty_summary_and_bare_image_are_handled_in_either_order() {
+    let image = r#"<content src="pic" type="image"/>"#;
+    for pair in [format!("<summary/>{image}"), format!("{image}<summary/>")] {
+        let doc = GITHUB_TAGS.replace("<content></content>", &pair);
+        assert_eq!(parse(doc.as_bytes(), &url()).unwrap().entries.len(), 2);
+    }
 }
 
 #[test]

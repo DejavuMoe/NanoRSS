@@ -75,48 +75,27 @@ pub fn parse_owned_with(body: Vec<u8>, feed_url: &Url, known: &Known) -> Result<
 }
 
 fn document(body: &[u8], feed_url: &Url) -> Result<model::Feed, ParseError> {
+    use feed_rs::parser::{ParseErrorKind, ParseFeedError};
+
     reject_entity_declarations(body)?;
     let parser = feed_rs::parser::Builder::new()
         .base_uri(Some(feed_url.as_str()))
         .id_generator(|_, _, _| GENERATED_ID.to_owned())
         .build();
-    // Parse as is first; only a document feed-rs rejects for an empty text
-    // element is scrubbed and parsed again, so well-formed feeds never pay
-    // for (or are altered by) the scrub.
-    let parsed = match parser.parse(body) {
+    // Scrub both kinds of empty Atom elements in one pass, whichever error comes first.
+    match parser.parse(body) {
         Err(
-            e @ feed_rs::parser::ParseFeedError::ParseError(feed_rs::parser::ParseErrorKind::MissingContent { .. }),
+            e @ ParseFeedError::ParseError(
+                ParseErrorKind::MissingContent { .. } | ParseErrorKind::UnknownMimeType { .. },
+            ),
         ) => match drop_empty_text_constructs(body) {
             std::borrow::Cow::Owned(scrubbed) => parser.parse(&scrubbed[..]),
             // Nothing to scrub: parsing the same bytes again would only fail the same way.
             std::borrow::Cow::Borrowed(_) => Err(e),
         },
         other => other,
-    };
-    // Out-of-line Atom `<content src=... type="image"/>` (Hexo and others emit
-    // a bare top-level type instead of a MIME type) makes feed-rs reject the
-    // whole document. Such an element carries no text, so drop it and parse
-    // again; if that exposes an empty text construct, scrub that too.
-    let parsed = match parsed {
-        Err(
-            e @ feed_rs::parser::ParseFeedError::ParseError(feed_rs::parser::ParseErrorKind::UnknownMimeType { .. }),
-        ) => match drop_untyped_out_of_line_content(body) {
-            std::borrow::Cow::Owned(scrubbed) => match parser.parse(&scrubbed[..]) {
-                Err(
-                    e @ feed_rs::parser::ParseFeedError::ParseError(feed_rs::parser::ParseErrorKind::MissingContent {
-                        ..
-                    }),
-                ) => match drop_empty_text_constructs(&scrubbed) {
-                    std::borrow::Cow::Owned(again) => parser.parse(&again[..]),
-                    std::borrow::Cow::Borrowed(_) => Err(e),
-                },
-                other => other,
-            },
-            std::borrow::Cow::Borrowed(_) => Err(e),
-        },
-        other => other,
-    };
-    parsed.map_err(|e| ParseError::Invalid(e.to_string()))
+    }
+    .map_err(|e| ParseError::Invalid(e.to_string()))
 }
 
 /// `version` (the binary's) is part of every source hash: an upgrade converts every entry once.
@@ -465,7 +444,7 @@ const TEXT_CONSTRUCTS: &[&[u8]] = &[b"content", b"summary", b"title", b"subtitle
 /// whole document; GitHub's tags feeds, for one, always carry an empty
 /// `<content>`. Only unprefixed or `atom:` elements are touched (never
 /// `media:content`), an element with a `src` attribute (out-of-line content)
-/// is kept, and comments, CDATA and processing instructions are skipped.
+/// is kept except for a bare image type, and comments, CDATA and processing instructions are skipped.
 /// JSON Feed passes through unchanged.
 ///
 /// Runs in linear time: the cursor only moves forward past every construct
@@ -512,7 +491,10 @@ fn drop_empty_text_constructs(body: &[u8]) -> std::borrow::Cow<'_, [u8]> {
         let attrs = &rest[1 + name_len..gt];
         let self_closing = attrs.ends_with(b"/");
         let attrs = attributes(attrs);
-        if attrs.iter().any(|(k, _)| *k == b"src") {
+        // Some Atom generators put a bare "image" instead of a MIME type on an external thumbnail.
+        let bare_image = local == b"content"
+            && attrs.iter().any(|(k, v)| *k == b"type" && v.trim_ascii().eq_ignore_ascii_case(b"image"));
+        if attrs.iter().any(|(k, _)| *k == b"src") && !bare_image {
             continue;
         }
         if !self_closing && attrs.iter().any(|(k, v)| *k == b"type" && v.trim_ascii() == b"xhtml") {
@@ -668,82 +650,6 @@ fn blank_prefix(s: &[u8]) -> usize {
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
-}
-
-/// Out-of-line Atom `<content>` elements (`src` present) whose `type` is
-/// neither a MIME type (`type/subtype`) nor one of the inline kinds feed-rs
-/// accepts. They hold no text of their own, so removing them lets the rest of
-/// the entry (summary, links) be read instead of failing the whole feed.
-fn drop_untyped_out_of_line_content(body: &[u8]) -> std::borrow::Cow<'_, [u8]> {
-    use std::borrow::Cow;
-    let text = body.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(body);
-    if text.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') {
-        return Cow::Borrowed(body);
-    }
-    let mut drops: Vec<(usize, usize)> = Vec::new();
-    let mut i = 0;
-    while let Some(off) = body[i..].iter().position(|&b| b == b'<') {
-        let start = i + off;
-        let rest = &body[start..];
-        if let Some(len) = skip_non_element(rest) {
-            i = start + len;
-            continue;
-        }
-        let name_len = rest[1..]
-            .iter()
-            .position(|&b| !(b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'-' | b'.')))
-            .unwrap_or(rest.len() - 1);
-        let name = &rest[1..1 + name_len];
-        let local = name.strip_prefix(b"atom:").unwrap_or(name);
-        i = start + 1 + name_len;
-        if local != b"content" {
-            continue;
-        }
-        let mut quote = None;
-        let Some(gt) = rest.iter().enumerate().skip(1 + name_len).find_map(|(k, &b)| {
-            match (quote, b) {
-                (None, b'"' | b'\'') => quote = Some(b),
-                (Some(q), _) if b == q => quote = None,
-                (None, b'>') => return Some(k),
-                _ => {}
-            }
-            None
-        }) else {
-            break;
-        };
-        i = start + gt + 1;
-        let raw_attrs = &rest[1 + name_len..gt];
-        let self_closing = raw_attrs.ends_with(b"/");
-        let attrs = attributes(raw_attrs);
-        if !attrs.iter().any(|(k, _)| *k == b"src") {
-            continue;
-        }
-        let Some((_, ty)) = attrs.iter().find(|(k, _)| *k == b"type") else {
-            continue;
-        };
-        let ty = ty.trim_ascii();
-        if ty.contains(&b'/') || matches!(ty, b"text" | b"html" | b"xhtml") {
-            continue;
-        }
-        if self_closing {
-            drops.push((start, i));
-            continue;
-        }
-        // Not self-closing: remove through the matching end tag when the element is otherwise empty.
-        let end = element_end(&rest[gt + 1..], name);
-        drops.push((start, start + gt + 1 + end));
-    }
-    if drops.is_empty() {
-        return Cow::Borrowed(body);
-    }
-    let mut out = Vec::with_capacity(body.len());
-    let mut last = 0;
-    for (s, e) in drops {
-        out.extend_from_slice(&body[last..s]);
-        last = e;
-    }
-    out.extend_from_slice(&body[last..]);
-    Cow::Owned(out)
 }
 
 /// SHA-256 over the parts, each prefixed with its length (u64, little endian). Streamed: no part is copied.
