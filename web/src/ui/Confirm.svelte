@@ -72,7 +72,7 @@
   }
 </script>
 
-<span class="arm" class:is-armed={on} bind:this={root}>
+<span class={['arm', { 'is-armed': on }]} bind:this={root}>
   <button
     bind:this={el}
     type="button"
@@ -88,13 +88,17 @@
     onclick={() => arm.set(key)}>{@render children()}</button
   >
   {#if on}
-    <span class="arm__live" role="group" aria-label={confirm} use:armed={{ root: () => root, refocus: back, running: () => busy || running }}>
+    <span
+      class="arm__live"
+      role="group"
+      aria-label={confirm}
+      {@attach (node) => armed(node, { root: () => root, refocus: back, running: () => busy || running })}
+    >
       {#if note}<span class="arm__note">{note}</span>{/if}
-      <button type="button" class="btn arm__cancel" class:btn--sm={!big} aria-disabled={busy || running || undefined} onclick={back}>{tr('取消')}</button>
+      <button type="button" class={['btn arm__cancel', { 'btn--sm': !big }]} aria-disabled={busy || running || undefined} onclick={back}>{tr('取消')}</button>
       <button
         type="button"
-        class="btn arm__go {safe ? 'btn--primary' : 'btn--danger-solid'}"
-        class:btn--sm={!big}
+        class={['btn arm__go', safe ? 'btn--primary' : 'btn--danger-solid', { 'btn--sm': !big }]}
         aria-busy={busy || running || undefined}
         onclick={go}>{confirm}</button
       >

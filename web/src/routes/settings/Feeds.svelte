@@ -279,8 +279,7 @@
     <button type="button" class="tabs__item" aria-pressed={!problemsOnly} onclick={showAll}>{tr('全部')}</button>
     <button type="button" class="tabs__item" aria-pressed={problemsOnly} onclick={() => (kept = problemIds(data.feeds))}
       >{tr('异常')}<!-- the badge keeps its place when there is nothing to count, so the bar never changes width --><span
-        class="tabs__badge"
-        class:is-empty={!data.problems.length}
+        class={['tabs__badge', { 'is-empty': !data.problems.length }]}
         aria-hidden={!data.problems.length || undefined}>{data.problems.length}</span
       ></button
     >
@@ -290,8 +289,8 @@
   <ul class="table">
     {@render receiptRows('top')}
     {#each groups as g (g.key)}
-      {@const open = !folded[g.key]}
-      {@const n = g.feeds.filter((f) => sel[f.id]).length}
+      {const open = $derived(!folded[g.key])}
+      {const n = $derived(g.feeds.filter((f) => sel[f.id]).length)}
       <li class="table__group">
         <input
           type="checkbox"
@@ -310,11 +309,11 @@
       {@render receiptRows(g.key)}
       {#if open}
         {#each g.feeds as f (f.id)}
-          {@const editingThis = editing === f.id}
-          {@const st = feedState(f)}
-          {@const note = flashes[`f${f.id}`]}
-          {@const when = f.last_success_at == null ? '' : relative(f.last_success_at)}
-          <li class="table__row table__row--feed" class:is-off={!f.enabled} class:is-open={editingThis} class:is-picked={sel[f.id]}>
+          {const editingThis = $derived(editing === f.id)}
+          {const st = $derived(feedState(f))}
+          {const note = $derived(flashes[`f${f.id}`])}
+          {const when = $derived(f.last_success_at == null ? '' : relative(f.last_success_at))}
+          <li class={['table__row table__row--feed', { 'is-off': !f.enabled, 'is-open': editingThis, 'is-picked': sel[f.id] }]}>
             <input
               type="checkbox"
               class="box"
@@ -330,7 +329,7 @@
                 {#if f.github?.private}<span class="tag tag--warn">{tr('非公开')}</span>{/if}
               </div>
               <!-- a result just shown takes this line for a few seconds, in the same place on every width -->
-              <div class="table__sub" class:table__sub--note={!!note}>
+              <div class={['table__sub', { 'table__sub--note': !!note }]}>
                 {#if note}
                   <span class="status status--ok"><span class="status__dot" aria-hidden="true"></span><span class="status__text">{note}</span></span>
                 {:else}

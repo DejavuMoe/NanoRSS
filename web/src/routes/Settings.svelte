@@ -98,7 +98,7 @@
   });
 </script>
 
-<div class="settings" class:settings--stack={phone}>
+<div class={['settings', { 'settings--stack': phone }]}>
   <nav class="settings__nav" aria-label={tr('设置分区')} hidden={phone && !!section}>
     <div class="settings__navhead">
       <a class="act settings__back" href="/unread"><Icon id="chevron-left" /><span class="btn__label">{tr('返回阅读')}</span></a>
@@ -132,8 +132,8 @@
   <main class="settings__main" id="main" hidden={!section}>
     <div class="settings__inner">
       {#if section}
-        {@const Page = section[3]}
-        {@const failed = data.failure(section[4])}
+        {const Page = $derived(section[3])}
+        {const failed = $derived(data.failure(section[4]))}
         {#if failed != null}
           <header class="pagehead"><div class="pagehead__text"><h1 tabindex="-1">{tr(section[1])}</h1></div></header>
           <Failure

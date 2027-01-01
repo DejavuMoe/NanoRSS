@@ -62,7 +62,7 @@
 </script>
 
 <PageHead title={tr('账户')} />
-<form method="post" novalidate class="group" bind:this={form} use:v.attach onsubmit={submit}>
+<form method="post" novalidate class="group" bind:this={form} {@attach v.attach} onsubmit={submit}>
   <div class="group__head"><div class="group__title"><h2>{tr('修改密码')}</h2></div></div>
   <div class="group__card">
     <div class="group__body">

@@ -100,7 +100,7 @@ function isVisible(node: HTMLElement): boolean {
 export function armed(
   node: HTMLElement,
   opts: { root?: () => HTMLElement | null | undefined; refocus?: () => void; running?: () => boolean } = {},
-): { destroy: () => void } {
+): () => void {
   if (isVisible(node)) node.querySelector<HTMLElement>('.arm__cancel')?.focus();
   const down = (ev: Event): void => {
     // while the confirmed action runs, the control stays as it is: its busy state has to remain visible
@@ -123,11 +123,9 @@ export function armed(
   };
   document.addEventListener('pointerdown', down, true);
   document.addEventListener('keydown', key, true);
-  return {
-    destroy() {
-      document.removeEventListener('pointerdown', down, true);
-      document.removeEventListener('keydown', key, true);
-    },
+  return () => {
+    document.removeEventListener('pointerdown', down, true);
+    document.removeEventListener('keydown', key, true);
   };
 }
 

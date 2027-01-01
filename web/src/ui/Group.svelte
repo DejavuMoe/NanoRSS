@@ -17,6 +17,6 @@
     <div class="group__title"><h2>{title}</h2>{@render badge?.()}</div>
     {#if desc}<p class="group__desc">{desc}</p>{/if}
   </div>
-  <div class="group__card" class:group__card--pad={pad}>{@render children()}</div>
+  <div class={['group__card', { 'group__card--pad': pad }]}>{@render children()}</div>
   {#if note}<p class="group__note">{note}</p>{/if}
 </section>

@@ -157,8 +157,7 @@
       <!-- keys are handled on the combobox button; options are picked by pointer here -->
       <!-- svelte-ignore a11y_click_events_have_key_events -->
       <div
-        class="dd-menu__opt"
-        class:is-active={i === active}
+        class={['dd-menu__opt', { 'is-active': i === active }]}
         role="option"
         id="{id}-opt-{i}"
         aria-selected={menuLabel == null && o[0] === value}

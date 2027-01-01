@@ -161,7 +161,7 @@
   onclose={() => shell.close()}
   onopen={(d) => d.querySelector<HTMLElement>('#add-url')?.focus()}
 >
-  <form method="post" novalidate class="dialog__form" bind:this={form} use:v.attach onsubmit={submit}>
+  <form method="post" novalidate class="dialog__form" bind:this={form} {@attach v.attach} onsubmit={submit}>
     <div class="dialog__head">
       <h1 id="add-title">{tr('添加订阅')}</h1>
       <IconButton icon="x" label={tr('关闭')} key="Esc" onclick={() => shell.close()} />
@@ -213,7 +213,7 @@
         </fieldset>
         {@render place()}
       {:else if screen.is === 'found' && screen.candidates.length === 1}
-        {@const only = screen.candidates[0]!}
+        {const only = $derived(screen.candidates[0]!)}
         <!-- one address found: nothing to choose, the card says what will be subscribed -->
         <div>
           <p class="legend">{tr('找到这个订阅')}</p>
@@ -225,7 +225,7 @@
         </div>
         {@render place()}
       {:else if screen.is === 'found'}
-        {@const found = screen}
+        {const found = $derived(screen)}
         <fieldset>
           <legend class="legend">{tr('找到 {n} 个订阅地址，选择一个', { n: found.candidates.length })}</legend>
           <div class="choices">

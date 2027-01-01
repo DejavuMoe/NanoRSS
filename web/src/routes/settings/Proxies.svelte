@@ -158,7 +158,7 @@
   {/snippet}
 </PageHead>
 {#if editor.is !== 'closed'}
-  <form method="post" novalidate class="group" bind:this={form} use:v.attach onsubmit={save}>
+  <form method="post" novalidate class="group" bind:this={form} {@attach v.attach} onsubmit={save}>
     <div class="group__head"><div class="group__title"><h2>{editor.is === 'edit' ? tr('编辑代理') : tr('添加代理')}</h2></div></div>
     <div class="group__card">
       <div class="group__body">
@@ -219,7 +219,7 @@
 {#if data.proxies.length}
 <ul class="table">
   {#each data.proxies as p (p.id)}
-    {@const t = tests[p.id]}
+    {const t = $derived(tests[p.id])}
     <li class="table__row">
       <!-- two lines: the name, then the address and what is known about it -->
       <div class="table__main">
