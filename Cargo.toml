@@ -14,7 +14,7 @@ dbg_macro = "deny"
 unimplemented = "deny"
 
 [dependencies]
-ammonia = "4.2.5"
+ammonia = "4.2.7"
 anyhow = "1.0"
 # Salts come from ring's SystemRandom, so no getrandom feature.
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "password-hash"] }
@@ -29,8 +29,8 @@ feed-rs = "3.1"
 # chain built the first time a setting uses it.
 ferrous-opencc = "0.4.0"
 httpdate = "1.0.3"
-# Already in the tree via feed-rs; OPML import/export.
-quick-xml = "0.42"
+# OPML import/export and XML escaping for public feeds.
+quick-xml = "0.43"
 # Already in the tree via rustls; used directly for SHA-256.
 ring = "0.17.14"
 # HTTP/1.1 only; rustls with the ring provider (installed in main) keeps the
